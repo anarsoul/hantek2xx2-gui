@@ -13,6 +13,8 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of its `develop` branch, under the names `hantek2xx2_gui` and
   `hantek2xx2_lib`. The program keeps its settings in `hantek2xx2-gui` of
   the user's configuration folder, so it can be installed next to hanteker.
+- The library has a SCPI client, `scpi::Scpi`, and a simulated device,
+  `scpi::VirtualScpi`.
 
 ### Changed
 

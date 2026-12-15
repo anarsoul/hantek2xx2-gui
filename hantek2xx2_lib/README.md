@@ -19,6 +19,26 @@ let samples = hantek.capture(&[1], 1200)?;
 hantek.close()?;
 ```
 
+The module `scpi` is what the library will be built on: `Scpi`, a client
+for the firmware's SCPI commands over anything that is `Read + Write`, and
+`VirtualScpi`, a simulated device that answers them as the firmware does:
+
+```rust
+use std::time::Duration;
+
+use hantek2xx2_lib::scpi::{Scpi, VirtualScpi};
+
+let mut scpi = Scpi::new(VirtualScpi::new(), Duration::from_secs(2));
+println!("{}", scpi.query("*IDN?")?);
+scpi.command("CHAN1:SCAL 0.5;TIM:SCAL 1 ms")?;
+// One capture, all channels that are on. Every call gives a new one.
+let frame = scpi.query_frame_within(Duration::from_secs(3))?;
+for channel in &frame.channels {
+    let first = channel.preamble.volts(channel.points[0]);
+    println!("CH{}: {} points, the first at {first} V", channel.channel, channel.points.len());
+}
+```
+
 The library is derived from `hanteker_lib` of
 [hanteker](https://github.com/hkoosha/hanteker).
 

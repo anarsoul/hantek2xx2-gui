@@ -1,0 +1,1816 @@
+//! A device made in the program that speaks SCPI as hantek2xx2-fw does:
+//! what is written to it are lines, what is read from it the replies. For
+//! trying what is built on [`super::Scpi`] without a device, and for tests.
+//!
+//! The commands, what each takes and refuses, the errors and the form of
+//! the replies are those of `src/scpi.rs` of the firmware, command by
+//! command; where `docs/scpi.md` says something else, the code was
+//! followed. Keep it in step with the firmware.
+//!
+//! What it is not: the screen and the keys. `SYST:KEY` takes the names of
+//! the keys and does nothing with them, and `DISP:DATA?` gives a picture of
+//! the right size with a grid on it. Nothing is saved, and the debug
+//! console says nothing with `SYST:LOG ON`.
+//!
+//! It runs only when it is written to or read from: it has no thread. What
+//! the firmware takes its time for, this takes the same time for, unless
+//! [`VirtualScpi::set_quick`] says otherwise: a reply that is not due yet
+//! is not there to be read.
+
+use std::collections::VecDeque;
+use std::io::{self, Read, Write};
+use std::time::{Duration, Instant};
+
+use super::syntax::*;
+use super::virtual_scope::{
+    Capture, Coupling, DEPTH, Generator, LEVEL_LIMIT, MIDDLE, Output, POSITION_LIMIT, PROBES,
+    Parameter, SCALE_MV, SCALES, Scope, Settings, Slope, State, Sweep, TEST_PARAMETERS,
+    VERTICAL_LIMIT, Wave, timebase,
+};
+use crate::models::VirtualSignal;
+
+/// What `*IDN?` says of the firmware.
+const FIRMWARE_VERSION: &str = "0.1.0";
+const SERIAL: &str = "VIRTUAL0000000000";
+/// The longest `SYST:KEY` holds a key, in ms.
+const KEY_HOLD_MS: i64 = 10_000;
+/// What SCPI has for a reading that is more than the range holds.
+const OVERLOAD: &str = "9.9e+37";
+/// The multimeter chip sends about three readings a second.
+const FRAME_PERIOD: Duration = Duration::from_millis(333);
+/// How long `READ?` waits for a new reading.
+const READ_WAIT: Duration = Duration::from_secs(2);
+/// What the firmware takes its time for.
+const FUNCTION_TIME: Duration = Duration::from_millis(500);
+const AUTO_SET_TIME: Duration = Duration::from_millis(1500);
+const ZERO_TIME: Duration = Duration::from_secs(10);
+const SCREEN_TIME: Duration = Duration::from_secs(1);
+/// The screen: pixels, and the header of the BMP file it is sent as.
+const SCREEN: (u32, u32) = (320, 240);
+const BMP_HEADER: usize = 66;
+/// How long a read waits for a reply before it gives up, as a serial port
+/// does.
+const READ_TIMEOUT: Duration = Duration::from_millis(50);
+/// How long `WAV:FRAM?` and `WAV:SNAP` wait for another capture, besides
+/// the time one takes, and how often they look for it.
+const FRESH_PATIENCE: Duration = Duration::from_secs(1);
+const FRESH_PERIOD: Duration = Duration::from_millis(2);
+/// How often `*OPC?` and `*WAI` look whether the single sweep is over
+/// while it has no trigger.
+const WAIT_PERIOD: Duration = Duration::from_millis(5);
+/// The keys, by the names on the front panel.
+const KEYS: [&str; 19] = [
+    "F4", "F3", "F2", "F1", "Menu", "AWG", "DMM", "Scope", "Enter", "Up", "Left", "Multi", "Auto",
+    "Right", "Down", "Trig", "Run/Stop", "Time", "Channel",
+];
+/// The times of the persistence in ms: off, a time, or for good.
+const PERSISTENCE: [Option<Option<i64>>; 4] =
+    [None, Some(Some(1000)), Some(Some(5000)), Some(None)];
+
+/// The functions of the multimeter.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Function {
+    DcV,
+    AcV,
+    DcMv,
+    Resistance,
+    Continuity,
+    Diode,
+    Capacitance,
+    DcA,
+    AcA,
+    DcMa,
+    AcMa,
+}
+
+impl Function {
+    /// As `FUNC?` names it: the header of its `CONF` command, in the
+    /// short form.
+    fn name(self) -> &'static str {
+        match self {
+            Self::DcV => "VOLT:DC",
+            Self::AcV => "VOLT:AC",
+            Self::DcMv => "MVOL:DC",
+            Self::Resistance => "RES",
+            Self::Continuity => "CONT",
+            Self::Diode => "DIOD",
+            Self::Capacitance => "CAP",
+            Self::DcA => "CURR:DC",
+            Self::AcA => "CURR:AC",
+            Self::DcMa => "MCUR:DC",
+            Self::AcMa => "MCUR:AC",
+        }
+    }
+
+    /// What the virtual multimeter shows in this function, always the
+    /// same.
+    fn display(self) -> Shown {
+        const VOLT: (usize, u8) = (12, 2);
+        const AMPERE: (usize, u8) = (12, 3);
+        const OHM: (usize, u8) = (11, 2);
+        const FARAD: (usize, u8) = (11, 3);
+        const AC: Option<(usize, u8)> = Some((0, 3));
+        const DC: Option<(usize, u8)> = Some((0, 2));
+        let shown = |digits, decimals, prefix, unit, current| Shown {
+            digits,
+            decimals,
+            prefix,
+            unit,
+            current,
+        };
+        match self {
+            Self::DcV => shown(Some(3300), 3, 0, VOLT, DC),
+            Self::AcV => shown(Some(707), 3, 0, VOLT, AC),
+            Self::DcMv => shown(Some(1250), 1, -3, VOLT, DC),
+            Self::Resistance => shown(Some(1000), 3, 3, OHM, None),
+            Self::Continuity => shown(None, 1, 0, OHM, None),
+            Self::Diode => shown(None, 3, 0, VOLT, None),
+            Self::Capacitance => shown(Some(4700), 2, -9, FARAD, None),
+            Self::DcA => shown(Some(125), 3, 0, AMPERE, DC),
+            Self::AcA => shown(Some(250), 3, 0, AMPERE, AC),
+            Self::DcMa => shown(Some(1250), 2, -3, AMPERE, DC),
+            Self::AcMa => shown(Some(2500), 2, -3, AMPERE, AC),
+        }
+    }
+
+    /// The reading as a whole number of a power of ten of the unit
+    /// without a prefix; `None` if it is more than the range holds.
+    fn value(self) -> Option<(i32, i32)> {
+        let shown = self.display();
+        Some((
+            i32::from(shown.digits?),
+            i32::from(shown.prefix) - i32::from(shown.decimals),
+        ))
+    }
+}
+
+/// What the display of the multimeter shows.
+struct Shown {
+    /// The four digits as a number; `None` for `0L`, with nothing
+    /// between the leads.
+    digits: Option<u16>,
+    /// How many of the digits are behind the decimal point.
+    decimals: u8,
+    /// The power of ten of the prefix of the unit.
+    prefix: i8,
+    /// Where the unit, and AC or DC if there is one, are in the frame of
+    /// the chip: byte and bit.
+    unit: (usize, u8),
+    current: Option<(usize, u8)>,
+}
+
+/// The segments of the digits 0 to 9 and of `L` in a frame of the chip.
+const SEGMENTS: [u8; 10] = [0xd7, 0x50, 0xb5, 0xf1, 0x72, 0xe3, 0xe7, 0x51, 0xf7, 0xf3];
+const SEGMENTS_L: u8 = 0x86;
+
+struct Meter {
+    on: bool,
+    function: Function,
+    /// From when the chip sends readings of the function.
+    since: Instant,
+    hold: bool,
+    /// The relative mode: readings are the difference to the one there
+    /// was when it was turned on. That one never changes here, so the
+    /// difference is 0.
+    relative: bool,
+}
+
+impl Meter {
+    /// Frames since the function was set.
+    fn frames(&self, now: Instant) -> u32 {
+        if !self.on {
+            return 0;
+        }
+        let elapsed = now.saturating_duration_since(self.since);
+        (elapsed.as_millis() / FRAME_PERIOD.as_millis()) as u32
+    }
+
+    /// The reading as it is shown, if there is one: `None` inside for
+    /// more than the range holds.
+    fn reading(&self, now: Instant) -> Option<Option<(i32, i32)>> {
+        (self.frames(now) > 0).then(|| {
+            let (value, exponent) = self.function.value()?;
+            Some((if self.relative { 0 } else { value }, exponent))
+        })
+    }
+
+    /// The frame of the chip: 14 bytes, the number of each in its high
+    /// nibble, the segments of the display in the low ones.
+    fn frame(&self) -> [u8; 14] {
+        let Shown {
+            digits,
+            decimals,
+            prefix,
+            unit,
+            current,
+        } = self.function.display();
+        let mut frame = [0u8; 14];
+        for (n, byte) in frame.iter_mut().enumerate() {
+            *byte = (n as u8 + 1) << 4;
+        }
+        let mut set = |(byte, bit): (usize, u8)| frame[byte] |= 1 << bit;
+        // The chip chooses the range.
+        set((0, 1));
+        if let Some(current) = current {
+            set(current);
+        }
+        set(unit);
+        match prefix {
+            -9 => set((9, 2)),
+            -6 => set((9, 3)),
+            -3 => set((10, 3)),
+            3 => set((9, 1)),
+            6 => set((10, 1)),
+            _ => {}
+        }
+        match self.function {
+            Function::Diode => set((9, 0)),
+            Function::Continuity => set((10, 0)),
+            _ => {}
+        }
+        // `0L` with the digits before and after it blank, or the number
+        // with its leading zeros.
+        let segments: [u8; 4] = match digits {
+            None => [0, SEGMENTS[0], SEGMENTS_L, 0],
+            Some(digits) => {
+                let shown = if self.relative { 0 } else { digits };
+                [1000, 100, 10, 1].map(|place| SEGMENTS[usize::from(shown / place % 10)])
+            }
+        };
+        for (n, segments) in segments.into_iter().enumerate() {
+            frame[1 + 2 * n] |= segments & 7;
+            frame[2 + 2 * n] |= segments >> 4;
+            // The point is before the digit that has it.
+            if n != 0 && 4 - n == usize::from(decimals) {
+                frame[1 + 2 * n] |= 8;
+            }
+        }
+        frame
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cmd {
+    Idn,
+    Rst,
+    Cls,
+    Esr,
+    Stb,
+    Opc,
+    Wai,
+    Error,
+    Log,
+    Run,
+    Stop,
+    Single,
+    TriggerState,
+    Display,
+    Coupling,
+    Scale,
+    Offset,
+    Probe,
+    TimeScale,
+    TimeOffset,
+    SampleRate,
+    Depth,
+    Roll,
+    TimeMode,
+    Sweep,
+    Source,
+    Slope,
+    Level,
+    WaveSource,
+    WaveMode,
+    WaveFormat,
+    WaveStart,
+    WaveStop,
+    Preamble,
+    Data,
+    Frame,
+    Sequence,
+    Snap,
+    Frequency,
+    Key,
+    Screen,
+    Brightness,
+    Beeper,
+    Zero,
+    ZeroClear,
+    ZeroInterleave,
+    AutoScale,
+    Storage,
+    Stack,
+    Persistence,
+    Mode,
+    Configure(Function),
+    Function,
+    Measure,
+    Read,
+    Packet,
+    Hold,
+    Relative,
+    Statistics,
+    StatisticsReset,
+    Wave,
+    Generator(Parameter),
+    Output,
+    Present,
+    Force,
+}
+
+/// The headers, in the order of the firmware: the first that fits is
+/// taken. The capitals are the short form; `#` is where the number of a
+/// channel goes.
+const COMMANDS: [(&str, Cmd); 93] = [
+    ("*IDN", Cmd::Idn),
+    ("*RST", Cmd::Rst),
+    ("*CLS", Cmd::Cls),
+    ("*ESR", Cmd::Esr),
+    ("*STB", Cmd::Stb),
+    ("*OPC", Cmd::Opc),
+    ("*WAI", Cmd::Wai),
+    ("SYSTem:ERRor", Cmd::Error),
+    ("SYSTem:ERRor:NEXT", Cmd::Error),
+    ("SYSTem:LOG", Cmd::Log),
+    ("RUN", Cmd::Run),
+    ("STOP", Cmd::Stop),
+    ("SINGle", Cmd::Single),
+    ("TRIGger:STATus", Cmd::TriggerState),
+    ("CHANnel#:DISPlay", Cmd::Display),
+    ("CHANnel#:COUPling", Cmd::Coupling),
+    ("CHANnel#:SCALe", Cmd::Scale),
+    ("CHANnel#:OFFSet", Cmd::Offset),
+    ("CHANnel#:PROBe", Cmd::Probe),
+    ("TIMebase:SCALe", Cmd::TimeScale),
+    ("TIMebase:MAIN:SCALe", Cmd::TimeScale),
+    ("TIMebase:OFFSet", Cmd::TimeOffset),
+    ("TIMebase:MAIN:OFFSet", Cmd::TimeOffset),
+    ("ACQuire:SRATe", Cmd::SampleRate),
+    ("ACQuire:MDEPth", Cmd::Depth),
+    ("ACQuire:ROLL", Cmd::Roll),
+    ("TIMebase:MODE", Cmd::TimeMode),
+    ("TRIGger:SWEep", Cmd::Sweep),
+    ("TRIGger:EDGE:SOURce", Cmd::Source),
+    ("TRIGger:EDGE:SLOPe", Cmd::Slope),
+    ("TRIGger:EDGE:LEVel", Cmd::Level),
+    ("WAVeform:SOURce", Cmd::WaveSource),
+    ("WAVeform:MODE", Cmd::WaveMode),
+    ("WAVeform:FORMat", Cmd::WaveFormat),
+    ("WAVeform:STARt", Cmd::WaveStart),
+    ("WAVeform:STOP", Cmd::WaveStop),
+    ("WAVeform:PREamble", Cmd::Preamble),
+    ("WAVeform:DATA", Cmd::Data),
+    ("WAVeform:FRAMe", Cmd::Frame),
+    ("WAVeform:SEQuence", Cmd::Sequence),
+    ("WAVeform:SNAPshot", Cmd::Snap),
+    ("SOURce:FREQuency", Cmd::Frequency),
+    ("SOURce1:FREQuency", Cmd::Frequency),
+    ("FREQuency", Cmd::Frequency),
+    ("SYSTem:ERRor:ALL", Cmd::Error),
+    ("SYSTem:KEY", Cmd::Key),
+    ("DISPlay:DATA", Cmd::Screen),
+    ("DISPlay:BRIGhtness", Cmd::Brightness),
+    ("DISPlay:PERSistence", Cmd::Persistence),
+    ("SYSTem:BEEPer:STATe", Cmd::Beeper),
+    ("SYSTem:BEEPer", Cmd::Beeper),
+    ("CALibrate:ZERO", Cmd::Zero),
+    ("SYSTem:STORage", Cmd::Storage),
+    ("SYSTem:STACk", Cmd::Stack),
+    ("CALibrate:ZERO:CLEar", Cmd::ZeroClear),
+    ("CALibrate:ZERO:INTerleave", Cmd::ZeroInterleave),
+    ("AUToscale", Cmd::AutoScale),
+    ("SYSTem:MODE", Cmd::Mode),
+    ("CONFigure:VOLTage:DC", Cmd::Configure(Function::DcV)),
+    ("CONFigure:VOLTage:AC", Cmd::Configure(Function::AcV)),
+    ("CONFigure:MVOLtage:DC", Cmd::Configure(Function::DcMv)),
+    ("CONFigure:MVOLtage", Cmd::Configure(Function::DcMv)),
+    ("CONFigure:RESistance", Cmd::Configure(Function::Resistance)),
+    ("CONFigure:CONTinuity", Cmd::Configure(Function::Continuity)),
+    ("CONFigure:DIODe", Cmd::Configure(Function::Diode)),
+    (
+        "CONFigure:CAPacitance",
+        Cmd::Configure(Function::Capacitance),
+    ),
+    ("CONFigure:CURRent:DC", Cmd::Configure(Function::DcA)),
+    ("CONFigure:CURRent:AC", Cmd::Configure(Function::AcA)),
+    ("CONFigure:MCURrent:DC", Cmd::Configure(Function::DcMa)),
+    ("CONFigure:MCURrent:AC", Cmd::Configure(Function::AcMa)),
+    ("FUNCtion", Cmd::Function),
+    ("MEASure", Cmd::Measure),
+    ("FETCh", Cmd::Measure),
+    ("READ", Cmd::Read),
+    ("SYSTem:DMM:PACKet", Cmd::Packet),
+    ("SYSTem:DMM:HOLD", Cmd::Hold),
+    ("SYSTem:DMM:RELative", Cmd::Relative),
+    ("SYSTem:DMM:STATistics", Cmd::Statistics),
+    ("SYSTem:DMM:STATistics:RESet", Cmd::StatisticsReset),
+    ("SOURce:FUNCtion", Cmd::Wave),
+    ("SOURce:VOLTage", Cmd::Generator(Parameter::Amplitude)),
+    ("SOURce:VOLTage:OFFSet", Cmd::Generator(Parameter::Offset)),
+    ("SOURce:PULSe:DCYCle", Cmd::Generator(Parameter::Duty)),
+    (
+        "SOURce:FUNCtion:RAMP:SYMMetry",
+        Cmd::Generator(Parameter::Symmetry),
+    ),
+    ("SOURce:TRAPezoid:RISE", Cmd::Generator(Parameter::Rise)),
+    ("SOURce:TRAPezoid:HIGH", Cmd::Generator(Parameter::High)),
+    ("SOURce:TRAPezoid:FALL", Cmd::Generator(Parameter::Fall)),
+    ("OUTPut", Cmd::Output),
+    ("OUTPut:STATe", Cmd::Output),
+    ("SYSTem:AWG:PRESent", Cmd::Present),
+    ("SYSTem:AWG:FORCe", Cmd::Force),
+    ("SYSTem:GENerator:PRESent", Cmd::Present),
+    ("SYSTem:GENerator:FORCe", Cmd::Force),
+];
+
+/// The wave types of the generator as `SOUR:FUNC` names them.
+const WAVES: [(&str, Wave); 4] = [
+    ("SQUare", Wave::Square),
+    ("RAMP", Wave::Ramp),
+    ("SINusoid", Wave::Sine),
+    ("TRAPezoid", Wave::Trapezoid),
+];
+
+/// What the generator is asked.
+enum GeneratorSet {
+    Force(bool),
+    Reset,
+    /// Its screen.
+    Mode(bool),
+    Output(bool),
+    Wave(Wave),
+    Value(Parameter, i32),
+}
+
+/// What a command comes to: what it answers, if anything, or its error.
+type Reply = Result<Option<Vec<u8>>, i16>;
+
+/// What a command waits for before the next one is executed.
+enum Wait {
+    Until(Instant),
+    /// A single sweep to be over.
+    Sweep,
+    /// The next reading of the multimeter, or the time to be up.
+    Reading {
+        frames: u32,
+        until: Instant,
+    },
+    /// A capture other than the one numbered `than`, or the time to be
+    /// up.
+    Fresh {
+        than: Option<u32>,
+        until: Instant,
+    },
+}
+
+/// What is done when the wait is over.
+enum Then {
+    Nothing,
+    /// The reply of the command, or its error.
+    Finish(Reply),
+    OperationComplete,
+    Reading,
+    /// The frame of the capture that was waited for, or nothing more
+    /// than that it is there.
+    Fresh {
+        than: Option<u32>,
+        frame: bool,
+    },
+}
+
+/// A device made in the program, of the open firmware: a 2D72, or with
+/// [`Self::without_generator`] a 2C72.
+pub struct VirtualScpi {
+    /// What was written and is no whole line yet.
+    line: Vec<u8>,
+    too_long: bool,
+    /// The commands of the lines that are not executed yet, and after
+    /// the last of each line `None`.
+    units: VecDeque<Option<String>>,
+    /// A reply was written for the line that is executed.
+    replied: bool,
+    waiting: Option<(Wait, Then, bool)>,
+    /// What is there to be read.
+    replies: VecDeque<u8>,
+    read_timeout: Duration,
+    quick: bool,
+    /// Since when the signals run.
+    born: Instant,
+
+    /// The oldest first.
+    errors: Vec<i16>,
+    esr: u8,
+    wave_source: usize,
+    wave_start: usize,
+    wave_stop: usize,
+    /// The number of the capture `WAV:FRAM?` sent last.
+    frame_sent: Option<u32>,
+    logging: bool,
+    beeper: bool,
+    /// 1 to 10.
+    backlight: u8,
+    persistence: usize,
+
+    scope: Scope,
+    generator: Generator,
+    has_generator: bool,
+    forced: bool,
+    /// The screen of the generator is on: the scope stands still.
+    generator_mode: bool,
+    meter: Meter,
+    /// What the zero calibration found of the interleaved sampling, in
+    /// tenths of a count: for each channel, at 250 MS/s and 200 MS/s.
+    interleave: [Option<[[i16; 2]; 2]>; 2],
+}
+
+impl Default for VirtualScpi {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VirtualScpi {
+    /// A 2D72: with a generator.
+    pub fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            line: Vec::new(),
+            too_long: false,
+            units: VecDeque::new(),
+            replied: false,
+            waiting: None,
+            replies: VecDeque::new(),
+            read_timeout: READ_TIMEOUT,
+            quick: false,
+            born: now,
+            errors: Vec::new(),
+            esr: 0,
+            wave_source: 0,
+            wave_start: 1,
+            wave_stop: DEPTH,
+            frame_sent: None,
+            logging: false,
+            beeper: true,
+            backlight: 10,
+            persistence: 0,
+            scope: Scope::new(0.0),
+            generator: Generator::START,
+            has_generator: true,
+            forced: false,
+            generator_mode: false,
+            meter: Meter {
+                on: false,
+                function: Function::DcV,
+                since: now,
+                hold: false,
+                relative: false,
+            },
+            interleave: [None; 2],
+        }
+    }
+
+    /// A 2C72: without a generator, with the test signal in its place.
+    pub fn without_generator() -> Self {
+        let mut device = Self::new();
+        device.has_generator = false;
+        device.generator.limit();
+        device
+    }
+
+    /// Whether the device answers at once where the firmware takes its
+    /// time: the auto set, the zero calibration, a function of the
+    /// multimeter, the screen, a key that is held. Captures take their
+    /// time in any case.
+    pub fn set_quick(&mut self, quick: bool) {
+        self.quick = quick;
+    }
+
+    /// How long a read waits for a reply that is not there yet.
+    pub fn set_read_timeout(&mut self, timeout: Duration) {
+        self.read_timeout = timeout;
+    }
+
+    /// What a channel gets, `channel_no` 1 or 2.
+    pub fn signal(&self, channel_no: usize) -> Option<VirtualSignal> {
+        self.scope.signals.get(channel_no.wrapping_sub(1)).copied()
+    }
+
+    /// Gives a channel another signal. `false` if there is no such
+    /// channel.
+    pub fn set_signal(&mut self, channel_no: usize, signal: VirtualSignal) -> bool {
+        // What was captured until now is of the signal that was.
+        self.advance(Instant::now());
+        match self.scope.signals.get_mut(channel_no.wrapping_sub(1)) {
+            Some(of_channel) => {
+                *of_channel = signal;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// What closing the port and opening it again does to the firmware:
+    /// the line that was not complete, the commands that were not
+    /// executed and the replies that were not read are gone, and a
+    /// command that waits, as `*OPC?` without a trigger, waits no more.
+    pub fn reopen(&mut self) {
+        self.line.clear();
+        self.too_long = false;
+        self.units.clear();
+        self.waiting = None;
+        self.replies.clear();
+        self.replied = false;
+    }
+
+    /// Seconds of the signals at `now`.
+    fn secs(&self, now: Instant) -> f64 {
+        now.saturating_duration_since(self.born).as_secs_f64()
+    }
+
+    fn at(&self, secs: f64) -> Instant {
+        self.born + Duration::from_secs_f64(secs.max(0.0))
+    }
+
+    /// Whether the device is taken for one with a generator.
+    fn present(&self) -> bool {
+        self.has_generator || self.forced
+    }
+
+    fn output(&self) -> Output {
+        Output {
+            generator: self.generator,
+            real: self.has_generator,
+        }
+    }
+
+    /// The scope stands still while the multimeter or the generator is on
+    /// the screen.
+    fn suspended(&self) -> bool {
+        self.meter.on || self.generator_mode
+    }
+
+    /// How long something takes that the firmware takes `time` for.
+    fn takes(&self, time: Duration) -> Duration {
+        if self.quick { Duration::ZERO } else { time }
+    }
+
+    fn error(&mut self, code: i16) {
+        self.esr |= match code {
+            -199..=-100 => ESR_COMMAND_ERROR,
+            -299..=-200 => ESR_EXECUTION_ERROR,
+            _ => ESR_DEVICE_ERROR,
+        };
+        if self.errors.len() < ERRORS {
+            self.errors.push(code);
+        } else {
+            self.errors[ERRORS - 1] = QUEUE_OVERFLOW;
+        }
+    }
+
+    /// Writes a reply: after a `;` if it is not the first of its line.
+    fn answer(&mut self, reply: &[u8]) {
+        if self.replied {
+            self.replies.push_back(b';');
+        }
+        self.replied = true;
+        self.replies.extend(reply);
+    }
+
+    /// What a command came to: its reply if it has one, or its error, and
+    /// for a query `NAN` then, so that the program that asked does not
+    /// wait for nothing.
+    fn finish(&mut self, result: Reply, query: bool) {
+        match result {
+            Ok(Some(reply)) => self.answer(&reply),
+            Ok(None) => {}
+            Err(code) => {
+                self.error(code);
+                if query {
+                    self.answer(b"NAN");
+                }
+            }
+        }
+    }
+
+    /// Brings the scope to now, unless it stands still.
+    fn advance(&mut self, now: Instant) {
+        if !self.suspended() {
+            let output = self.output();
+            self.scope.advance(self.secs(now), &output);
+        }
+    }
+
+    /// Turns the multimeter or the screen of the generator on or off. The
+    /// scope stands still with either, and goes on after.
+    fn suspend(&mut self, now: Instant, meter: bool, generator: bool) {
+        self.advance(now);
+        let was = self.suspended();
+        if !was && (meter || generator) {
+            let output = self.output();
+            self.scope.pause(self.secs(now), &output);
+        }
+        self.meter.on = meter;
+        self.generator_mode = generator;
+        if was && !self.suspended() && self.scope.running {
+            self.scope.restart(self.secs(now));
+        }
+    }
+
+    /// Sets a function of the multimeter. It ends the hold and the
+    /// relative mode, and the chip takes a while before it sends readings
+    /// of it.
+    fn set_function(&mut self, now: Instant, function: Function) -> Duration {
+        self.meter.function = function;
+        self.meter.hold = false;
+        self.meter.relative = false;
+        // One that is selected in the oscilloscope mode is set when the
+        // multimeter is selected.
+        let takes = if self.meter.on {
+            self.takes(FUNCTION_TIME)
+        } else {
+            Duration::ZERO
+        };
+        // With no time taken, the first reading is there at once.
+        self.meter.since = if self.quick {
+            now.checked_sub(FRAME_PERIOD).unwrap_or(now)
+        } else {
+            now + takes
+        };
+        takes
+    }
+
+    fn ask_generator(&mut self, now: Instant, set: GeneratorSet) -> Result<(), i16> {
+        let was = self.present();
+        match set {
+            GeneratorSet::Force(force) => self.forced = force,
+            GeneratorSet::Reset => self.generator = Generator::START,
+            GeneratorSet::Mode(mode) => self.suspend(now, self.meter.on && !mode, mode),
+            // Without a generator only what the test signal has: its
+            // frequency and its duty cycle. What it is anyway is not
+            // refused.
+            GeneratorSet::Value(parameter, _) if !was && !TEST_PARAMETERS.contains(&parameter) => {
+                return Err(HARDWARE_MISSING);
+            }
+            GeneratorSet::Output(true) | GeneratorSet::Wave(Wave::Square) if !was => {}
+            GeneratorSet::Output(_) | GeneratorSet::Wave(_) if !was => {
+                return Err(HARDWARE_MISSING);
+            }
+            GeneratorSet::Output(output) => self.generator.output = output,
+            GeneratorSet::Wave(wave) => self.generator.set_wave(wave),
+            GeneratorSet::Value(parameter, value) => self
+                .generator
+                .set(parameter, value)
+                .map_err(|()| OUT_OF_RANGE)?,
+        }
+        if !self.present() {
+            self.generator.limit();
+        }
+        Ok(())
+    }
+
+    /// Sets the scope as `change` says, and runs or stops it if `run`
+    /// says so: a setting changed while it runs starts the acquisition
+    /// anew, one changed while it is stopped is in force at the next run.
+    fn set_scope(
+        &mut self,
+        now: Instant,
+        run: Option<bool>,
+        change: impl FnOnce(&mut Settings) -> Result<(), i16>,
+    ) -> Result<(), i16> {
+        self.advance(now);
+        let old = self.scope.settings;
+        let mut new = old;
+        change(&mut new)?;
+        let (secs, output) = (self.secs(now), self.output());
+        self.scope.settings = new;
+        match run {
+            Some(false) if self.scope.running => self.scope.stop(secs, &output),
+            Some(true) if !self.scope.running => self.scope.run(secs),
+            _ if new != old && self.scope.running => self.scope.restart(secs),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The capture that the scope holds now. With the multimeter or the
+    /// generator on the screen it stands still: the one it held then.
+    fn capture(&mut self, now: Instant) -> Option<Capture> {
+        if self.suspended() {
+            return self.scope.held();
+        }
+        let (secs, output) = (self.secs(now), self.output());
+        self.scope.capture(secs, &output)
+    }
+
+    /// The points of a channel that `WAV:STAR` and `WAV:STOP` choose, of
+    /// the capture that is held now.
+    fn waveform(
+        &mut self,
+        now: Instant,
+        channel: usize,
+    ) -> Result<(Capture, std::ops::Range<usize>), i16> {
+        // None yet, or the channel was off when it was taken.
+        let capture = self.capture(now).ok_or(NO_DATA)?;
+        if !capture.settings.channels[channel].on {
+            return Err(NO_DATA);
+        }
+        let range = self.wave_start - 1..self.wave_stop.min(capture.points);
+        if range.is_empty() {
+            return Err(NO_DATA);
+        }
+        Ok((capture, range))
+    }
+
+    /// The preamble of the points `range` of a channel of a capture. As
+    /// a Rigol DS1000Z has it: format (0 is a byte a point), type (2 is
+    /// raw), points, count, then the time between two points, the time
+    /// of the first from the trigger and the reference of the time, then
+    /// the volts of a count and the offset and the reference of the
+    /// counts.
+    fn preamble(capture: &Capture, range: &std::ops::Range<usize>, channel: usize) -> String {
+        let period = capture.settings.sample_period() as i64;
+        let first = (range.start as i64 - i64::from(capture.trigger)) * period;
+        let input = capture.settings.channels[channel];
+        // 25 counts to a division: 40 uV for every mV/div.
+        let count = i64::from(input.division_mv()) * 40;
+        format!(
+            "0,2,{},1,{},{},0,{},{},{}",
+            range.len(),
+            Sci(period, -12),
+            Sci(first, -12),
+            Sci(count, -6),
+            input.position,
+            MIDDLE
+        )
+    }
+
+    /// Whether there is a capture other than the one numbered `than`:
+    /// `None` while there may yet be one. A scope that is stopped, or
+    /// stands still, has no other: the one it holds will do.
+    fn fresh(&mut self, now: Instant, than: Option<u32>) -> Option<Result<(), i16>> {
+        let held = self.capture(now).is_some();
+        if held && Some(self.scope.sequence()) != than {
+            return Some(Ok(()));
+        }
+        if !self.scope.running || self.suspended() {
+            return Some(if held { Ok(()) } else { Err(NO_DATA) });
+        }
+        None
+    }
+
+    /// The capture that is held, as OpenOSC sends it: a block with a line
+    /// of the number of the capture and the number of channels, a line
+    /// for each channel with its name and its preamble, and then the
+    /// points of each.
+    fn frame(&mut self, now: Instant) -> Reply {
+        let capture = self.capture(now).ok_or(NO_DATA)?;
+        let range = self.wave_start - 1..self.wave_stop.min(capture.points);
+        if range.is_empty() {
+            return Err(NO_DATA);
+        }
+        let sequence = self.scope.sequence();
+        let channels: Vec<usize> = (0..2)
+            .filter(|&channel| capture.settings.channels[channel].on)
+            .collect();
+        let mut bytes = format!("{},{}\n", sequence, channels.len()).into_bytes();
+        for &channel in &channels {
+            let preamble = Self::preamble(&capture, &range, channel);
+            bytes.extend(format!("CHAN{},{}\n", channel + 1, preamble).bytes());
+        }
+        for &channel in &channels {
+            bytes.extend_from_slice(&capture.samples[channel][range.clone()]);
+        }
+        self.frame_sent = Some(sequence);
+        Ok(Some(Self::block(&bytes)))
+    }
+
+    /// A block of IEEE 488.2: `#9`, the number of bytes in nine digits,
+    /// the bytes.
+    fn block(bytes: &[u8]) -> Vec<u8> {
+        let mut block = format!("#9{:09}", bytes.len()).into_bytes();
+        block.extend_from_slice(bytes);
+        block
+    }
+
+    /// The screen as a BMP file: 16 bits a pixel, 5 of red, 6 of green
+    /// and 5 of blue, the bottom row first. Of the screen it has the
+    /// grid.
+    fn screen() -> Vec<u8> {
+        let (width, height) = SCREEN;
+        let pixels = 2 * width * height;
+        let mut file = vec![0u8; BMP_HEADER];
+        let mut put = |at: usize, value: u32, bytes: usize| {
+            file[at..at + bytes].copy_from_slice(&value.to_le_bytes()[..bytes]);
+        };
+        put(0, 0x4d42, 2); // "BM"
+        put(2, BMP_HEADER as u32 + pixels, 4); // the size of the file
+        put(10, BMP_HEADER as u32, 4); // where the pixels begin
+        put(14, 40, 4); // the size of what follows, to the masks
+        put(18, width, 4);
+        put(22, height, 4);
+        put(26, 1, 2); // planes
+        put(28, 16, 2); // bits a pixel
+        put(30, 3, 4); // the masks below say where the colours are
+        put(34, pixels, 4);
+        put(38, 2835, 4); // 72 pixels an inch, both ways
+        put(42, 2835, 4);
+        put(54, 0xf800, 4);
+        put(58, 0x07e0, 4);
+        put(62, 0x001f, 4);
+        // The area of the traces: 12 by 8 divisions of 25 pixels.
+        const GRID: u16 = 0x4208;
+        for row in (0..height).rev() {
+            for column in 0..width {
+                let inside = (10..=310).contains(&column) && (16..=216).contains(&row);
+                let line = inside && ((column - 10) % 25 == 0 || (row - 16) % 25 == 0);
+                let pixel = if line { GRID } else { 0 };
+                file.extend_from_slice(&pixel.to_le_bytes());
+            }
+        }
+        file
+    }
+
+    /// Executes a command: what it answers, if anything, or its error.
+    /// One that takes its time sets `self.waiting`.
+    fn execute(&mut self, now: Instant, cmd: Cmd, n: usize, query: bool, arg: &str) -> Reply {
+        // A value for every command that sets something.
+        let value = || {
+            if arg.is_empty() {
+                Err(MISSING_PARAMETER)
+            } else {
+                Ok(arg)
+            }
+        };
+        let text = |text: String| -> Reply { Ok(Some(text.into_bytes())) };
+        let word = |word: &str| -> Reply { Ok(Some(word.as_bytes().to_vec())) };
+        let flag = |flag: bool| -> Reply { Ok(Some(vec![b'0' + u8::from(flag)])) };
+        self.advance(now);
+        let settings = self.scope.settings;
+        match (cmd, query) {
+            (Cmd::Idn, true) => text(format!("hantek2xx2-fw,2xx2,{SERIAL},{FIRMWARE_VERSION}")),
+            (Cmd::Rst, false) => {
+                self.wave_source = 0;
+                self.wave_start = 1;
+                self.wave_stop = DEPTH;
+                self.suspend(now, false, self.generator_mode);
+                let takes = self.set_function(now, Function::DcV);
+                self.ask_generator(now, GeneratorSet::Mode(false))?;
+                self.ask_generator(now, GeneratorSet::Reset)?;
+                self.set_scope(now, Some(true), |new| {
+                    *new = Settings::START;
+                    Ok(())
+                })?;
+                self.wait(Wait::Until(now + takes), Then::Nothing, query);
+                Ok(None)
+            }
+            (Cmd::Cls, false) => {
+                self.errors.clear();
+                self.esr = 0;
+                Ok(None)
+            }
+            (Cmd::Esr, true) => text(std::mem::take(&mut self.esr).to_string()),
+            (Cmd::Stb, true) => {
+                let errors = if self.errors.is_empty() {
+                    0
+                } else {
+                    STB_ERRORS
+                };
+                let events = if self.esr != 0 { STB_EVENTS } else { 0 };
+                text((errors | events).to_string())
+            }
+            (Cmd::Opc, _) => {
+                self.wait(Wait::Sweep, Then::OperationComplete, query);
+                Ok(None)
+            }
+            (Cmd::Wai, false) => {
+                self.wait(Wait::Sweep, Then::Nothing, query);
+                Ok(None)
+            }
+            (Cmd::Error, true) => {
+                let code = if self.errors.is_empty() {
+                    0
+                } else {
+                    self.errors.remove(0)
+                };
+                text(format!("{},\"{}\"", code, message(code)))
+            }
+            (Cmd::Log, false) => {
+                self.logging = on_off(value()?)?;
+                Ok(None)
+            }
+            (Cmd::Log, true) => flag(self.logging),
+            // Not while the multimeter or the generator is on the screen.
+            (Cmd::Run | Cmd::Single | Cmd::Zero | Cmd::AutoScale, false) if self.suspended() => {
+                Err(CONFLICT)
+            }
+            (Cmd::Run, false) => self.set_scope(now, Some(true), |_| Ok(())).map(|()| None),
+            (Cmd::Stop, false) => self.set_scope(now, Some(false), |_| Ok(())).map(|()| None),
+            (Cmd::Single, false) => self
+                .set_scope(now, Some(true), |new| {
+                    new.trigger.sweep = Sweep::Single;
+                    Ok(())
+                })
+                .map(|()| None),
+            (Cmd::TriggerState, true) => word(match self.scope.state() {
+                State::Stopped => "STOP",
+                State::Waiting => "WAIT",
+                State::Auto => "AUTO",
+                State::Triggered => "TD",
+                State::Roll => "RUN",
+            }),
+            (Cmd::Display, false) => {
+                let on = on_off(value()?)?;
+                let channel = channel(n)?;
+                self.set_scope(now, None, |new| {
+                    // One channel is always on.
+                    if !on && !new.channels[1 - channel].on {
+                        return Err(CONFLICT);
+                    }
+                    new.channels[channel].on = on;
+                    new.xy &= on;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::Display, true) => flag(settings.channels[channel(n)?].on),
+            (Cmd::Coupling, false) => {
+                let arg = value()?;
+                let coupling = Coupling::ALL
+                    .into_iter()
+                    .find(|c| arg.eq_ignore_ascii_case(c.name()))
+                    .ok_or(ILLEGAL_VALUE)?;
+                let channel = channel(n)?;
+                self.set_scope(now, None, |new| {
+                    new.channels[channel].coupling = coupling;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::Coupling, true) => word(settings.channels[channel(n)?].coupling.name()),
+            (Cmd::Scale, false) => {
+                let uv = number(value()?, &VOLTS, -6)?;
+                if uv <= 0 {
+                    return Err(OUT_OF_RANGE);
+                }
+                let channel = channel(n)?;
+                // At the tip of the probe, as all voltages are.
+                let probe = settings.channels[channel].probe() as u64;
+                let scale = nearest(uv as u64, SCALES, |i| SCALE_MV[i] as u64 * 1000 * probe) as u8;
+                self.set_scope(now, None, |new| {
+                    new.channels[channel].scale = scale;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::Scale, true) => {
+                let mv = settings.channels[channel(n)?].division_mv();
+                text(Sci(i64::from(mv), -3).to_string())
+            }
+            // What 0 V is above the middle of the screen, as a voltage
+            // of the channel's V/div: a division is 25 counts.
+            (Cmd::Offset, false) => {
+                let uv = number(value()?, &VOLTS, -6)?;
+                let channel = channel(n)?;
+                let division = i64::from(settings.channels[channel].division_mv()) * 1000;
+                let limit = i64::from(VERTICAL_LIMIT);
+                if uv.abs() > (limit + 1) * division / 25 {
+                    return Err(OUT_OF_RANGE);
+                }
+                let position = div_round(uv * 25, division);
+                if position.abs() > limit {
+                    return Err(OUT_OF_RANGE);
+                }
+                self.set_scope(now, None, |new| {
+                    new.channels[channel].position = position as i8;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::Offset, true) => {
+                let input = &settings.channels[channel(n)?];
+                let uv = i64::from(input.position) * i64::from(input.division_mv()) * 40;
+                text(Sci(uv, -6).to_string())
+            }
+            (Cmd::Probe, false) => {
+                let ratio = number(value()?, &[], 0)?;
+                let probe = PROBES
+                    .iter()
+                    .position(|&p| i64::from(p) == ratio)
+                    .ok_or(ILLEGAL_VALUE)? as u8;
+                let channel = channel(n)?;
+                self.set_scope(now, None, |new| {
+                    new.channels[channel].probe = probe;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::Probe, true) => text(settings.channels[channel(n)?].probe().to_string()),
+            (Cmd::TimeScale, false) => {
+                let ps = number(value()?, &TIME, -12)?;
+                if ps <= 0 {
+                    return Err(OUT_OF_RANGE);
+                }
+                let timebase = nearest(ps as u64, timebase::COUNT, |i| {
+                    timebase::per_division(i as u8) * 1000
+                }) as u8;
+                self.set_scope(now, None, |new| {
+                    new.timebase = timebase.min(timebase::SLOWEST);
+                    if new.timebase < timebase::SCAN_FROM {
+                        new.roll = false;
+                    }
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::TimeScale, true) => {
+                let ns = timebase::per_division(settings.timebase) as i64;
+                text(Sci(ns, -9).to_string())
+            }
+            // The time of the middle of the screen, counted from the
+            // trigger: above 0 with the trigger left of the middle.
+            (Cmd::TimeOffset, false) => {
+                let ps = number(value()?, &TIME, -12)?;
+                let column = timebase::per_division(settings.timebase) as i64 * 40;
+                let limit = i64::from(POSITION_LIMIT);
+                if ps.abs() > (limit + 1) * column {
+                    return Err(OUT_OF_RANGE);
+                }
+                let position = -div_round(ps, column);
+                if position.abs() > limit {
+                    return Err(OUT_OF_RANGE);
+                }
+                self.set_scope(now, None, |new| {
+                    new.position = position as i16;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::TimeOffset, true) => {
+                let column = timebase::per_division(settings.timebase) as i64 * 40;
+                let ps = -i64::from(settings.position) * column;
+                text(Sci(ps, -12).to_string())
+            }
+            (Cmd::SampleRate, true) => {
+                let period = settings.sample_period().max(1) as i64;
+                text(Sci(1_000_000_000_000_000_000 / period, -6).to_string())
+            }
+            (Cmd::Depth, true) => text(DEPTH.to_string()),
+            (Cmd::Roll, false) => {
+                let on = on_off(value()?)?;
+                self.set_scope(now, None, |new| set_roll(new, on))
+                    .map(|()| None)
+            }
+            (Cmd::Roll, true) => flag(settings.roll),
+            (Cmd::TimeMode, false) => {
+                let arg = value()?;
+                let (xy, roll) = if keyword("XY", arg).is_some() {
+                    (Some(true), None)
+                } else if keyword("ROLL", arg).is_some() {
+                    (None, Some(true))
+                } else if keyword("MAIN", arg).is_some() {
+                    (Some(false), Some(false))
+                } else {
+                    return Err(ILLEGAL_VALUE);
+                };
+                self.set_scope(now, None, |new| {
+                    if let Some(xy) = xy {
+                        new.xy = xy;
+                        if xy {
+                            new.roll = false;
+                            new.channels[0].on = true;
+                            new.channels[1].on = true;
+                        }
+                    }
+                    match roll {
+                        Some(roll) => set_roll(new, roll),
+                        None => Ok(()),
+                    }
+                })
+                .map(|()| None)
+            }
+            (Cmd::TimeMode, true) => word(match (settings.roll, settings.xy) {
+                (_, true) => "XY",
+                (true, _) => "ROLL",
+                _ => "MAIN",
+            }),
+            (Cmd::Sweep, false) => {
+                let arg = value()?;
+                let sweep = if keyword("AUTO", arg).is_some() {
+                    Sweep::Auto
+                } else if keyword("NORMal", arg).is_some() {
+                    Sweep::Normal
+                } else if keyword("SINGle", arg).is_some() {
+                    Sweep::Single
+                } else {
+                    return Err(ILLEGAL_VALUE);
+                };
+                self.set_scope(now, None, |new| {
+                    new.trigger.sweep = sweep;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::Sweep, true) => word(match settings.trigger.sweep {
+                Sweep::Auto => "AUTO",
+                Sweep::Normal => "NORM",
+                Sweep::Single => "SING",
+            }),
+            (Cmd::Source, false) => {
+                let channel = channel_arg(value()?)?;
+                self.set_scope(now, None, |new| {
+                    if !new.channels[channel].on {
+                        return Err(CONFLICT);
+                    }
+                    new.trigger.source = channel as u8;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::Source, true) => text(format!("CHAN{}", settings.trigger_channel() + 1)),
+            (Cmd::Slope, false) => {
+                let arg = value()?;
+                let slope = if keyword("POSitive", arg).is_some() {
+                    Slope::Rising
+                } else if keyword("NEGative", arg).is_some() {
+                    Slope::Falling
+                } else if keyword("RFALl", arg).is_some() {
+                    Slope::Either
+                } else {
+                    return Err(ILLEGAL_VALUE);
+                };
+                self.set_scope(now, None, |new| {
+                    new.trigger.slope = slope;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::Slope, true) => word(match settings.trigger.slope {
+                Slope::Rising => "POS",
+                Slope::Falling => "NEG",
+                Slope::Either => "RFAL",
+            }),
+            // 0 V is the position of the channel above the middle of the
+            // screen, and a division 25 counts.
+            (Cmd::Level, false) => {
+                let uv = number(value()?, &VOLTS, -6)?;
+                let input = &settings.channels[settings.trigger_channel()];
+                let division = i64::from(input.division_mv()) * 1000;
+                let limit = i64::from(LEVEL_LIMIT);
+                // Far off: the product below is not to overflow.
+                if uv.abs() > 3 * (limit + 1) * division / 25 {
+                    return Err(OUT_OF_RANGE);
+                }
+                let level = div_round(uv * 25, division) + i64::from(input.position);
+                if level.abs() > limit {
+                    return Err(OUT_OF_RANGE);
+                }
+                self.set_scope(now, None, |new| {
+                    new.trigger.level = level as i8;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::Level, true) => text(Sci(i64::from(settings.trigger_level_mv()), -3).to_string()),
+            (Cmd::WaveSource, false) => {
+                self.wave_source = channel_arg(value()?)?;
+                Ok(None)
+            }
+            (Cmd::WaveSource, true) => text(format!("CHAN{}", self.wave_source + 1)),
+            // All of them are the whole capture.
+            (Cmd::WaveMode, false) => {
+                let arg = value()?;
+                ["NORMal", "MAXimum", "RAW"]
+                    .iter()
+                    .any(|mode| keyword(mode, arg).is_some())
+                    .then_some(None)
+                    .ok_or(ILLEGAL_VALUE)
+            }
+            (Cmd::WaveMode, true) => word("RAW"),
+            (Cmd::WaveFormat, false) => {
+                keyword("BYTE", value()?).ok_or(ILLEGAL_VALUE)?;
+                Ok(None)
+            }
+            (Cmd::WaveFormat, true) => word("BYTE"),
+            (Cmd::WaveStart | Cmd::WaveStop, false) => {
+                let point = number(value()?, &[], 0)?;
+                if !(1..=DEPTH as i64).contains(&point) {
+                    return Err(OUT_OF_RANGE);
+                }
+                match cmd {
+                    Cmd::WaveStart => self.wave_start = point as usize,
+                    _ => self.wave_stop = point as usize,
+                }
+                Ok(None)
+            }
+            (Cmd::WaveStart, true) => text(self.wave_start.to_string()),
+            (Cmd::WaveStop, true) => text(self.wave_stop.to_string()),
+            (Cmd::Preamble, true) => {
+                let (capture, range) = self.waveform(now, self.wave_source)?;
+                text(Self::preamble(&capture, &range, self.wave_source))
+            }
+            (Cmd::Data, true) => {
+                let (capture, range) = self.waveform(now, self.wave_source)?;
+                Ok(Some(Self::block(&capture.samples[self.wave_source][range])))
+            }
+            // A capture that `WAV:FRAM?` did not send yet, while the
+            // scope runs: it is waited for as long as one takes and a
+            // little more.
+            (Cmd::Frame, true) => {
+                let than = self.frame_sent;
+                self.wait_fresh(now, than, true, query);
+                Ok(None)
+            }
+            (Cmd::Sequence, true) => text(self.scope.sequence().to_string()),
+            (Cmd::Snap, false) => {
+                let than = Some(self.scope.sequence());
+                self.wait_fresh(now, than, false, query);
+                Ok(None)
+            }
+            // Of the generator, or without one of the test signal.
+            (Cmd::Frequency, false) => {
+                let hz = number(value()?, &FREQUENCY, 0)?;
+                let hz = i32::try_from(hz).map_err(|_| OUT_OF_RANGE)?;
+                self.ask_generator(now, GeneratorSet::Value(Parameter::Frequency, hz))?;
+                Ok(None)
+            }
+            (Cmd::Frequency, true) => text(self.generator.frequency.to_string()),
+            // The key goes down, and up after the time given, if any.
+            // The virtual device has no screen for it to act on.
+            (Cmd::Key, false) => {
+                let (name, hold) = match value()?.split_once(',') {
+                    Some((name, ms)) => (name.trim(), number(ms.trim(), &[], 0)?),
+                    None => (value()?, 0),
+                };
+                if !KEYS.iter().any(|key| key.eq_ignore_ascii_case(name)) {
+                    return Err(ILLEGAL_VALUE);
+                }
+                if !(0..=KEY_HOLD_MS).contains(&hold) {
+                    return Err(OUT_OF_RANGE);
+                }
+                let held = self.takes(Duration::from_millis(hold as u64));
+                self.wait(Wait::Until(now + held), Then::Nothing, query);
+                Ok(None)
+            }
+            (Cmd::Screen, true) => {
+                let reply = Ok(Some(Self::block(&Self::screen())));
+                let takes = self.takes(SCREEN_TIME);
+                self.wait(Wait::Until(now + takes), Then::Finish(reply), query);
+                Ok(None)
+            }
+            // In percent, in the ten steps of the setting.
+            (Cmd::Brightness, false) => {
+                let percent = number(value()?, &[], 0)?;
+                if !(5..=100).contains(&percent) {
+                    return Err(OUT_OF_RANGE);
+                }
+                self.backlight = div_round(percent, 10) as u8;
+                Ok(None)
+            }
+            (Cmd::Brightness, true) => text((u32::from(self.backlight) * 10).to_string()),
+            // `OFF`, `INF`, or the time in seconds, one that can be set.
+            (Cmd::Persistence, false) => {
+                let arg = value()?;
+                let time = if keyword("OFF", arg).is_some() {
+                    None
+                } else if keyword("INFinite", arg).is_some() {
+                    Some(None)
+                } else {
+                    Some(Some(number(arg, &TIME, -3)?))
+                };
+                self.persistence = PERSISTENCE
+                    .iter()
+                    .position(|&t| t == time)
+                    .ok_or(ILLEGAL_VALUE)?;
+                Ok(None)
+            }
+            (Cmd::Persistence, true) => match PERSISTENCE[self.persistence] {
+                None => word("OFF"),
+                Some(None) => word("INF"),
+                Some(Some(ms)) => text((ms / 1000).to_string()),
+            },
+            // Nothing is saved.
+            (Cmd::Storage, true) => word("blank,blank,blank,blank"),
+            (Cmd::Stack, true) => word("20000"),
+            // Of the channels that are on, with their inputs at 0 V. It
+            // measures the two halves of the ADC of a channel that is on
+            // alone, too.
+            (Cmd::Zero, false) => {
+                let output = self.output();
+                let on: Vec<usize> = (0..2).filter(|&ch| settings.channels[ch].on).collect();
+                let grounded = on.iter().all(|&ch| self.scope.grounded(ch, &output));
+                if grounded && let [alone] = on[..] {
+                    self.interleave[alone] = Some([[0; 2]; 2]);
+                }
+                self.scope.forget();
+                let takes = self.takes(ZERO_TIME * on.len() as u32);
+                let result = if grounded {
+                    Ok(None)
+                } else {
+                    Err(CALIBRATION_FAILED)
+                };
+                self.wait(Wait::Until(now + takes), Then::Finish(result), query);
+                Ok(None)
+            }
+            (Cmd::ZeroClear, false) => {
+                self.interleave = [None; 2];
+                Ok(None)
+            }
+            (Cmd::ZeroInterleave, true) => {
+                let found: Vec<String> = self
+                    .interleave
+                    .iter()
+                    .flat_map(|ch| {
+                        ch.map_or([None; 4], |f| {
+                            [f[0][0], f[0][1], f[1][0], f[1][1]].map(Some)
+                        })
+                    })
+                    .map(|tenths| match tenths {
+                        Some(t) => format!(
+                            "{}{}.{}",
+                            if t < 0 { "-" } else { "" },
+                            t.unsigned_abs() / 10,
+                            t.unsigned_abs() % 10
+                        ),
+                        None => "NAN".to_string(),
+                    })
+                    .collect();
+                text(found.join(","))
+            }
+            (Cmd::AutoScale, false) => {
+                let (secs, output) = (self.secs(now), self.output());
+                let found = self.scope.auto_set(secs, &output);
+                let takes = self.takes(AUTO_SET_TIME);
+                let result = if found { Ok(None) } else { Err(NO_SIGNAL) };
+                self.wait(Wait::Until(now + takes), Then::Finish(result), query);
+                Ok(None)
+            }
+            // The multimeter takes the place of the generator by itself.
+            (Cmd::Mode, false) => {
+                let arg = value()?;
+                if keyword("DMM", arg).is_some() {
+                    if !self.meter.on {
+                        // Readings come anew.
+                        let function = self.meter.function;
+                        self.suspend(now, true, false);
+                        let takes = self.set_function(now, function);
+                        self.wait(Wait::Until(now + takes), Then::Nothing, query);
+                    }
+                } else if keyword("SCOPe", arg).is_some() {
+                    self.suspend(now, false, false);
+                } else if keyword("GENerator", arg).is_some() || keyword("AWG", arg).is_some() {
+                    self.suspend(now, false, true);
+                } else {
+                    return Err(ILLEGAL_VALUE);
+                }
+                Ok(None)
+            }
+            (Cmd::Mode, true) => word(match (self.meter.on, self.generator_mode) {
+                (true, _) => "DMM",
+                (false, true) => "GEN",
+                (false, false) => "SCOP",
+            }),
+            (Cmd::Wave, false) => {
+                let arg = value()?;
+                let &(_, wave) = WAVES
+                    .iter()
+                    .find(|(name, _)| keyword(name, arg).is_some())
+                    .ok_or(ILLEGAL_VALUE)?;
+                self.ask_generator(now, GeneratorSet::Wave(wave))?;
+                Ok(None)
+            }
+            (Cmd::Wave, true) => {
+                let wave = self.generator.wave;
+                let name = WAVES.iter().find(|&&(_, w)| w == wave).map_or("", |w| w.0);
+                word(name.trim_end_matches(|c: char| c.is_ascii_lowercase()))
+            }
+            // Voltages in mV, the others in percent.
+            (Cmd::Generator(parameter), false) => {
+                let number = match parameter {
+                    Parameter::Amplitude | Parameter::Offset => number(value()?, &VOLTS, -3)?,
+                    _ => number(value()?, &PERCENT, 0)?,
+                };
+                let number = i32::try_from(number).map_err(|_| OUT_OF_RANGE)?;
+                self.ask_generator(now, GeneratorSet::Value(parameter, number))?;
+                Ok(None)
+            }
+            (Cmd::Generator(parameter), true) => {
+                let number = i64::from(self.generator.get(parameter));
+                match parameter {
+                    Parameter::Amplitude | Parameter::Offset => text(Sci(number, -3).to_string()),
+                    _ => text(number.to_string()),
+                }
+            }
+            (Cmd::Output, false) => {
+                let output = on_off(value()?)?;
+                self.ask_generator(now, GeneratorSet::Output(output))?;
+                Ok(None)
+            }
+            (Cmd::Output, true) => flag(self.generator.output),
+            (Cmd::Present, true) => flag(self.present()),
+            (Cmd::Force, false) => {
+                let force = on_off(value()?)?;
+                self.ask_generator(now, GeneratorSet::Force(force))?;
+                Ok(None)
+            }
+            (Cmd::Force, true) => flag(self.forced),
+            (Cmd::Configure(function), false) => {
+                let takes = self.set_function(now, function);
+                self.wait(Wait::Until(now + takes), Then::Nothing, query);
+                Ok(None)
+            }
+            (Cmd::Function, true) => word(self.meter.function.name()),
+            (Cmd::Measure, true) => self.reading(now),
+            (Cmd::Read, true) => {
+                let frames = self.meter.frames(now);
+                // Without the multimeter none comes, however long it is
+                // waited for.
+                let until = if self.meter.on {
+                    now + READ_WAIT
+                } else {
+                    now + self.takes(READ_WAIT)
+                };
+                self.wait(Wait::Reading { frames, until }, Then::Reading, query);
+                Ok(None)
+            }
+            (Cmd::Hold, false) => {
+                let hold = on_off(value()?)?;
+                if !self.meter.on {
+                    return Err(CONFLICT);
+                }
+                self.meter.hold = hold;
+                Ok(None)
+            }
+            (Cmd::Hold, true) => flag(self.meter.hold),
+            // Not without a reading to take for the reference.
+            (Cmd::Relative, false) => {
+                let relative = on_off(value()?)?;
+                if relative && !matches!(self.meter.reading(now), Some(Some(_))) {
+                    return Err(NO_DATA);
+                }
+                self.meter.relative = relative;
+                Ok(None)
+            }
+            (Cmd::Relative, true) => flag(self.meter.relative),
+            // The reading never changes: it is the least and the most.
+            (Cmd::Statistics, true) => {
+                let (value, exponent) = self.meter.reading(now).flatten().ok_or(NO_DATA)?;
+                let reading = Sci(i64::from(value), exponent).to_string();
+                text(format!("{reading},{reading}"))
+            }
+            (Cmd::StatisticsReset, false) => Ok(None),
+            (Cmd::Packet, true) => {
+                if self.meter.frames(now) == 0 {
+                    return Err(NO_DATA);
+                }
+                let frame = self.meter.frame();
+                text(frame.iter().map(|byte| format!("{byte:02X}")).collect())
+            }
+            (Cmd::Beeper, false) => {
+                self.beeper = on_off(value()?)?;
+                Ok(None)
+            }
+            (Cmd::Beeper, true) => flag(self.beeper),
+            _ => Err(UNDEFINED_HEADER),
+        }
+    }
+
+    /// The reading of the multimeter as `MEAS?` answers it.
+    fn reading(&self, now: Instant) -> Reply {
+        let reading = match self.meter.reading(now).ok_or(NO_DATA)? {
+            Some((value, exponent)) => Sci(i64::from(value), exponent).to_string(),
+            None => OVERLOAD.to_string(),
+        };
+        Ok(Some(reading.into_bytes()))
+    }
+
+    /// Has the command that is executed wait for a capture other than
+    /// the one numbered `than`.
+    fn wait_fresh(&mut self, now: Instant, than: Option<u32>, frame: bool, query: bool) {
+        let capture_ps = self.scope.settings.sample_period() * DEPTH as u64;
+        let until = now + FRESH_PATIENCE + Duration::from_nanos(capture_ps / 1000);
+        self.wait(
+            Wait::Fresh { than, until },
+            Then::Fresh { than, frame },
+            query,
+        );
+    }
+
+    /// Has the command that is executed wait before the next one is.
+    fn wait(&mut self, wait: Wait, then: Then, query: bool) {
+        self.waiting = Some((wait, then, query));
+    }
+
+    /// Whether what a command waits for is there, and if not, when to
+    /// look again at the latest.
+    fn waited(&mut self, wait: &Wait, now: Instant) -> Result<(), Instant> {
+        match *wait {
+            Wait::Until(until) if now >= until => Ok(()),
+            Wait::Until(until) => Err(until),
+            Wait::Sweep => {
+                let single = self.scope.settings.trigger.sweep == Sweep::Single;
+                if !(self.scope.running && single) || self.suspended() {
+                    return Ok(());
+                }
+                // When the capture is complete, if it has its trigger.
+                let complete = self.scope.complete_at().map(|secs| self.at(secs));
+                Err(complete.unwrap_or(now + WAIT_PERIOD))
+            }
+            Wait::Fresh { than, until } => {
+                if self.fresh(now, than).is_some() || now >= until {
+                    return Ok(());
+                }
+                Err((now + FRESH_PERIOD).min(until))
+            }
+            Wait::Reading { frames, until } => {
+                if self.meter.frames(now) != frames || now >= until {
+                    return Ok(());
+                }
+                let next = self.meter.since + FRAME_PERIOD * (frames + 1);
+                Err(if self.meter.on {
+                    next.min(until)
+                } else {
+                    until
+                })
+            }
+        }
+    }
+
+    /// One command: a header, and after a space what it is given.
+    fn unit(&mut self, now: Instant, unit: &str) {
+        let (header, arg) = match unit.find(|c: char| c.is_ascii_whitespace()) {
+            Some(at) => (&unit[..at], unit[at..].trim()),
+            None => (unit, ""),
+        };
+        let header = header.strip_prefix(':').unwrap_or(header);
+        let (header, query) = match header.strip_suffix('?') {
+            Some(header) => (header, true),
+            None => (header, false),
+        };
+        let result = match find(&COMMANDS, header) {
+            Some((cmd, n)) => self.execute(now, cmd, n, query, arg),
+            None => Err(UNDEFINED_HEADER),
+        };
+        // One that waits says what it came to when the wait is over,
+        // unless it failed before it began to.
+        if result.is_err() {
+            self.waiting = None;
+        }
+        self.finish(result, query);
+    }
+
+    /// Executes what was written, as far as that can be done by now. When
+    /// to look again, if a command waits for something.
+    fn pump(&mut self) -> Option<Instant> {
+        loop {
+            let now = Instant::now();
+            self.advance(now);
+            if let Some((wait, then, query)) = self.waiting.take() {
+                if let Err(again) = self.waited(&wait, now) {
+                    self.waiting = Some((wait, then, query));
+                    return Some(again);
+                }
+                match then {
+                    Then::Nothing => {}
+                    Then::Finish(result) => self.finish(result, query),
+                    Then::OperationComplete if query => self.answer(b"1"),
+                    Then::OperationComplete => self.esr |= ESR_OPERATION_COMPLETE,
+                    Then::Fresh { than, frame } => {
+                        let result = match self.fresh(now, than) {
+                            Some(Ok(())) if frame => self.frame(now),
+                            Some(Ok(())) => Ok(None),
+                            Some(Err(code)) => Err(code),
+                            // The time is up: a normal sweep without a
+                            // trigger ends so.
+                            None => Err(NO_DATA),
+                        };
+                        self.finish(result, query);
+                    }
+                    Then::Reading => {
+                        let frames = match wait {
+                            Wait::Reading { frames, .. } => frames,
+                            _ => 0,
+                        };
+                        let result = if self.meter.frames(now) == frames {
+                            Err(NO_DATA)
+                        } else {
+                            self.reading(now)
+                        };
+                        self.finish(result, query);
+                    }
+                }
+            }
+            match self.units.pop_front() {
+                Some(Some(unit)) => self.unit(now, &unit),
+                // The end of a line.
+                Some(None) => {
+                    if self.replied {
+                        self.replies.push_back(b'\n');
+                    }
+                    self.replied = false;
+                }
+                None => return None,
+            }
+        }
+    }
+
+    /// Takes a line that was written: its commands are executed in turn.
+    fn take_line(&mut self) {
+        let line = std::mem::take(&mut self.line);
+        if std::mem::take(&mut self.too_long) {
+            self.error(TOO_MUCH_DATA);
+            return;
+        }
+        let Ok(text) = std::str::from_utf8(&line) else {
+            self.error(INVALID_CHARACTER);
+            return;
+        };
+        let before = self.units.len();
+        for unit in text.split(';') {
+            let unit = unit.trim();
+            if !unit.is_empty() {
+                self.units.push_back(Some(unit.to_string()));
+            }
+        }
+        if self.units.len() != before {
+            self.units.push_back(None);
+        }
+    }
+}
+
+/// The roll mode, which there is from 100 ms/div on.
+fn set_roll(settings: &mut Settings, on: bool) -> Result<(), i16> {
+    if on && settings.timebase < timebase::SCAN_FROM {
+        return Err(CONFLICT);
+    }
+    settings.roll = on;
+    settings.xy &= !on;
+    Ok(())
+}
+
+/// A channel from the number in a header or in `CHAN<n>`; none is 1.
+fn channel(number: usize) -> Result<usize, i16> {
+    match number {
+        0 | 1 => Ok(0),
+        2 => Ok(1),
+        _ => Err(SUFFIX_OUT_OF_RANGE),
+    }
+}
+
+fn channel_arg(arg: &str) -> Result<usize, i16> {
+    channel(keyword("CHANnel#", arg).ok_or(ILLEGAL_VALUE)?)
+}
+
+impl Write for VirtualScpi {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        for &byte in buf {
+            if byte == b'\n' {
+                self.take_line();
+            } else if self.line.len() < LINE {
+                self.line.push(byte);
+            } else {
+                self.too_long = true;
+            }
+        }
+        self.pump();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Read for VirtualScpi {
+    /// What the device has to say, as far as it fits. If it has nothing
+    /// yet, this waits for it, the time of [`Self::set_read_timeout`] at
+    /// the most, and fails with [`io::ErrorKind::TimedOut`] then, as a
+    /// serial port does.
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let deadline = Instant::now() + self.read_timeout;
+        loop {
+            let again = self.pump();
+            if !self.replies.is_empty() {
+                let count = buf.len().min(self.replies.len());
+                for (to, byte) in buf.iter_mut().zip(self.replies.drain(..count)) {
+                    *to = byte;
+                }
+                return Ok(count);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            // Nothing comes before a command that waits is done; without
+            // one, nothing comes at all.
+            let until = again.map_or(deadline, |again| again.min(deadline));
+            std::thread::sleep(
+                until
+                    .saturating_duration_since(now)
+                    .max(Duration::from_micros(100)),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

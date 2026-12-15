@@ -1,0 +1,203 @@
+//! A capture as `WAV:FRAM?` sends it: all channels that are on, of one
+//! capture, each with its preamble.
+//!
+//! The bytes of the block are a line with the number of the capture and
+//! the number of channels, a line `CHAN<n>,<preamble>` for each channel,
+//! and then the points of the channels, one after the other. The form is
+//! that of OpenOSC, which the firmware took.
+
+use std::fmt;
+
+/// What turns the points of a channel into volts and seconds: the fields
+/// of `WAV:PRE?` that tell something.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Preamble {
+    pub points: usize,
+    /// The time between two points, in s.
+    pub x_increment: f64,
+    /// The time of the first point, in s from the trigger.
+    pub x_origin: f64,
+    /// The volts of a count.
+    pub y_increment: f64,
+    /// Where 0 V is, in counts from `y_reference`.
+    pub y_origin: f64,
+    pub y_reference: f64,
+}
+
+impl Preamble {
+    /// From the ten fields as the device writes them.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut fields = [0.0f64; 10];
+        let mut given = text.split(',');
+        for field in &mut fields {
+            *field = given.next()?.trim().parse().ok()?;
+        }
+        if given.next().is_some() || fields[2] < 0.0 || fields[2].fract() != 0.0 {
+            return None;
+        }
+        Some(Self {
+            points: fields[2] as usize,
+            x_increment: fields[4],
+            x_origin: fields[5],
+            y_increment: fields[7],
+            y_origin: fields[8],
+            y_reference: fields[9],
+        })
+    }
+
+    /// The voltage of a point, at the tip of the probe.
+    pub fn volts(&self, point: u8) -> f64 {
+        (f64::from(point) - self.y_origin - self.y_reference) * self.y_increment
+    }
+
+    /// The time of the point `index`, in s from the trigger.
+    pub fn seconds(&self, index: usize) -> f64 {
+        self.x_origin + index as f64 * self.x_increment
+    }
+}
+
+/// A channel of a frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameChannel {
+    /// 1 or 2.
+    pub channel: u8,
+    pub preamble: Preamble,
+    pub points: Vec<u8>,
+}
+
+/// One capture.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame {
+    /// The number of the capture. It wraps around: another number is
+    /// another capture, and no more can be told from it.
+    pub sequence: u32,
+    /// The channels that were on, CH1 first.
+    pub channels: Vec<FrameChannel>,
+}
+
+/// Why the bytes of a block are no frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameError(&'static str);
+
+impl fmt::Display for FrameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the frame of the capture is not valid: {}", self.0)
+    }
+}
+
+impl std::error::Error for FrameError {}
+
+impl Frame {
+    /// From the bytes of the block that `WAV:FRAM?` answers.
+    pub fn parse(bytes: &[u8]) -> Result<Self, FrameError> {
+        // The lines are split off at their ends, not by a length: a
+        // preamble is as long as its numbers are.
+        fn line<'a>(rest: &mut &'a [u8]) -> Result<&'a str, FrameError> {
+            let end = rest
+                .iter()
+                .position(|&b| b == b'\n')
+                .ok_or(FrameError("a line has no end"))?;
+            let (line, after) = rest.split_at(end);
+            *rest = &after[1..];
+            std::str::from_utf8(line).map_err(|_| FrameError("a line is not text"))
+        }
+
+        let mut rest = bytes;
+        let head = line(&mut rest)?;
+        let (sequence, count) = head
+            .split_once(',')
+            .ok_or(FrameError("the first line has no channel count"))?;
+        let sequence = sequence
+            .trim()
+            .parse()
+            .map_err(|_| FrameError("the sequence number is not a number"))?;
+        let count: usize = count
+            .trim()
+            .parse()
+            .map_err(|_| FrameError("the channel count is not a number"))?;
+        if !(1..=2).contains(&count) {
+            return Err(FrameError("the channel count is not 1 or 2"));
+        }
+        let mut channels = Vec::with_capacity(count);
+        for _ in 0..count {
+            let (name, preamble) = line(&mut rest)?
+                .split_once(',')
+                .ok_or(FrameError("a channel has no preamble"))?;
+            let channel = match name.trim() {
+                "CHAN1" => 1,
+                "CHAN2" => 2,
+                _ => return Err(FrameError("the channel name is unknown")),
+            };
+            let preamble =
+                Preamble::parse(preamble).ok_or(FrameError("a preamble is not valid"))?;
+            channels.push(FrameChannel {
+                channel,
+                preamble,
+                points: Vec::new(),
+            });
+        }
+        let total: usize = channels.iter().map(|c| c.preamble.points).sum();
+        if rest.len() != total {
+            return Err(FrameError(
+                "the number of points does not match the preambles",
+            ));
+        }
+        for channel in &mut channels {
+            let (points, after) = rest.split_at(channel.preamble.points);
+            channel.points = points.to_vec();
+            rest = after;
+        }
+        Ok(Self { sequence, channels })
+    }
+
+    /// The channel `channel`, 1 or 2, if it was on.
+    pub fn channel(&self, channel: u8) -> Option<&FrameChannel> {
+        self.channels.iter().find(|c| c.channel == channel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_the_example_of_the_firmware() {
+        let mut bytes = b"4711,2\n\
+            CHAN1,0,2,4,1,1.0e-05,-1.536e-02,0,2.0e-02,0,128\n\
+            CHAN2,0,2,4,1,1.0e-05,-1.536e-02,0,4.0e-02,-25,128\n"
+            .to_vec();
+        // A point may be the byte that ends a line.
+        bytes.extend([128, 10, 228, 28, 103, 10, 10, 78]);
+        let frame = Frame::parse(&bytes).unwrap();
+        assert_eq!(frame.sequence, 4711);
+        assert_eq!(frame.channels.len(), 2);
+        let first = frame.channel(1).unwrap();
+        assert_eq!(first.points, [128, 10, 228, 28]);
+        assert_eq!(first.preamble.volts(228), 2.0);
+        assert_eq!(first.preamble.seconds(0), -1.536e-2);
+        let second = frame.channel(2).unwrap();
+        assert_eq!(second.points, [103, 10, 10, 78]);
+        assert_eq!(second.preamble.volts(103), 0.0);
+        assert_eq!(second.preamble.volts(78), -1.0);
+    }
+
+    #[test]
+    fn refuses_what_is_no_frame() {
+        let one = "CHAN2,0,2,2,1,1.0e-05,0,0,2.0e-02,0,128\n";
+        assert!(Frame::parse(format!("7,1\n{one}ab").as_bytes()).is_ok());
+        for bad in [
+            "".to_string(),
+            "7,1".to_string(),
+            format!("7,1\n{one}a"),
+            format!("7,1\n{one}abc"),
+            format!("7,2\n{one}ab"),
+            format!("7,3\n{one}ab"),
+            format!("x,1\n{one}ab"),
+            "7,1\nCHAN3,0,2,2,1,1.0e-05,0,0,2.0e-02,0,128\nab".to_string(),
+            "7,1\nCHAN1,0,2,2,1,1.0e-05,0,0,2.0e-02,0\nab".to_string(),
+            "7,1\nCHAN1,0,2,NAN,1,1.0e-05,0,0,2.0e-02,0,128\nab".to_string(),
+        ] {
+            assert!(Frame::parse(bad.as_bytes()).is_err(), "{bad:?}");
+        }
+    }
+}
