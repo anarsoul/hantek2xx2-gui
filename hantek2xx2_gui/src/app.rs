@@ -3,15 +3,13 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+use crate::cfg::{AwgType, DeviceFunction, DmmMode, Scale, TimeScale, TriggerMode};
 use eframe::egui::{self, Color32, RichText};
-use hantek2xx2_lib::device::cfg::{
-    AwgType, DeviceFunction, DmmMode, Scale, TimeScale, TriggerMode,
-};
 use hantek2xx2_lib::models::VirtualSignal;
-use hantek2xx2_lib::models::hantek2xx2::{BANDWIDTH_LIMITED_HZ, DmmReading, model_bandwidth_hz};
 use remote::Remote;
 
 use crate::analysis::{self, Math, MathOp, Spectrum, SpectrumAverage, Volts, Window};
+use crate::cfg::{BANDWIDTH_LIMITED_HZ, model_bandwidth_hz};
 use crate::device::{
     self, AcquireMode, Applied, Command, DeviceHandle, Event, TestSignal, default_signals,
 };
@@ -19,6 +17,7 @@ use crate::export::{self, Saved};
 use crate::format::{format_math, format_scale, format_si, format_volts, pretty_unit};
 use crate::histogram::Histogram;
 use crate::measure::{self, Measure};
+use crate::reading::DmmReading;
 use crate::retain::{self, Retain, Retained};
 use crate::screen::{
     self, CHANNEL_COLORS, Graph, GraphLine, MATH_CHANNEL, Marker, Over, ScreenInfo, Trace,
@@ -656,8 +655,8 @@ impl ScopeApp {
                     if self.test_signal_applied.is_none() {
                         let signal = self.test_signal;
                         let actions: Vec<Action> = vec![
-                            Box::new(move |d| d.set_awg_frequency(signal.frequency_hz)),
-                            Box::new(move |d| d.set_awg_duty_square(signal.duty as f32 / 100.0)),
+                            Box::new(move |d| d.set_frequency(f64::from(signal.frequency_hz))),
+                            Box::new(move |d| d.set_duty_cycle(f64::from(signal.duty))),
                         ];
                         self.device.send(Command::Apply(actions));
                         self.test_signal_applied = Some(signal);
@@ -808,12 +807,12 @@ impl ScopeApp {
             let signal = self.test_signal;
             let mut actions: Vec<Action> = Vec::new();
             if signal.frequency_hz != applied.frequency_hz {
-                actions.push(Box::new(move |d| d.set_awg_frequency(signal.frequency_hz)));
+                actions.push(Box::new(move |d| {
+                    d.set_frequency(f64::from(signal.frequency_hz))
+                }));
             }
             if signal.duty != applied.duty {
-                actions.push(Box::new(move |d| {
-                    d.set_awg_duty_square(signal.duty as f32 / 100.0)
-                }));
+                actions.push(Box::new(move |d| d.set_duty_cycle(f64::from(signal.duty))));
             }
             self.device.send(Command::Apply(actions));
             self.test_signal_applied = Some(signal);
@@ -829,7 +828,7 @@ impl ScopeApp {
         if dmm && self.dmm_mode_pending {
             let mode = self.dmm_mode;
             self.device.send(Command::Apply(vec![Box::new(move |d| {
-                d.set_dmm_mode(mode)
+                d.set_dmm_function(mode.function())
             })]));
             self.dmm_mode_pending = false;
             self.dmm_mode_changed = Instant::now();

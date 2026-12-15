@@ -2,12 +2,14 @@
 
 mod analysis;
 mod app;
+mod cfg;
 mod device;
 mod export;
 mod format;
 mod histogram;
 mod mcp;
 mod measure;
+mod reading;
 mod report;
 mod retain;
 mod screen;

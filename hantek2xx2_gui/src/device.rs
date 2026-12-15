@@ -1,4 +1,4 @@
-//! Worker thread owning the USB device, so that the UI never blocks on USB.
+//! Worker thread owning the device, so that the UI never blocks on it.
 
 use std::cell::Cell;
 use std::sync::Arc;
@@ -8,18 +8,45 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use hantek2xx2_lib::device::cfg::DeviceFunction;
-use hantek2xx2_lib::instrument::{DEPTH, ScopeSettings, TriggerState};
-use hantek2xx2_lib::models::hantek2xx2::{
-    AwgReadback, DmmDigit, DmmReading, Hantek2xx2, Hantek2xx2Error, model_name,
+use hantek2xx2_lib::instrument::{
+    DEPTH, GeneratorSettings, Instrument, InstrumentError, Mode, Port, ScopeSettings, TriggerState,
 };
 use hantek2xx2_lib::models::{VirtualSignal, VirtualWaveform};
-use hantek2xx2_lib::scpi::Frame;
+use hantek2xx2_lib::scpi::{Frame, ScpiError};
 use log::{debug, warn};
 
+use crate::cfg::{DeviceFunction, DmmMode};
+use crate::reading::DmmReading;
 use crate::settings::Action;
 
-const USB_TIMEOUT: Duration = Duration::from_millis(1000);
+/// The device, of whatever kind it is.
+pub type Device = Instrument<Port>;
+
+/// The errors of the device that are no failures here.
+const NO_DATA: i32 = -230;
+const HARDWARE_MISSING: i32 = -241;
+/// What the auto set leaves in the queue when it found no signal.
+const NO_SIGNAL: i32 = 100;
+
+/// Whether the device seems to be gone, unplugged: the port failed.
+fn is_gone(error: &InstrumentError) -> bool {
+    matches!(
+        error,
+        InstrumentError::Scpi(ScpiError::Io(_)) | InstrumentError::Serial(_)
+    )
+}
+
+/// The remote mode of the firmware, which is of the scope: no traces on
+/// the screen of the device, its keys locked, and more captures a second.
+/// In another function it is left off: its message would be over the
+/// multimeter and the generator.
+fn set_remote(device: &mut Device, on: bool) -> Result<(), InstrumentError> {
+    if on && device.mode()? != Mode::Scope {
+        return Ok(());
+    }
+    device.set_remote(on)
+}
+
 /// Pause between attempts while the device has nothing captured. Short:
 /// asking whether it has is one short line and its reply.
 const WAIT_DELAY: Duration = Duration::from_millis(4);
@@ -122,7 +149,7 @@ pub enum Event {
     Function(DeviceFunction, Applied),
     /// The generator settings, read while the device is switched to the
     /// generator. `None` if the device does not tell them.
-    Awg(Option<AwgReadback>, Applied),
+    Awg(Option<GeneratorSettings>, Applied),
     /// The square that a device without a generator puts out instead.
     /// `None` if the device does not tell it.
     TestSignal(Option<TestSignal>, Applied),
@@ -264,7 +291,10 @@ struct Worker {
     /// Set once the device is left in order and the worker is gone.
     done: Arc<AtomicBool>,
     ctx: egui::Context,
-    device: Option<Hantek2xx2>,
+    device: Option<Device>,
+    /// The number of the capture that was read last: the device gives the
+    /// one it holds again while it has no other.
+    sequence: Option<u32>,
     acquire: AcquireMode,
     /// Settings were changed and not read back yet.
     readback_pending: bool,
@@ -338,7 +368,7 @@ pub const WAVEFORMS: [(VirtualWaveform, &str); 4] = [
 
 /// The name of the worker's thread: [`crate::report`] knows its panics by
 /// it.
-pub const THREAD: &str = "hantek-usb";
+pub const THREAD: &str = "hantek-device";
 
 impl Worker {
     fn new(
@@ -355,6 +385,7 @@ impl Worker {
             done,
             ctx,
             device: None,
+            sequence: None,
             acquire: AcquireMode::Stop,
             readback_pending: false,
             told_waiting: false,
@@ -460,11 +491,9 @@ impl Worker {
                     return;
                 };
                 *kept = signal;
-                if let Some(device) = self.device.as_mut()
-                    && device.is_virtual()
-                    && let Err(error) = device.set_virtual_signal(channel + 1, signal)
+                if let Some(virtual_device) = self.device.as_mut().and_then(Device::virtual_device)
                 {
-                    self.fail(error);
+                    virtual_device.set_signal(channel + 1, signal);
                 }
             }
             Command::Connect { virtual_device } => {
@@ -475,7 +504,7 @@ impl Worker {
                         self.emit(Event::Firmware(self.firmware.clone()));
                         self.read_test_signal();
                     }
-                    Err(message) => self.emit(Event::Error(message)),
+                    Err(error) => self.emit(Event::Error(error.to_string())),
                 }
             }
             Command::Disconnect => {
@@ -495,7 +524,7 @@ impl Worker {
                 };
                 if read != self.dmm {
                     self.dmm = read;
-                    match device.set_remote_control(read) {
+                    match set_remote(device, read) {
                         Ok(()) => self.locked = read,
                         Err(error) => self.fail(error),
                     }
@@ -503,9 +532,13 @@ impl Worker {
             }
             Command::Sync => self.readback_pending = self.device.is_some(),
             Command::AutoSet => {
-                // The device does not answer for a quarter of a minute.
+                // The device does not answer for some seconds. With no
+                // signal it changes nothing, and that is no failure.
                 let found = match self.device.as_mut() {
-                    Some(device) => device.auto_set(),
+                    Some(device) => match device.auto_set() {
+                        Err(error) if error.code() == Some(NO_SIGNAL) => Ok(()),
+                        other => other,
+                    },
                     None => Ok(()),
                 };
                 match found {
@@ -542,116 +575,86 @@ impl Worker {
 
     /// Makes sure the scope is running, remembering whether it was, and locks
     /// the device.
-    fn begin_acquiring(&mut self) -> Result<(), Hantek2xx2Error> {
+    fn begin_acquiring(&mut self) -> Result<(), InstrumentError> {
         let Some(device) = self.device.as_mut() else {
             return Ok(());
         };
         // If the device does not say, take it to have been running: leaving
         // it running by mistake is the lesser surprise.
         let running = device
-            .instrument()
             .scope_settings()
             .map_or(true, |settings| settings.state != TriggerState::Stopped);
         self.was_running = running;
         if !running {
-            device.start()?;
+            device.run()?;
         }
-        device.set_remote_control(true)?;
-        // What is shown is to be newer than the request for it.
-        device.skip_held_capture()?;
+        set_remote(device, true)?;
+        // What is shown is to be newer than the request for it: not the
+        // capture that the device holds now.
+        self.sequence = Some(device.sequence()?);
         self.locked = true;
         Ok(())
     }
 
     /// Leaves the scope the way it was before acquiring, running or stopped,
     /// or stopped in any case after a single capture, and unlocked.
-    fn end_acquiring(&mut self) -> Result<(), Hantek2xx2Error> {
+    fn end_acquiring(&mut self) -> Result<(), InstrumentError> {
         let Some(device) = self.device.as_mut() else {
             return Ok(());
         };
         debug!("leaving the scope running: {}", self.was_running);
         let restored = if self.was_running {
-            device.start()
+            // In another function the scope stands still and is not to be
+            // started: the device refuses that. It was not stopped either.
+            match device.mode() {
+                Ok(Mode::Scope) => device.run(),
+                Ok(_) => Ok(()),
+                Err(error) => Err(error),
+            }
         } else {
             device.stop()
         };
         self.locked = false;
-        device.set_remote_control(false)?;
+        device.set_remote(false)?;
         restored
     }
 
-    fn connect(&mut self, virtual_device: bool) -> Result<(String, Option<ScopeSettings>), String> {
+    fn connect(
+        &mut self,
+        virtual_device: bool,
+    ) -> Result<(String, Option<ScopeSettings>), InstrumentError> {
         let mut device = if virtual_device {
-            let mut device = Hantek2xx2::open_virtual(USB_TIMEOUT);
-            for (channel, signal) in self.signals.into_iter().enumerate() {
-                device
-                    .set_virtual_signal(channel + 1, signal)
-                    .map_err(|e| e.to_string())?;
+            let mut device = Device::virtual_any();
+            if let Some(virtual_device) = device.virtual_device() {
+                for (channel, signal) in self.signals.into_iter().enumerate() {
+                    virtual_device.set_signal(channel + 1, signal);
+                }
             }
             device
         } else {
-            Hantek2xx2::open(USB_TIMEOUT).map_err(|e| e.to_string())?
+            Device::open_any(None)?
         };
 
-        let usb_info = device.device_info();
-        let info = format!(
-            "{} {}",
-            usb_info.manufacturer.as_deref().unwrap_or("Hantek"),
-            usb_info.product.as_deref().unwrap_or_default(),
-        );
-
         // A program that was killed while it captured has left the device
-        // locked, its keys and its screen off.
-        device
-            .set_remote_control(false)
-            .map_err(|e| e.to_string())?;
-
-        // The steps below start the scope, the device does that after every
-        // capture. Find out first whether it was stopped, to stop it again.
-        let was_running = device
-            .instrument()
-            .scope_settings()
-            .map_or(true, |settings| settings.state != TriggerState::Stopped);
-
-        // An earlier program may have left a capture half read.
-        device.reset_capture_state().map_err(|e| e.to_string())?;
-        device
-            .set_device_function(DeviceFunction::Scope)
-            .map_err(|e| e.to_string())?;
-        if !was_running {
-            device.stop().map_err(|e| e.to_string())?;
-        }
-        let settings = match device.instrument().scope_settings() {
+        // in the remote mode, if the port was not closed since.
+        device.set_remote(false)?;
+        // The scope stands still in the other functions.
+        device.set_mode(Mode::Scope)?;
+        let settings = match device.scope_settings() {
             Ok(settings) => Some(settings),
             Err(error) => {
                 warn!("can not read the device settings: {}", error);
                 None
             }
         };
-        self.has_generator = match device.read_has_generator() {
-            Ok(has) => Some(has),
-            Err(error) => {
-                debug!("the device does not tell its model: {}", error);
-                None
-            }
-        };
-        self.firmware = device.firmware_version().to_string();
-        // All the models call themselves the same over USB: name the one
-        // this is, if it tells.
-        let info = match self.has_generator {
-            Some(has_generator) => {
-                let serial = device.read_serial_number().unwrap_or_else(|error| {
-                    debug!("can not read the serial number: {}", error);
-                    None
-                });
-                let maker = if virtual_device { "Virtual" } else { "Hantek" };
-                format!("{maker} {}", model_name(has_generator, serial.as_deref()))
-            }
-            None => info,
-        };
-
+        let identity = device.identity();
+        self.has_generator = Some(identity.generator);
+        self.firmware = identity.firmware.clone();
+        let maker = if virtual_device { "Virtual" } else { "Hantek" };
+        let name = format!("{maker} {}", identity.model);
+        self.sequence = None;
         self.device = Some(device);
-        Ok((info.trim().to_string(), settings))
+        Ok((name, settings))
     }
 
     fn readback(&mut self) {
@@ -660,26 +663,19 @@ impl Worker {
         let Some(device) = self.device.as_mut() else {
             return;
         };
-        // The keys do nothing while locked, but their queue on the device is
-        // small.
-        if self.locked
-            && let Err(error) = device.read_keys()
-        {
-            debug!("can not read the keys: {}", error);
-        }
-        let function = device.read_device_function();
+        let function = device.mode().map(DeviceFunction::of);
         let awg = match function {
-            Ok(DeviceFunction::AWG) => Some(device.read_awg_settings()),
+            Ok(DeviceFunction::AWG) => Some(device.generator_settings()),
             _ => None,
         };
-        match device.instrument().scope_settings() {
+        match device.scope_settings() {
             Ok(settings) => {
                 if let Ok(function) = function {
                     self.emit(Event::Function(function, self.applied));
                 }
                 self.emit(Event::Settings(settings, self.applied));
             }
-            Err(error) => return self.fail(error.into()),
+            Err(error) => return self.fail(error),
         }
         match awg {
             Some(Ok(awg)) => self.emit(Event::Awg(Some(awg), self.applied)),
@@ -700,12 +696,9 @@ impl Worker {
         let Some(device) = self.device.as_mut() else {
             return;
         };
-        let read = device.read_awg_frequency().and_then(|frequency_hz| {
-            let duty = device.read_awg_duty_square()?;
-            Ok(TestSignal {
-                frequency_hz,
-                duty: (duty * 100.0).round() as u8,
-            })
+        let read = device.signal().map(|(frequency, duty)| TestSignal {
+            frequency_hz: frequency.round() as u32,
+            duty: duty.round() as u8,
         });
         if let Err(error) = &read {
             debug!("can not read the test signal: {}", error);
@@ -717,14 +710,18 @@ impl Worker {
         let Some(device) = self.device.as_mut() else {
             return;
         };
-        match device.read_dmm() {
-            // Nothing yet, just after the function changed.
-            Ok(reading) if reading.digits == [DmmDigit::Blank; 4] => self.dmm_failing = false,
+        let read = device.dmm_function().and_then(|function| {
+            let reading = device.dmm_reading()?;
+            Ok(DmmReading::of(DmmMode::of(function), &reading))
+        });
+        match read {
             Ok(reading) => {
                 self.dmm_failing = false;
                 self.emit_news(Event::Dmm(reading));
             }
-            Err(error) if error.is_device_gone() => self.fail(error),
+            // Nothing yet, just after the function changed.
+            Err(error) if error.code() == Some(NO_DATA) => self.dmm_failing = false,
+            Err(error) if is_gone(&error) => self.fail(error),
             Err(error) => {
                 debug!("multimeter read failed: {}", error);
                 if !self.dmm_failing {
@@ -749,13 +746,10 @@ impl Worker {
         if let Some(mut device) = self.device.take() {
             // Give the device its keys and its screen back. Even if it was
             // not locked from here: an earlier program may have left it so.
-            if let Err(error) = device.set_remote_control(false) {
+            if let Err(error) = device.set_remote(false) {
                 debug!("can not unlock the device: {}", error);
             }
             self.locked = false;
-            if let Err(error) = device.close() {
-                debug!("release failed: {}", error);
-            }
         }
     }
 
@@ -766,9 +760,10 @@ impl Worker {
             };
             match action(device) {
                 Ok(()) => {}
-                // Not a failure of the device, and it goes on as before.
-                Err(Hantek2xx2Error::FunctionNotAvailable { function }) => {
-                    self.emit(Event::FunctionUnavailable(function));
+                // Not a failure of the device, and it goes on as before:
+                // only the generator is something that a device has not.
+                Err(error) if error.code() == Some(HARDWARE_MISSING) => {
+                    self.emit(Event::FunctionUnavailable(DeviceFunction::AWG));
                 }
                 Err(error) => {
                     self.fail(error);
@@ -780,9 +775,9 @@ impl Worker {
 
     /// Reports an error and stops acquiring, leaving the device as `Stop`
     /// does; drops the device if it has gone away.
-    fn fail(&mut self, error: Hantek2xx2Error) {
+    fn fail(&mut self, error: InstrumentError) {
         let was_acquiring = self.acquiring();
-        let gone = error.is_device_gone();
+        let gone = is_gone(&error);
         self.acquire = AcquireMode::Stop;
         self.emit(Event::Error(error.to_string()));
         // The device stays locked until it is told otherwise. An I/O error is taken for an unplugged
@@ -794,7 +789,7 @@ impl Worker {
         if gone {
             if let Some(mut device) = self.device.take()
                 && self.locked
-                && let Err(error) = device.set_remote_control(false)
+                && let Err(error) = device.set_remote(false)
             {
                 debug!("can not unlock the device: {}", error);
             }
@@ -811,7 +806,19 @@ impl Worker {
         };
 
         let started = Instant::now();
-        let result = device.try_frame();
+        // Asked first, not waited for with the frame: that takes as long
+        // as a capture does, half a minute at 1 s/div.
+        let held = self.sequence;
+        let result = device.sequence().and_then(|sequence| {
+            if held == Some(sequence) {
+                return Ok(None);
+            }
+            match device.frame() {
+                Ok(frame) => Ok(Some(frame)),
+                Err(error) if error.code() == Some(NO_DATA) => Ok(None),
+                Err(error) => Err(error),
+            }
+        });
         debug!("reading a frame took {:?}", started.elapsed());
         match result {
             Ok(None) => {
@@ -820,10 +827,12 @@ impl Worker {
             }
             // Nothing of it yet.
             Ok(Some(frame)) if frame.channels.iter().all(|it| it.points.is_empty()) => {
+                self.sequence = Some(frame.sequence);
                 self.tell_waiting();
                 thread::sleep(WAIT_DELAY);
             }
             Ok(Some(frame)) => {
+                self.sequence = Some(frame.sequence);
                 // A single capture is over when it is complete: until then
                 // its parts are shown as they come.
                 let last = self.acquire == AcquireMode::Single && complete(&frame);
@@ -850,7 +859,7 @@ impl Worker {
                     }
                 }
             }
-            Err(error) if error.is_timeout() => self.tell_waiting(),
+            Err(InstrumentError::Scpi(ScpiError::Timeout)) => self.tell_waiting(),
             Err(error) => self.fail(error),
         }
     }
@@ -938,7 +947,7 @@ mod tests {
         // What is changed is read back, and takes effect on the captures.
         let applied = handle.applies() + 1;
         handle.send(Command::Apply(vec![Box::new(|device| {
-            Ok(device.instrument().set_scale(1, 2.0)?)
+            device.set_scale(1, 2.0)
         })]));
         let events = events_until(
             &handle,
@@ -962,7 +971,7 @@ mod tests {
             },
         ));
         handle.send(Command::Apply(vec![Box::new(|device| {
-            Ok(device.instrument().set_time_scale(0.1)?)
+            device.set_time_scale(0.1)
         })]));
         handle.send(acquire(AcquireMode::Single));
         let events = events_within(&handle, 15, |event| matches!(event, Event::AcquireStopped));
@@ -1021,11 +1030,17 @@ mod tests {
     #[test]
     fn reads_the_multimeter() {
         let (handle, _) = virtual_scope();
+        // From a scope that runs, as the window does it: the function
+        // first, then the end of the captures.
+        handle.send(acquire(AcquireMode::Run));
+        events_until(&handle, |event| matches!(event, Event::Capture(_)));
         handle.send(Command::Apply(vec![Box::new(|device| {
-            device.set_device_function(DeviceFunction::DMM)
+            device.set_mode(Mode::Multimeter)
         })]));
+        handle.send(acquire(AcquireMode::Stop));
         handle.send(Command::Dmm(true));
         let events = events_until(&handle, |event| matches!(event, Event::Dmm(_)));
+        assert!(!events.iter().any(|event| matches!(event, Event::Error(_))));
         let Some(Event::Dmm(reading)) = events.last() else {
             unreachable!();
         };

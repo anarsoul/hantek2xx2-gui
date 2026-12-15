@@ -133,8 +133,8 @@ pub fn save(
 mod tests {
     use super::*;
     use crate::analysis::{MathOp, Volts, math};
+    use crate::cfg::{Scale, TimeScale};
     use crate::screen::{decode, test_frame};
-    use hantek2xx2_lib::device::cfg::{Scale, TimeScale};
 
     #[test]
     fn csv_columns() {

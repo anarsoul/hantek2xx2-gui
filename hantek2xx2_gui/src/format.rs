@@ -3,7 +3,7 @@
 
 use std::fmt::Display;
 
-use hantek2xx2_lib::device::cfg::{Probe, Scale};
+use crate::cfg::{Probe, Scale};
 
 use crate::settings::probe_factor;
 

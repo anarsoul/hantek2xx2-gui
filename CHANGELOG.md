@@ -20,7 +20,7 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `scpi::VirtualScpi`.
 - The library has the device over SCPI, `instrument::Instrument`: on a
   serial port, found by its USB IDs, on the simulated device, or on a TCP
-  connection to `hantek2xx2_sim`. The GUI does not use it yet.
+  connection to `hantek2xx2_sim`.
 
 ### Changed
 
@@ -40,6 +40,7 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Removed
 
+- The arbitrary waveforms of the generator: the open firmware has none.
 - `Capture rate`: it was for the patch of Hantek's firmware. The open
   firmware captures as fast as it can while the program reads it.
 - The command-line tool and the patch for Hantek's firmware. They stay in

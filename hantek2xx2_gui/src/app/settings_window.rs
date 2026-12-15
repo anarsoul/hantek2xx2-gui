@@ -1,8 +1,8 @@
 //! The window of the settings: what is of the program and the device and
 //! not of a capture, set once and left.
 
+use crate::cfg::AwgType;
 use eframe::egui::{self, RichText};
-use hantek2xx2_lib::device::cfg::AwgType;
 
 use super::{ERROR_COLOR, Link, ScopeApp, VERSION, firmware_told, frequency_control, info};
 

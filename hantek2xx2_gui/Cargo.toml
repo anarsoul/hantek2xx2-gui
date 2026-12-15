@@ -18,6 +18,10 @@ eframe = { version = "0.38", features = ["glow"] }
 
 hantek2xx2_lib = { path = "../hantek2xx2_lib", version = "0.1.0" }
 rfd = "0.18.0"
+# The names of what the controls let choose, for the presets and the MCP
+# server.
+strum = "0.28"
+strum_macros = "0.28"
 image = { version = "0.25", default-features = false, features = ["png"] }
 ctrlc = { version = "3.5.3", features = ["termination"] }
 # For the MCP server, which talks JSON.

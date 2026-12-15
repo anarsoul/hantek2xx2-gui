@@ -1,8 +1,8 @@
 //! The `Generator` tab: its controls, and the picture of what they make.
 
+use crate::cfg::AwgType;
+use crate::settings::AWG_MAX_LEVEL;
 use eframe::egui;
-use hantek2xx2_lib::device::cfg::AwgType;
-use hantek2xx2_lib::models::hantek2xx2::AWG_MAX_LEVEL;
 
 use crate::device::Command;
 use crate::format::{format_si, format_volts};
@@ -17,10 +17,6 @@ fn awg_type_label(waveform: &AwgType) -> &'static str {
         AwgType::Ramp => "Ramp",
         AwgType::Sin => "Sine",
         AwgType::Trap => "Trapezoid",
-        AwgType::Arb1 => "Arbitrary 1",
-        AwgType::Arb2 => "Arbitrary 2",
-        AwgType::Arb3 => "Arbitrary 3",
-        AwgType::Arb4 => "Arbitrary 4",
     }
 }
 
@@ -156,9 +152,8 @@ impl ScopeApp {
     /// Turns the output of the generator on or off.
     pub(super) fn set_awg_output(&mut self, on: bool) {
         self.awg_output = Some(on);
-        self.device.send(Command::Apply(vec![Box::new(move |d| {
-            if on { d.awg_start() } else { d.awg_stop() }
-        })]));
+        self.device
+            .send(Command::Apply(vec![Box::new(move |d| d.set_output(on))]));
     }
 
     /// What the generator is set to put out.

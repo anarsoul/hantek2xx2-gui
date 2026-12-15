@@ -9,14 +9,14 @@
 //! The settings are told and taken as a preset has them, by the same code:
 //! a name and a value for each.
 
+use crate::settings::AWG_MAX_LEVEL;
 use std::time::{Duration, Instant};
 
-use eframe::egui;
-use hantek2xx2_lib::device::cfg::{
+use crate::cfg::{
     AwgType, Coupling, DeviceFunction, DmmMode, Probe, Scale, TimeScale, TriggerMode, TriggerSlope,
 };
+use eframe::egui;
 use hantek2xx2_lib::models::VirtualSignal;
-use hantek2xx2_lib::models::hantek2xx2::AWG_MAX_LEVEL;
 use serde_json::{Map, Value, json};
 
 use super::{Link, ScopeApp, VERSION};
@@ -1028,17 +1028,12 @@ fn values_hint(key: &str) -> String {
     }
 }
 
-/// The shapes of the generator, by the names they are told with. What the
-/// arbitrary ones are is kept on the device.
-const SHAPES: [(AwgType, &str); 8] = [
+/// The shapes of the generator, by the names they are told with.
+const SHAPES: [(AwgType, &str); 4] = [
     (AwgType::Square, "square"),
     (AwgType::Ramp, "ramp"),
     (AwgType::Sin, "sine"),
     (AwgType::Trap, "trapezoid"),
-    (AwgType::Arb1, "arbitrary1"),
-    (AwgType::Arb2, "arbitrary2"),
-    (AwgType::Arb3, "arbitrary3"),
-    (AwgType::Arb4, "arbitrary4"),
 ];
 
 /// The generator as it is set, and whether its output is on if that is
@@ -1325,8 +1320,7 @@ fn tools() -> Value {
                             device does not report whether the output is on: use `output` \
                             to turn it on or off.",
                         "properties": {
-                            "waveform": {"enum": ["square", "ramp", "sine", "trapezoid",
-                                "arbitrary1", "arbitrary2", "arbitrary3", "arbitrary4"]},
+                            "waveform": {"enum": ["square", "ramp", "sine", "trapezoid"]},
                             "frequency_hz": {"type": "integer", "description": "From 1 Hz \
                                 up to 10 MHz for square, 1 MHz for ramp, 5 MHz for \
                                 trapezoid, and 25 MHz for the other waveforms."},

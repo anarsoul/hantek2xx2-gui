@@ -23,52 +23,47 @@ Two sibling checkouts matter:
 
 ## Where the work stands
 
-The GUI talks to a device, a real one and the virtual one, through a
-layer that is to go:
+The GUI is on `hantek2xx2_lib::instrument::Instrument`: its worker owns
+an `Instrument<Port>`, a serial port or the virtual device, and nothing
+of the protocol of Hantek's firmware is left in the library.
 
-- `hantek2xx2_lib::instrument::Instrument` is the device over SCPI, in
-  volts, seconds and hertz, on a serial port, on `VirtualScpi` or on a TCP
-  connection to `hantek2xx2_sim`.
-- `Hantek2xx2` (`models/hantek2xx2.rs`), which the worker of the GUI
-  owns, is a layer over `Instrument` with what the GUI had for Hantek's
-  firmware and still uses for the function of the device, the multimeter
-  and the generator: `DmmReading` as digits, `AwgReadback` in parts of a
-  period, the enums of `device/cfg.rs`. The scope goes past it, through
-  `Hantek2xx2::instrument`: `settings.rs` takes `ScopeSettings` and sends
-  volts and seconds, and frames come as `Frame`. What Hantek's firmware
-  had and this one has not is there as something that does nothing:
-  `read_keys`, `reset_capture_state`. `set_remote_control` is the remote
-  mode. It is there to keep the GUI running while the GUI is moved to
-  `Instrument`, not to build on.
 - The GUI keeps positions and the trigger level in divisions, as the
   device does, 25 steps to a division, and V/div and the time base as
-  steps (`Scale`, `TimeScale` of `device/cfg.rs`). `Settings::apply` and
+  steps (`Scale`, `TimeScale` of `cfg.rs`). `Settings::apply` and
   `Settings::diff` turn them into volts and seconds and back. A position
   that the device reports is taken over only if it is another step than
   the one known: else it would be sent back, rounded, over and over.
-- With it the GUI was run on a 2C72: the test signal at 200 us/div, 56
-  captures a second, and the device left as it was found.
 - The worker sends frames as they come, the parts of a capture at
   100 ms/div and slower too, and `screen::decode` places them by their
-  preambles and the time base and position the GUI has.
+  preambles and the time base and position the GUI has. It asks
+  `WAV:SEQ?` first and reads a frame only when the number is another:
+  the query for a frame waits as long as a capture takes.
 - The single sweep of the device is not used: the GUI takes one capture
   and stops, with the device in the normal sweep. What the device reports
   as normal stays `Single` in the GUI if it was.
 - The worker still does what Hantek's firmware needed and may not be
   needed now: it asks for the settings every second while it captures,
-  and starts and stops the scope around its captures. To be looked at
-  again when it is moved to `Instrument`.
+  and starts and stops the scope around its captures.
+- The GUI was run on a 2C72, without a display, through the MCP server:
+  55 to 59 captures a second at 1 us/div, settings set and read back the
+  same, the trigger where it was put, a capture at 100 ms/div drawn in
+  parts, the roll mode on and ended by a faster time base, a single
+  capture, the multimeter, the frequency of the test signal, and the
+  device left as it was found. Not tried on a device: the generator,
+  which a 2C72 has not, two channels, `Auto`.
 - `hantek2xx2_gui/README.md` still describes the program as it was, under a
-  note that says so.
+  note that says so: the sections on connecting, on the device's keys and
+  on `Auto` are of Hantek's firmware.
 
-What is to come, each a change of its own:
+What is to come:
 
-1. The worker (`device.rs`) on `Instrument` itself, and the enums of the
-   controls the GUI's own or those of `instrument`.
-2. The multimeter and the generator on `dmm_reading` and
-   `generator_settings`.
-3. `Hantek2xx2`, `device/cfg.rs` and `device/usb.rs` go. The README of
-   the GUI.
+1. On a device with a generator: the `Generator` tab.
+2. The README of the GUI, with its screenshots.
+3. What the firmware has and the GUI does not use: the single sweep,
+   hold, relative and the statistics of the multimeter, `WAV:MEAS?`, the
+   bandwidth limit as the device tells it for a model.
+4. `--connect` to a serial port by name, and to `hantek2xx2_sim`:
+   `Port` has the TCP connection, the GUI does not offer it.
 
 ## Layout
 
@@ -118,16 +113,12 @@ A cargo workspace of three crates, edition 2024, all of the same version.
   remote mode, the multimeter, the generator. It keeps no copy of what
   the device is set to. After a reply that did not come in time it
   listens until the port is silent before it asks again. Its tests, in
-  `instrument/tests.rs`, are against `VirtualScpi`.
+  `instrument/tests.rs`, are against `VirtualScpi`. `Port` is any of
+  what a device is talked to through, for a program that learns only as
+  it runs which: `Instrument::open_any`, `virtual_any`.
 - `examples/scope.rs`: reports on a device and reads frames; with
   `--exercise` it sets the scope, reads back and puts back. What to run
   on a device after a change to `Instrument` or to the firmware.
-- `device/usb.rs`: `DeviceInfo`, which `Hantek2xx2` still gives.
-- `device/cfg.rs`: the enums of what can be set (`Scale`, `TimeScale`,
-  `Coupling`, `TriggerMode`, `DmmMode`, ...). The library keeps no copy of
-  what the device is set to: it reads it back.
-- `models/hantek2xx2.rs`: `Hantek2xx2`, the layer over `Instrument` for
-  the GUI as it is: see "Where the work stands".
 - `models/signal.rs`: `VirtualSignal` and `VirtualWaveform`, what a
   channel of the virtual device gets.
 
@@ -157,10 +148,14 @@ address than `127.0.0.1:5025`, `--verbose` to see what goes over.
   of, with `cargo wix`: `main.wxs`, whose `UpgradeCode` never changes, and
   the GPL as RTF. `build.rs` puts the icon into the Windows binary and
   makes `VERSION` of what `git describe` says.
-- `device.rs`: the worker thread. It alone owns the device; the UI sends
-  it `Command`s and gets `Event`s over channels, and never blocks on the
-  device. Connects to the virtual device of the library as well, which its
-  tests use.
+- `device.rs`: the worker thread. It alone owns the device, an
+  `Instrument<Port>`; the UI sends it `Command`s and gets `Event`s over
+  channels, and never blocks on the device. Connects to the virtual
+  device of the library as well, which its tests use.
+- `cfg.rs`: what the controls let choose, as enums with the names that
+  the presets and the MCP server know them by, and the steps of V/div and
+  of the time base. `reading.rs`: the reading of the multimeter as the
+  four digits of the device's screen.
 - `settings.rs`: `Settings` and `AwgSettings`, what the controls show.
   `diff` against what was applied gives the `Action`s for the worker; what
   is read from the device is taken over here. The settings of the scope as

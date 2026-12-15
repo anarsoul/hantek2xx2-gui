@@ -3,7 +3,7 @@
 
 use eframe::egui;
 
-use hantek2xx2_lib::device::cfg::DeviceFunction;
+use crate::cfg::DeviceFunction;
 
 use super::{ScopeApp, View};
 use crate::analysis::MathOp;

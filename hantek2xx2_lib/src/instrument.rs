@@ -6,7 +6,7 @@
 //! copy of what the device is set to: the keys of the device work during
 //! remote control, and a query answers what is set now.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
@@ -64,6 +64,67 @@ impl InstrumentError {
 }
 
 type Result<V> = std::result::Result<V, InstrumentError>;
+
+/// Any of what a device is talked to through, for a program that has one
+/// device and learns only as it runs which kind.
+pub enum Port {
+    Serial(SerialPort),
+    Tcp(TcpStream),
+    Virtual(Box<VirtualScpi>),
+}
+
+impl Read for Port {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Serial(port) => port.read(buf),
+            Self::Tcp(stream) => stream.read(buf),
+            Self::Virtual(device) => device.read(buf),
+        }
+    }
+}
+
+impl Write for Port {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Serial(port) => port.write(buf),
+            Self::Tcp(stream) => stream.write(buf),
+            Self::Virtual(device) => device.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Serial(port) => port.flush(),
+            Self::Tcp(stream) => stream.flush(),
+            Self::Virtual(device) => device.flush(),
+        }
+    }
+}
+
+impl Instrument<Port> {
+    /// As [`Instrument::open`], for a device of any kind.
+    pub fn open_any(path: Option<&str>) -> Result<Self> {
+        let port = match path {
+            Some(path) => SerialPort::open(path)?,
+            None => SerialPort::open_first()?,
+        };
+        Self::new(Port::Serial(port))
+    }
+
+    /// The device made in the program, for a device of any kind.
+    pub fn virtual_any() -> Self {
+        Self::new(Port::Virtual(Box::default())).expect("the virtual device answers")
+    }
+
+    /// The virtual device, if that is what this is: to give its channels
+    /// their signals.
+    pub fn virtual_device(&mut self) -> Option<&mut VirtualScpi> {
+        match self.scpi.port_mut() {
+            Port::Virtual(device) => Some(device),
+            _ => None,
+        }
+    }
+}
 
 /// What `*IDN?` tells.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -461,10 +522,6 @@ impl<T: Read + Write> Instrument<T> {
     /// The client underneath, for what this has no method for.
     pub fn scpi(&mut self) -> &mut Scpi<T> {
         &mut self.scpi
-    }
-
-    pub fn scpi_ref(&self) -> &Scpi<T> {
-        &self.scpi
     }
 
     pub fn into_port(self) -> T {

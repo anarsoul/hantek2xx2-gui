@@ -5,11 +5,14 @@
 //! and what the device reads back afterwards, changed by its keys or by
 //! itself, is taken over again.
 
-use hantek2xx2_lib::device::cfg::{
+use crate::cfg::{
     AwgType, Coupling, DeviceFunction, Probe, Scale, TimeScale, TriggerMode, TriggerSlope,
 };
-use hantek2xx2_lib::instrument::{self, ScopeSettings, TimeMode, TriggerState};
-use hantek2xx2_lib::models::hantek2xx2::{AWG_MAX_LEVEL, AwgReadback, Hantek2xx2, Hantek2xx2Error};
+use hantek2xx2_lib::instrument::{
+    self, GeneratorSettings, InstrumentError, Mode, ScopeSettings, TimeMode, TriggerState,
+};
+
+use crate::device::Device;
 
 pub const NUM_CHANNELS: usize = 2;
 
@@ -20,7 +23,11 @@ pub const H_DIVS: f32 = 12.0;
 /// Device units per division, for offsets and trigger level.
 pub const UNITS_PER_DIV: f32 = 25.0;
 
-pub type Action = Box<dyn FnOnce(&mut Hantek2xx2) -> Result<(), Hantek2xx2Error> + Send>;
+pub type Action = Box<dyn FnOnce(&mut Device) -> Result<(), InstrumentError> + Send>;
+
+/// The generator puts out no more than this many volts to either side of
+/// zero: amplitude and offset together have to stay within.
+pub const AWG_MAX_LEVEL: f32 = 2.5;
 
 #[derive(Clone, PartialEq)]
 pub struct ChannelSettings {
@@ -320,8 +327,14 @@ impl Settings {
         }
 
         if changed!(function) {
-            let v = self.function.clone();
-            actions.push(Box::new(move |d| d.set_device_function(v)));
+            let mode = self.function.mode();
+            actions.push(Box::new(move |d| {
+                // The remote mode is of the scope.
+                if mode != Mode::Scope {
+                    d.set_remote(false)?;
+                }
+                d.set_mode(mode)
+            }));
         }
 
         for idx in 0..NUM_CHANNELS {
@@ -334,42 +347,36 @@ impl Settings {
                     Coupling::DC => instrument::Coupling::Dc,
                     Coupling::GND => instrument::Coupling::Ground,
                 };
-                actions.push(Box::new(move |d| Ok(d.instrument().set_coupling(ch, v)?)));
+                actions.push(Box::new(move |d| d.set_coupling(ch, v)));
             }
             // With another probe V/div stays the step it is, and is another
             // voltage at the tip: the device is told that one.
             if changed!(channels[idx].probe) {
                 let v = probe_factor(&channel.probe) as u32;
-                actions.push(Box::new(move |d| Ok(d.instrument().set_probe(ch, v)?)));
+                actions.push(Box::new(move |d| d.set_probe(ch, v)));
             }
             if changed!(channels[idx].scale) || changed!(channels[idx].probe) {
-                actions.push(Box::new(move |d| {
-                    Ok(d.instrument().set_scale(ch, volts_per_div)?)
-                }));
+                actions.push(Box::new(move |d| d.set_scale(ch, volts_per_div)));
             }
             // After V/div: the device takes the position in volts and
             // keeps it as a place on the screen.
             if moved!(V_DIVS / 2.0, channels[idx].offset_div) {
                 let units = div_to_units(channel.offset_div, V_DIVS / 2.0);
                 let divs = f64::from(units / UNITS_PER_DIV - V_DIVS / 2.0);
-                actions.push(Box::new(move |d| {
-                    Ok(d.instrument().set_offset(ch, divs * volts_per_div)?)
-                }));
+                actions.push(Box::new(move |d| d.set_offset(ch, divs * volts_per_div)));
             }
             if changed!(channels[idx].bw_limit) {
                 let v = channel.bw_limit;
-                actions.push(Box::new(move |d| {
-                    Ok(d.instrument().set_bandwidth_limit(ch, v)?)
-                }));
+                actions.push(Box::new(move |d| d.set_bandwidth_limit(ch, v)));
             }
             if changed!(channels[idx].enabled) {
                 let v = channel.enabled;
                 actions.push(Box::new(move |d| {
-                    match d.instrument().set_channel_on(ch, v) {
+                    match d.set_channel_on(ch, v) {
                         // The only channel that is on stays on: what is
                         // read back then tells so.
                         Err(error) if !v && error.code() == Some(SETTINGS_CONFLICT) => Ok(()),
-                        other => Ok(other?),
+                        other => other,
                     }
                 }));
             }
@@ -377,9 +384,7 @@ impl Settings {
 
         let secs_per_div = self.time_scale.secs_per_div();
         if changed!(time_scale) {
-            actions.push(Box::new(move |d| {
-                Ok(d.instrument().set_time_scale(secs_per_div)?)
-            }));
+            actions.push(Box::new(move |d| d.set_time_scale(secs_per_div)));
         }
         // After the time base: a faster one than it is for ends it.
         if changed!(roll) {
@@ -388,10 +393,10 @@ impl Settings {
             } else {
                 TimeMode::Main
             };
-            actions.push(Box::new(move |d| match d.instrument().set_time_mode(v) {
+            actions.push(Box::new(move |d| match d.set_time_mode(v) {
                 // Not at this time base: what is read back tells so.
                 Err(error) if error.code() == Some(SETTINGS_CONFLICT) => Ok(()),
-                other => Ok(other?),
+                other => other,
             }));
         }
         if moved!(H_DIVS / 2.0, time_offset_div) {
@@ -399,15 +404,11 @@ impl Settings {
             // the trigger.
             let units = div_to_units(self.time_offset_div, H_DIVS / 2.0);
             let divs = f64::from(H_DIVS / 2.0 - units / UNITS_PER_DIV);
-            actions.push(Box::new(move |d| {
-                Ok(d.instrument().set_time_offset(divs * secs_per_div)?)
-            }));
+            actions.push(Box::new(move |d| d.set_time_offset(divs * secs_per_div)));
         }
         if changed!(trigger_source) {
             let v = self.trigger_source as u8;
-            actions.push(Box::new(move |d| {
-                Ok(d.instrument().set_trigger_source(v)?)
-            }));
+            actions.push(Box::new(move |d| d.set_trigger_source(v)));
         }
         if changed!(trigger_slope) {
             let v = match self.trigger_slope {
@@ -415,9 +416,7 @@ impl Settings {
                 TriggerSlope::Falling => instrument::Slope::Falling,
                 TriggerSlope::Both => instrument::Slope::Either,
             };
-            actions.push(Box::new(move |d| {
-                Ok(d.instrument().set_trigger_slope(v)?)
-            }));
+            actions.push(Box::new(move |d| d.set_trigger_slope(v)));
         }
         if changed!(trigger_mode) {
             // The single sweep is not set on the device: one capture is
@@ -427,7 +426,7 @@ impl Settings {
                 TriggerMode::Auto => instrument::Sweep::Auto,
                 TriggerMode::Normal | TriggerMode::Single => instrument::Sweep::Normal,
             };
-            actions.push(Box::new(move |d| Ok(d.instrument().set_sweep(v)?)));
+            actions.push(Box::new(move |d| d.set_sweep(v)));
         }
         if moved!(V_DIVS / 2.0, trigger_level_div) {
             // In volts of its channel, which is that many divisions above
@@ -436,9 +435,7 @@ impl Settings {
             let units = div_to_units(self.trigger_level_div, V_DIVS / 2.0)
                 - div_to_units(source.offset_div, V_DIVS / 2.0);
             let volts = f64::from(units / UNITS_PER_DIV) * source.volts_per_div();
-            actions.push(Box::new(move |d| {
-                Ok(d.instrument().set_trigger_level(volts)?)
-            }));
+            actions.push(Box::new(move |d| d.set_trigger_level(volts)));
         }
 
         actions
@@ -482,33 +479,24 @@ impl Default for AwgSettings {
     }
 }
 
-fn percent(part: f32) -> u8 {
-    (part * 100.0).round().clamp(0.0, 100.0) as u8
-}
-
 fn millivolts(volts: f32) -> f32 {
     (volts * 1000.0).round() / 1000.0
 }
 
 impl AwgSettings {
     /// What the device reports.
-    pub fn from_readback(read: &AwgReadback) -> Self {
-        let rise = percent(read.trap_rise);
-        let high = percent(read.trap_high);
-        let low = percent(read.trap_low);
+    pub fn from_readback(read: &GeneratorSettings) -> Self {
+        let percent = |value: f64| value.round().clamp(0.0, 100.0) as u8;
         let mut settings = Self {
-            waveform: read.awg_type.clone(),
-            frequency_hz: read.frequency,
-            amplitude_v: read.amplitude,
-            offset_v: read.offset,
-            duty_square: percent(read.duty_square),
-            duty_ramp: percent(read.duty_ramp),
-            trap_rise: rise,
-            trap_high: high,
-            trap_fall: 100u8
-                .saturating_sub(rise)
-                .saturating_sub(high)
-                .saturating_sub(low),
+            waveform: AwgType::of(read.waveform),
+            frequency_hz: read.frequency.round() as u32,
+            amplitude_v: read.amplitude as f32,
+            offset_v: read.offset as f32,
+            duty_square: percent(read.duty_cycle),
+            duty_ramp: percent(read.symmetry),
+            trap_rise: percent(read.rise),
+            trap_high: percent(read.high),
+            trap_fall: percent(read.fall),
         };
         settings.limit();
         settings
@@ -517,11 +505,9 @@ impl AwgSettings {
     /// Takes over what was changed on the device since these settings were
     /// sent to it.
     ///
-    /// The device cuts the numbers off when reporting, so a value just below
-    /// the one sent is the one sent. And it only works out the low part of
-    /// the trapezoid when that is set with its own keys: as long as the other
-    /// parts are those sent, the falling part is taken to be as well.
-    pub fn follow(&mut self, read: &AwgReadback) {
+    /// A value next to the one sent is the one sent: the device may round
+    /// what it reports another way than it is rounded here.
+    pub fn follow(&mut self, read: &GeneratorSettings) {
         let read = Self::from_readback(read);
         let near = |a: u8, b: u8| a.abs_diff(b) <= 1;
 
@@ -579,45 +565,43 @@ impl AwgSettings {
         let changed = |get: fn(&Self) -> f64| applied.is_none_or(|a| get(a) != get(self));
 
         if applied.is_none_or(|a| a.waveform != self.waveform) {
-            let waveform = self.waveform.clone();
-            actions.push(Box::new(move |d| d.set_awg_type(waveform)));
+            let waveform = self.waveform.waveform();
+            actions.push(Box::new(move |d| d.set_waveform(waveform)));
         }
         if changed(|s| s.frequency_hz as f64) {
-            let frequency = self.frequency_hz;
-            actions.push(Box::new(move |d| d.set_awg_frequency(frequency)));
+            let frequency = f64::from(self.frequency_hz);
+            actions.push(Box::new(move |d| d.set_frequency(frequency)));
         }
         if changed(|s| s.amplitude_v as f64) {
-            let amplitude = self.amplitude_v;
-            actions.push(Box::new(move |d| d.set_awg_amplitude(amplitude)));
+            let amplitude = f64::from(self.amplitude_v);
+            actions.push(Box::new(move |d| d.set_amplitude(amplitude)));
         }
         if changed(|s| s.offset_v as f64) {
-            let offset = self.offset_v;
-            actions.push(Box::new(move |d| d.set_awg_offset(offset)));
+            let offset = f64::from(self.offset_v);
+            actions.push(Box::new(move |d| d.set_generator_offset(offset)));
         }
         if changed(|s| s.duty_square as f64) {
-            let duty = self.duty_square as f32 / 100.0;
-            actions.push(Box::new(move |d| d.set_awg_duty_square(duty)));
+            let duty = f64::from(self.duty_square);
+            actions.push(Box::new(move |d| d.set_duty_cycle(duty)));
         }
         if changed(|s| s.duty_ramp as f64) {
-            let duty = self.duty_ramp as f32 / 100.0;
-            actions.push(Box::new(move |d| d.set_awg_duty_ramp(duty)));
+            let duty = f64::from(self.duty_ramp);
+            actions.push(Box::new(move |d| d.set_symmetry(duty)));
         }
         if changed(|s| s.trap_rise as f64)
             || changed(|s| s.trap_high as f64)
             || changed(|s| s.trap_fall as f64)
         {
-            let rise = self.trap_rise as f32 / 100.0;
-            let high = self.trap_high as f32 / 100.0;
-            let fall = self.trap_fall as f32 / 100.0;
-            // What the library calls low is the falling part.
-            actions.push(Box::new(move |d| d.set_awg_duty_trap(high, fall, rise)));
+            let rise = f64::from(self.trap_rise);
+            let high = f64::from(self.trap_high);
+            let fall = f64::from(self.trap_fall);
+            actions.push(Box::new(move |d| d.set_trapezoid(rise, high, fall)));
         }
         actions
     }
 
     /// The shape of the waveform: its level, -1 to 1, at `phase`, 0 to 1 of a
-    /// period. This is how the device computes it. `None` for the arbitrary
-    /// waveforms, which only the device knows.
+    /// period. This is how the device computes it.
     pub fn shape(&self, phase: f32) -> Option<f32> {
         // From -1 to 1 over `length`, at `at` of it.
         let slope = |at: f32, length: f32| {
@@ -656,7 +640,6 @@ impl AwgSettings {
                     -1.0
                 })
             }
-            _ => None,
         }
     }
 }
@@ -675,17 +658,18 @@ mod tests {
     use super::*;
     use hantek2xx2_lib::instrument::{ChannelSettings as Channel, TriggerSettings};
 
-    fn readback(settings: &AwgSettings) -> AwgReadback {
-        AwgReadback {
-            awg_type: settings.waveform.clone(),
-            frequency: settings.frequency_hz,
-            amplitude: settings.amplitude_v,
-            offset: settings.offset_v,
-            duty_square: settings.duty_square as f32 / 100.0,
-            duty_ramp: settings.duty_ramp as f32 / 100.0,
-            trap_rise: settings.trap_rise as f32 / 100.0,
-            trap_high: settings.trap_high as f32 / 100.0,
-            trap_low: settings.trap_low() as f32 / 100.0,
+    fn readback(settings: &AwgSettings) -> GeneratorSettings {
+        GeneratorSettings {
+            waveform: settings.waveform.waveform(),
+            frequency: f64::from(settings.frequency_hz),
+            amplitude: f64::from(settings.amplitude_v),
+            offset: f64::from(settings.offset_v),
+            duty_cycle: f64::from(settings.duty_square),
+            symmetry: f64::from(settings.duty_ramp),
+            rise: f64::from(settings.trap_rise),
+            high: f64::from(settings.trap_high),
+            fall: f64::from(settings.trap_fall),
+            output: false,
         }
     }
 
@@ -775,22 +759,17 @@ mod tests {
         // Cut off by the device: still what was sent.
         let mut read = readback(&awg);
         read.amplitude = 0.999;
-        read.duty_square = 0.49;
+        read.duty_cycle = 49.0;
         let sent = awg.clone();
         awg.follow(&read);
         assert_eq!(awg, sent);
 
-        // The low part is stale, the other parts are as sent.
-        read.trap_low = 0.9;
-        awg.follow(&read);
-        assert_eq!(awg, sent);
-
         // Changed with the keys of the device.
-        read.trap_rise = 0.1;
-        read.trap_high = 0.2;
-        read.trap_low = 0.3;
-        read.frequency = 440;
-        read.awg_type = AwgType::Trap;
+        read.rise = 10.0;
+        read.high = 20.0;
+        read.fall = 40.0;
+        read.frequency = 440.0;
+        read.waveform = instrument::Waveform::Trapezoid;
         awg.follow(&read);
         assert_eq!((awg.trap_rise, awg.trap_high, awg.trap_fall), (10, 20, 40));
         assert_eq!(awg.frequency_hz, 440);
@@ -815,8 +794,6 @@ mod tests {
         assert_eq!(awg.shape(0.3), Some(1.0));
         assert_eq!(awg.shape(0.625), Some(0.0));
         assert_eq!(awg.shape(0.9), Some(-1.0));
-        awg.waveform = AwgType::Arb2;
-        assert_eq!(awg.shape(0.5), None);
     }
 
     /// What a device reports that is set as these, but for V/div of 2 V

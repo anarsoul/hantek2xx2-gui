@@ -1521,6 +1521,8 @@ dependencies = [
  "pretty_env_logger",
  "rfd",
  "serde_json",
+ "strum",
+ "strum_macros",
  "winresource",
 ]
 
@@ -1530,8 +1532,6 @@ version = "0.1.0"
 dependencies = [
  "log",
  "serialport",
- "strum",
- "strum_macros",
  "thiserror 2.0.21",
 ]
 

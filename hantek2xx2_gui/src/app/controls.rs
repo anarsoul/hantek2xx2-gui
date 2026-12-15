@@ -1,7 +1,7 @@
 //! The panel of the controls of the scope.
 
+use crate::cfg::{Coupling, Probe, Scale, TimeScale, TriggerMode, TriggerSlope};
 use eframe::egui::{self, RichText};
-use hantek2xx2_lib::device::cfg::{Coupling, Probe, Scale, TimeScale, TriggerMode, TriggerSlope};
 
 use hantek2xx2_lib::models::VirtualWaveform;
 

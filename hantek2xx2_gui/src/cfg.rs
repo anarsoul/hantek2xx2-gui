@@ -1,8 +1,12 @@
-//! TODO not all types need to be float, some should actually be u32, e.g. AWG Amplitude.
+//! What the controls let choose, with the names that the presets and the
+//! MCP server know them by, and the steps of V/div and of the time base.
 
+use hantek2xx2_lib::instrument::{DmmFunction, Mode, Waveform};
 use strum::IntoEnumIterator;
 use strum_macros::{Display, EnumIter, EnumString, VariantNames};
 
+// The names are what the presets and the MCP server have.
+#[allow(clippy::upper_case_acronyms)]
 #[derive(Display, Debug, Clone, EnumString, EnumIter, VariantNames, PartialEq, Eq)]
 pub enum DeviceFunction {
     /// Oscilloscope
@@ -13,26 +17,10 @@ pub enum DeviceFunction {
     DMM,
 }
 
-impl DeviceFunction {
-    pub fn my_iter() -> impl Iterator<Item = DeviceFunction> {
-        Self::iter()
-    }
+impl DeviceFunction {}
 
-    pub fn my_options() -> Vec<(String, Self)> {
-        Self::my_iter()
-            .map(|it| {
-                let as_string = it.my_to_string().to_string();
-                (as_string, it)
-            })
-            .collect()
-    }
-
-    // Because CLion doesn't like the Display implemented by strum.
-    pub fn my_to_string(&self) -> impl std::fmt::Display + '_ {
-        self
-    }
-}
-
+// The names are what the presets and the MCP server have.
+#[allow(clippy::upper_case_acronyms)]
 #[derive(Display, Debug, Clone, EnumString, EnumIter, VariantNames, PartialEq, Eq)]
 pub enum Coupling {
     /// AC coupling: blocks the DC component
@@ -46,20 +34,6 @@ pub enum Coupling {
 impl Coupling {
     pub fn my_iter() -> impl Iterator<Item = Coupling> {
         Self::iter()
-    }
-
-    pub fn my_options() -> Vec<(String, Self)> {
-        Self::my_iter()
-            .map(|it| {
-                let as_string = it.my_to_string().to_string();
-                (as_string, it)
-            })
-            .collect()
-    }
-
-    // Because CLion doesn't like the Display implemented by strum.
-    pub fn my_to_string(&self) -> impl std::fmt::Display + '_ {
-        self
     }
 }
 
@@ -78,20 +52,6 @@ pub enum Probe {
 impl Probe {
     pub fn my_iter() -> impl Iterator<Item = Probe> {
         Self::iter()
-    }
-
-    pub fn my_options() -> Vec<(String, Self)> {
-        Self::my_iter()
-            .map(|it| {
-                let as_string = it.my_to_string().to_string();
-                (as_string, it)
-            })
-            .collect()
-    }
-
-    // Because CLion doesn't like the Display implemented by strum.
-    pub fn my_to_string(&self) -> impl std::fmt::Display + '_ {
-        self
     }
 }
 
@@ -116,20 +76,6 @@ pub enum Scale {
 impl Scale {
     pub fn my_iter() -> impl Iterator<Item = Scale> {
         Self::iter()
-    }
-
-    pub fn my_options() -> Vec<(String, Self)> {
-        Self::my_iter()
-            .map(|it| {
-                let as_string = it.my_to_string().to_string();
-                (as_string, it)
-            })
-            .collect()
-    }
-
-    // Because CLion doesn't like the Display implemented by strum.
-    pub fn my_to_string(&self) -> impl std::fmt::Display + '_ {
-        self
     }
 
     pub fn raw_value(&self) -> f32 {
@@ -209,20 +155,6 @@ impl TimeScale {
         };
         number.parse::<f64>().unwrap_or(1.0) * factor
     }
-
-    pub fn my_options() -> Vec<(String, Self)> {
-        Self::my_iter()
-            .map(|it| {
-                let as_string = it.my_to_string().to_string();
-                (as_string, it)
-            })
-            .collect()
-    }
-
-    // Because CLion doesn't like the Display implemented by strum.
-    pub fn my_to_string(&self) -> impl std::fmt::Display + '_ {
-        self
-    }
 }
 
 #[allow(non_camel_case_types)]
@@ -239,20 +171,6 @@ pub enum TriggerSlope {
 impl TriggerSlope {
     pub fn my_iter() -> impl Iterator<Item = TriggerSlope> {
         Self::iter()
-    }
-
-    pub fn my_options() -> Vec<(String, Self)> {
-        Self::my_iter()
-            .map(|it| {
-                let as_string = it.my_to_string().to_string();
-                (as_string, it)
-            })
-            .collect()
-    }
-
-    // Because CLion doesn't like the Display implemented by strum.
-    pub fn my_to_string(&self) -> impl std::fmt::Display + '_ {
-        self
     }
 }
 
@@ -271,20 +189,6 @@ impl TriggerMode {
     pub fn my_iter() -> impl Iterator<Item = TriggerMode> {
         Self::iter()
     }
-
-    pub fn my_options() -> Vec<(String, Self)> {
-        Self::my_iter()
-            .map(|it| {
-                let as_string = it.my_to_string().to_string();
-                (as_string, it)
-            })
-            .collect()
-    }
-
-    // Because CLion doesn't like the Display implemented by strum.
-    pub fn my_to_string(&self) -> impl std::fmt::Display + '_ {
-        self
-    }
 }
 
 #[allow(non_camel_case_types)]
@@ -298,14 +202,6 @@ pub enum AwgType {
     Sin,
     /// Trapezoid
     Trap,
-    /// Arbitrary waveform 1
-    Arb1,
-    /// Arbitrary waveform 2
-    Arb2,
-    /// Arbitrary waveform 3
-    Arb3,
-    /// Arbitrary waveform 4
-    Arb4,
 }
 
 impl AwgType {
@@ -322,20 +218,6 @@ impl AwgType {
 
     pub fn my_iter() -> impl Iterator<Item = AwgType> {
         Self::iter()
-    }
-
-    pub fn my_options() -> Vec<(String, Self)> {
-        Self::my_iter()
-            .map(|it| {
-                let as_string = it.my_to_string().to_string();
-                (as_string, it)
-            })
-            .collect()
-    }
-
-    // Because CLion doesn't like the Display implemented by strum.
-    pub fn my_to_string(&self) -> impl std::fmt::Display + '_ {
-        self
     }
 }
 
@@ -359,20 +241,94 @@ impl DmmMode {
     pub fn my_iter() -> impl Iterator<Item = DmmMode> {
         Self::iter()
     }
+}
 
-    pub fn my_options() -> Vec<(String, Self)> {
-        Self::my_iter()
-            .map(|it| {
-                let as_string = it.my_to_string().to_string();
-                (as_string, it)
-            })
-            .collect()
+impl DeviceFunction {
+    pub fn mode(&self) -> Mode {
+        match self {
+            Self::Scope => Mode::Scope,
+            Self::AWG => Mode::Generator,
+            Self::DMM => Mode::Multimeter,
+        }
     }
 
-    // Because CLion doesn't like the Display implemented by strum.
-    pub fn my_to_string(&self) -> impl std::fmt::Display + '_ {
-        self
+    pub fn of(mode: Mode) -> Self {
+        match mode {
+            Mode::Scope => Self::Scope,
+            Mode::Generator => Self::AWG,
+            Mode::Multimeter => Self::DMM,
+        }
     }
+}
+
+impl DmmMode {
+    pub fn function(&self) -> DmmFunction {
+        match self {
+            Self::AcA => DmmFunction::AcAmperes,
+            Self::DcA => DmmFunction::DcAmperes,
+            Self::AcMa => DmmFunction::AcMilliamperes,
+            Self::DcMa => DmmFunction::DcMilliamperes,
+            Self::DcMv => DmmFunction::DcMillivolts,
+            Self::DcV => DmmFunction::DcVolts,
+            Self::AcV => DmmFunction::AcVolts,
+            Self::Capacitance => DmmFunction::Capacitance,
+            Self::Resistance => DmmFunction::Resistance,
+            Self::Continuity => DmmFunction::Continuity,
+            Self::Diode => DmmFunction::Diode,
+        }
+    }
+
+    pub fn of(function: DmmFunction) -> Self {
+        match function {
+            DmmFunction::AcAmperes => Self::AcA,
+            DmmFunction::DcAmperes => Self::DcA,
+            DmmFunction::AcMilliamperes => Self::AcMa,
+            DmmFunction::DcMilliamperes => Self::DcMa,
+            DmmFunction::DcMillivolts => Self::DcMv,
+            DmmFunction::DcVolts => Self::DcV,
+            DmmFunction::AcVolts => Self::AcV,
+            DmmFunction::Capacitance => Self::Capacitance,
+            DmmFunction::Resistance => Self::Resistance,
+            DmmFunction::Continuity => Self::Continuity,
+            DmmFunction::Diode => Self::Diode,
+        }
+    }
+}
+
+impl AwgType {
+    pub fn waveform(&self) -> Waveform {
+        match self {
+            Self::Square => Waveform::Square,
+            Self::Ramp => Waveform::Ramp,
+            Self::Sin => Waveform::Sine,
+            Self::Trap => Waveform::Trapezoid,
+        }
+    }
+
+    pub fn of(waveform: Waveform) -> Self {
+        match waveform {
+            Waveform::Square => Self::Square,
+            Waveform::Ramp => Self::Ramp,
+            Waveform::Sine => Self::Sin,
+            Waveform::Trapezoid => Self::Trap,
+        }
+    }
+}
+
+/// Up to what frequency the inputs of a channel let a signal through with
+/// the bandwidth limit on, in Hz, whatever the model.
+pub const BANDWIDTH_LIMITED_HZ: f64 = 20e6;
+
+/// Up to what frequency the inputs of a model let a signal through, in Hz:
+/// the model as the device names it, `2C72`. That of the wider one if the name
+/// does not tell.
+///
+/// The device does not filter beyond that. For a slower time base it takes
+/// every so-manieth sample and leaves the others out, it does not take
+/// their mean: whatever the signal has above half of the sample rate is in
+/// the capture, as something of a lower frequency.
+pub fn model_bandwidth_hz(model: &str) -> f64 {
+    if model.ends_with("42") { 40e6 } else { 70e6 }
 }
 
 #[cfg(test)]

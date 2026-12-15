@@ -1,7 +1,7 @@
 //! The reading of the multimeter.
 
+use crate::cfg::DmmMode;
 use eframe::egui::{self, RichText};
-use hantek2xx2_lib::device::cfg::DmmMode;
 
 use crate::format::format_si;
 use crate::screen::CHANNEL_COLORS;
