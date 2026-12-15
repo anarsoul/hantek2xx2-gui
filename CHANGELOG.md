@@ -13,6 +13,9 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of its `develop` branch, under the names `hantek2xx2_gui` and
   `hantek2xx2_lib`. The program keeps its settings in `hantek2xx2-gui` of
   the user's configuration folder, so it can be installed next to hanteker.
+- `hantek2xx2_sim`, a simulated oscilloscope for the command line. It
+  accepts the SCPI commands of the firmware on a TCP port, `127.0.0.1:5025`
+  by default, and answers as the firmware does.
 - The library has a SCPI client, `scpi::Scpi`, and a simulated device,
   `scpi::VirtualScpi`.
 

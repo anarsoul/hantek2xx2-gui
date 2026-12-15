@@ -39,6 +39,9 @@ for channel in &frame.channels {
 }
 ```
 
+`hantek2xx2_sim` in this repository is the simulated device as a program:
+it accepts the same commands on a TCP port.
+
 The library is derived from `hanteker_lib` of
 [hanteker](https://github.com/hkoosha/hanteker).
 

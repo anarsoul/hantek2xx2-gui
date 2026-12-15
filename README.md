@@ -14,11 +14,17 @@ generator over USB, with the firmware's
 A scope with Hantek's own firmware speaks another protocol. Use
 [hanteker](https://github.com/hkoosha/hanteker) for it.
 
-The workspace has two crates:
+The workspace has three crates:
 
 - `hantek2xx2_gui`: the oscilloscope program. See its
   [README](hantek2xx2_gui/README.md) for what it does.
 - `hantek2xx2_lib`: the library that it is built on.
+- `hantek2xx2_sim`: a simulated oscilloscope. It accepts the SCPI commands
+  of the firmware on a TCP port and answers as the firmware does, for
+  trying a program without a device:
+
+      cargo run --release -p hantek2xx2_sim -- --verbose
+      nc 127.0.0.1 5025
 
 ## Building from source
 
