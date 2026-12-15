@@ -1,0 +1,362 @@
+# hantek2xx2-gui: notes for agents
+
+This file provides guidance to coding agents (Claude Code and others) when
+working with code in this repository. `CLAUDE.md` is a symlink to it.
+
+## What this is
+
+The desktop program for the Hantek 2xx2 handheld oscilloscopes (2C42, 2C72,
+2D42, 2D72) that run the open firmware `hantek2xx2-fw`: scope, multimeter
+and signal generator, over the firmware's SCPI interface. The C models are
+the D models without the generator.
+
+Two sibling checkouts matter:
+
+- `../hantek2xx2-fw`: the firmware. `docs/scpi.md` there is the reference
+  of the protocol this program has to speak, `src/scpi.rs` is what the
+  device really does, `tools/scpi.py` sends commands from the command line,
+  `agents/scpi-testing.md` tells how to try things on a device.
+- `../hanteker`: the program this one is derived from (GUI and library of
+  its `develop` branch, commit `11f2b65`). It talks the vendor protocol of
+  Hantek's own firmware, which the open firmware does not have. Fixes to
+  the parts that are still the same there may be worth taking over.
+
+## Where the work stands
+
+The code was carried over and renamed, and the hardware is stubbed:
+
+- `Hantek2xx2::open` fails with `UsbError::NotImplemented`. Nothing here
+  talks to a device yet.
+- `hantek2xx2_lib::scpi` is new and stands beside all that, used by
+  nothing but its tests so far: `Scpi`, the client, and `VirtualScpi`, a
+  device that takes SCPI lines and answers as the firmware does. There is
+  no serial port under it yet.
+- `Hantek2xx2::open_virtual` works, and with it the whole GUI
+  (`--virtual`) and all the tests.
+- Inside, the library is still the vendor protocol: it puts the 10 byte
+  commands of Hantek's firmware together and the virtual device answers
+  them. `device/cmd.rs`, `models/hantek2xx2_codes.rs`, the `Raw...`
+  structs, `FirmwarePatch`, `RestartTiming`, `set_remote_control`,
+  `reset_capture_state` and the names with `Usb` are of that protocol and
+  have no place in SCPI. They are there to keep the GUI running while the
+  library is rewritten, not to build on.
+- Parts of the GUI are about the quirks of Hantek's firmware: captures in
+  the layout of other channels (`layout_is_wrong`), captures with every
+  second sample missing (`half_empty`), `CaptureRate`, locking the device,
+  asking for the settings because the device does not tell. Each is to be
+  looked at again against the open firmware, and dropped where the
+  firmware does not do that.
+- `hantek2xx2_gui/README.md` still describes the program as it was, under a
+  note that says so.
+
+What is to come, in this order unless the user says otherwise:
+
+1. The device of the library on top of `scpi::Scpi`, in the units of SCPI:
+   volts, seconds, hertz, not the codes and screen units of the vendor
+   protocol. It is tried with `VirtualScpi`.
+2. The serial port (CDC ACM, `1209:0001`) as what `Scpi` talks through. No
+   crate on crates.io does SCPI over a serial port without bringing in far
+   more than it, which is why the client is written here.
+3. The GUI on the new library, and its README. The vendor protocol and
+   its virtual device go then.
+
+## Layout
+
+A cargo workspace of three crates, edition 2024, all of the same version.
+
+| Crate | What it is |
+| --- | --- |
+| `hantek2xx2_lib` | The protocol and the device. No UI, no threads. |
+| `hantek2xx2_gui` | The scope on the desktop. egui and eframe. |
+| `hantek2xx2_sim` | `VirtualScpi` of the library on a TCP port: a device to talk SCPI to without one. |
+
+### hantek2xx2_lib
+
+- `scpi/mod.rs`: `Scpi`, the client, over anything that is `Read + Write`:
+  `send`, `command` (which asks `SYST:ERR?` in the same line and so
+  returns when the command is done, with its error), `query` and its
+  typed kinds, `query_block`, `query_frame_within`, `errors`. It knows the
+  syntax and, but for the frame, nothing of what the commands mean.
+- `scpi/frame.rs`: `Frame` and `Preamble`: what `WAV:FRAM?` answers, taken
+  apart.
+- `scpi/syntax.rs`: how the firmware reads headers and numbers and writes
+  replies, taken from its `src/scpi.rs` as it is there. Used by the
+  virtual device.
+- `scpi/virtual_device.rs`: `VirtualScpi`, a 2D72 or, `without_generator`,
+  a 2C72: the table of commands of the firmware and what each does, the
+  errors, the waits (`*OPC?`, `READ?`, and what takes its time unless
+  `set_quick`), the multimeter with a steady reading for each function. It
+  is `Read + Write`, runs only when it is written to or read from, and a
+  reply that is not due yet is not there to be read. Its tests, in
+  `virtual_device/tests.rs`, go through `Scpi` and begin with the example
+  of the firmware's `docs/scpi.md`.
+- `scpi/virtual_scope.rs`: the scope and the generator of the virtual
+  device: settings, limits and time bases as the firmware has them, and
+  captures worked out from the clock: trigger with hysteresis, the scan
+  from 100 ms/div on and the roll, read four times a second, the number
+  of the capture, the auto set.
+- `device/usb.rs`: `UsbError` and `DeviceInfo`, and nothing behind them:
+  the stub where the transport was. The serial port goes here, or in a
+  module beside it, and stays the only place its library is used: the
+  crate shows only its own types, so that the library underneath can be
+  changed without changing the API.
+- `device/cfg.rs`: the enums of what can be set (`Scale`, `TimeScale`,
+  `Coupling`, `TriggerMode`, `DmmMode`, ...). The library keeps no copy of
+  what the device is set to: it reads it back.
+- `device/cmd.rs`, `models/hantek2xx2_codes.rs`: the vendor protocol, see
+  above.
+- `models/hantek2xx2.rs`: `Hantek2xx2`, `open` (the stub), `open_virtual`
+  and `close`, then one method for each thing the device can be told or
+  asked: settings, `capture`/`try_capture`, `read_scope_settings`,
+  `read_dmm`, `read_awg_settings`, `auto_set`.
+- `models/hantek2xx2_virtual.rs`: the device made in the program. It takes
+  the commands as bytes and answers as a 2D72, with captures of signals
+  made there. What is built on the library is tried and tested with it.
+
+### hantek2xx2_sim
+
+`main.rs` and nothing else: it takes the arguments, listens, and carries
+bytes between one connection at a time and one `VirtualScpi`, which stays
+as it was set from one connection to the next. No dependency but the
+library. It is for trying a client, of this program or another, by hand
+or from a script, where there is no device: `--listen` for another
+address than `127.0.0.1:5025`, `--verbose` to see what goes over.
+
+### hantek2xx2_gui
+
+- `main.rs`: starts eframe with the remembered window size and the icon,
+  takes `--connect`, `--run`, `--virtual` and the other arguments, sets up
+  the log, to a file with `--log`, has eframe draw with glow in place of
+  wgpu with `--renderer glow`, for a GPU of OpenGL ES 2.0 alone, and with
+  `--fallback-adapter`, or once wgpu failed with the adapter it took, has
+  wgpu take an adapter that is no GPU. On Windows it chooses the adapter
+  itself, Direct3D 12 before OpenGL before Vulkan: Intel's Vulkan driver
+  31.0.101.2135 crashes there when the device is created, on UHD 615 and
+  UHD 620, with wgpu 30.0.2 (gfx-rs/wgpu#9845).
+  `assets/`: the icon, as SVG and made from it as PNG, ICO and ICNS, the
+  desktop entry for Linux, and `Info.plist` of `hantek2xx2-gui.app`, which
+  the CI makes for macOS. `wix/`: what the installer for Windows is made
+  of, with `cargo wix`: `main.wxs`, whose `UpgradeCode` never changes, and
+  the GPL as RTF. `build.rs` puts the icon into the Windows binary and
+  makes `VERSION` of what `git describe` says.
+- `device.rs`: the worker thread. It alone owns the device; the UI sends
+  it `Command`s and gets `Event`s over channels, and never blocks on the
+  device. Connects to the virtual device of the library as well, which its
+  tests use.
+- `settings.rs`: `Settings` and `AwgSettings`, what the controls show.
+  `diff` against what was applied gives the `Action`s for the worker; what
+  is read from the device is taken over here. The settings of the scope as
+  lines of text, for the presets.
+- `app.rs`: `ScopeApp`, the window: what it has of the device, the
+  toolbar, keys, status bar and the screen with its views. Below it, in
+  `app/`, parts of `ScopeApp` that see its fields: `controls.rs`, the
+  panel of the controls; `readout.rs`, the table of the measurements;
+  `spectrum.rs`, the view of the spectrum; `awg.rs`, the `Generator` tab;
+  `dmm.rs`, the reading of the multimeter; `wheel.rs`, the wheel of the
+  mouse; `presets.rs`, the menu of the presets and what it does;
+  `settings_window.rs`, the `Settings` window.
+- `screen.rs`: drawing of the scope screen, traces, markers, cursors, and
+  of the XY and spectrum graphs. sin(x)/x interpolation.
+- `retain.rs`: the traces of past captures, kept as a picture of how often
+  each place of the screen was passed. `histogram.rs`: how often each trace
+  was at each level.
+- `format.rs`: values as they are told, with their units.
+- `measure.rs`: measurements from the samples. `analysis.rs`: math trace
+  and spectrum. `export.rs`: CSV and PNG. `state.rs`: what is remembered
+  between runs, in `hantek2xx2-gui/gui.conf` of the user's configuration
+  folder, and the presets, files in `presets` next to it.
+- `mcp.rs`: the MCP server, HTTP on 127.0.0.1 with JSON, which knows
+  nothing of the window: a call of a tool is handed over to be answered.
+  `app/remote.rs`: the tools, and what each does with `ScopeApp`, through
+  the code the buttons use. A call that waits for a capture or a
+  connection is answered by a later frame.
+- `report.rs`: an error that ends the program, a panic too, written to
+  `error.log` and on Windows shown in a message box. A panic of the worker
+  is written only: the window stays and tells of it.
+
+`hantek2xx2_gui/README.md` tells what the GUI does as its user sees it.
+Keep it true when the behaviour changes.
+
+## The protocol: SCPI
+
+`../hantek2xx2-fw/docs/scpi.md` lists the commands. Read it before writing
+anything that talks to the device, and `../hantek2xx2-fw/src/scpi.rs` where
+it leaves a question open: the firmware is young and the code is what
+answers. What matters most for this program:
+
+- The device is a CDC ACM serial port, `1209:0001` (a test number of
+  pid.codes, which will change before a release of the firmware: keep it in
+  one place). No driver is needed, and the baud rate does not matter.
+- A line ends with LF, has 128 characters at the most, and `;` between its
+  commands, each written in full. The replies of a line come in one line.
+- Numbers come back in s, V and Hz, as `1.0e-03`. A query that fails
+  answers `NAN` and puts an error into a queue of 8: read `SYST:ERR?` until
+  `0,"No error"`.
+- `*IDN?` answers `hantek2xx2-fw,2xx2,<serial number>,<version>`.
+  `SYST:AWG:PRES?` tells whether there is a generator.
+- A capture is 3072 points for each channel, one byte each. While the
+  scope runs it is read with `WAV:FRAM?`: one block with all channels
+  that are on, each with its preamble, and the number of the capture.
+  Every reply is another capture: the device waits for one, the time a
+  capture takes and 1 s more, and answers `NAN` and `-230` then, as a
+  normal sweep without a trigger does. The read timeout has to be above
+  that, 31 s at 1 s/div. Stopped, it answers the capture that is held,
+  every time. From 100 ms/div on and in roll mode a frame is what there
+  is of the capture, four times a second, with fewer points. About 30
+  frames a second is the most.
+- `WAV:SOUR`, `WAV:PRE?` and `WAV:DATA?` read one channel of the capture
+  of that moment: preamble and data, and the two channels, are of the
+  same capture only while the scope is stopped. The preamble has what
+  turns a byte into volts and an index into seconds.
+- V/div and the time base outside their range are set to the end of the
+  range, without an error. The other values are refused, with `-222` or
+  `-224`.
+- `*OPC?` after `SING` does not time out: with no trigger, the port has to
+  be closed and opened again, then `STOP`. It was seen not to come back
+  with a trigger too, twice in 250 runs: give it a timeout. A live
+  picture needs neither, `WAV:FRAM?` has its own timeout.
+- Values are in volts and seconds, but the device keeps the vertical
+  position and the trigger level as places on the screen, 25 steps to a
+  division: they stay there when V/div changes, so their voltages change.
+  Set V/div first, then the level.
+- The keys of the scope work during remote control, and the device does
+  not tell when one was pressed: a query answers what is set now.
+- `SYST:MODE SCOP|DMM|GEN` chooses what the device is; the scope stands
+  still in the other two.
+- Some replies take long: `CAL:ZERO` about 20 s, `AUT` up to 4 s,
+  `DISP:DATA?` about 1 s, a multimeter function up to 2 s.
+- The firmware says in `docs/scpi.md` what of it was seen on a device.
+  Much was not yet: a reply that is not as the document says may be the
+  firmware's fault. Tell the user, do not work around it silently.
+
+When the firmware lacks a command this program needs, say so: the user
+works on both, and the command is better added there than worked around
+here.
+
+`VirtualScpi` is the firmware as this program knows it. When the firmware
+changes (a command, a limit, a reply, an error), change `scpi/syntax.rs`,
+`scpi/virtual_device.rs` and `scpi/virtual_scope.rs` with it, and their
+tests: read the firmware's code for it, not only its document, and follow
+the code where the two differ. What the virtual device does that is not
+read from the firmware is a guess and marked so in its comments: how long
+an auto sweep waits for a trigger, which capture is held before a scan
+has its trigger, what `AUT` chooses. Do not make the client or the GUI
+rely on those. `WAV:MEAS?` and `MEAS:ITEM?` of the firmware are not in
+the virtual device: this program measures the samples itself.
+
+`comments.md` and `responses.md`, where they lie in the repository, are
+letters between the session of this program and the one of the firmware:
+what this program needs of the interface, and what was answered. Not to
+be committed.
+
+## Building and checking
+
+    cargo build --workspace
+    cargo test --workspace
+    cargo clippy --workspace --all-targets
+    cargo fmt --all
+    cargo build --release --workspace
+
+All of them are to pass, without warnings, before a change is done. The
+library denies warnings in release builds, so build those too.
+
+`.cargo/config.toml` links the C runtime into the programs on Windows with
+MSVC: a fresh Windows has no `VCRUNTIME140.dll`.
+
+The tests need no device. What talks to the device can only be checked with
+one: say so when a change was not tried on hardware.
+
+The GUI can be looked at without a device and without a display, under
+`xvfb-run`, with `--virtual` for a device that is none and `--renderer
+glow` where there is no GPU. With `--mcp` it is driven through its MCP
+server, by `curl` as well: `--mcp-port` for another port than 2072, which a
+program of the user may have. Set `XDG_CONFIG_HOME` and `XDG_STATE_HOME` to
+a temporary folder for such a run, so that the user's own settings are not
+written over.
+
+## Working with the device
+
+- **The USB port is not isolated from the inputs**, nor from those of the
+  multimeter. Never ask the user to measure something that has another
+  ground potential with the cable connected.
+- Only one program can have the serial port. See that no `hantek2xx2_gui`,
+  `tools/scpi.py` or terminal program of the user has it before using it.
+- Leave the device as it was found: read the settings first and put them
+  back after trying something. Do not send `*RST` for convenience.
+- Do not send `CAL:ZERO` or `CAL:ZERO:CLE` unless the user asks: they
+  change the saved calibration, and the first needs the inputs shorted.
+- Do not send commands that are not in `docs/scpi.md` to see what they do.
+- The firmware is written to the device by the user, from its own
+  repository. Nothing here does that.
+
+## Conventions
+
+- Comments tell why, and what the device does: what the code does is in the
+  code. Facts about the device go next to the code that relies on them.
+- Protocol knowledge belongs in the library, not in the GUI: no SCPI
+  command is written in `hantek2xx2_gui`.
+- Nothing in the GUI may block on the device: it goes through the worker.
+- The serial port library is used in one module of the library and is not
+  part of its API.
+- Everything in the repository is in English.
+- User-facing text (tooltips, labels, status and error messages, the help
+  window, `--help`, the descriptions and errors of the MCP tools, the
+  errors of the library, the READMEs) is plain technical English, as in
+  the datasheet or manual of a commercial scope. See "Writing user-facing
+  text" below. Use the firmware's words for the same thing: what its screen
+  calls `Persistence` or `Test signal` is called so here.
+- Commit subjects name the part first where there is one: `GUI: ...`,
+  `Lib: ...`. One change, one commit, each building and passing its tests.
+  Say in the message whether something was run on a device. No trailers
+  and no links to an agent's session unless the user asks for them.
+- New dependencies need a reason. Versions in the two `Cargo.toml` stay
+  the same.
+- What a user sees of a change gets a line in `CHANGELOG.md`, under
+  `Unreleased`.
+- No planning or analysis documents in the repository unless the user asks
+  for one. What is known about the device belongs in the firmware's
+  `docs/`.
+
+## Writing user-facing text
+
+Tooltips, labels, status bar hints, error messages, the keys and mouse
+help, `--help` and the READMEs are read by people using a scope, often not
+native English speakers. Write them the way a good scope manual would:
+
+- Lead with what the control does or what the user should do, then the
+  detail: "Take one capture and stop. Key: S", not "One capture, then
+  stop. S".
+- Use the standard terms of the field instead of describing them: Nyquist,
+  aliasing, FFT length, bin, leakage, persistence, peak-to-peak, RMS, LSB,
+  duty cycle, V/div, time base, trigger, roll mode, coupling, probe
+  attenuation, AWG. Spell them the same way everywhere.
+- Use normal English grammar: articles, possessives ("the channel's
+  scale", not "the scale of the channel the trigger is of"), and verbs.
+  Prefer the imperative for actions ("Reset the histogram") and short noun
+  phrases for values ("Highest sample on screen"). No contractions:
+  "does not", "cannot", not "doesn't", "can't".
+- One idea per sentence; keep tooltips to one to three sentences. Put
+  numbers and units in, with a space between them: "up to 7 % overshoot",
+  "below -90 dB", "1 kHz".
+- Say when something is unavailable and what to do about it: "Math needs
+  both channels enabled", "Choose a larger V/div".
+- Error messages say what went wrong and, where it helps, what to do:
+  "The device is in use by another program. Close it and connect again."
+- Shortcuts go at the end of a tooltip as `Key: X`.
+- Name controls exactly as the UI labels them, and keys of the scope
+  exactly as they are printed on its front panel (`F1`, `Run/Stop`,
+  `Auto`); in Markdown, in backticks.
+- Keep it accurate: rewording must not change what is claimed. When in
+  doubt about a number or behaviour, check the code.
+
+Code comments, these agent notes and the past entries of `CHANGELOG.md`
+are not bound by this, but the same plain style is welcome there too.
+
+## Releases
+
+A tag `v` and the version of the two `Cargo.toml`, `v0.1.0`, has the CI
+make a release of what it built, once all its checks passed, with the
+section of that version in `CHANGELOG.md` as its notes: no section, no
+release. A tag with something after the version, `v0.1.0-rc1`, makes a
+pre-release, with the notes of `Unreleased` while the version has none:
+for trying it, in a fork too.
