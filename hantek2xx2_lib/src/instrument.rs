@@ -111,6 +111,11 @@ impl Instrument<Port> {
         Self::new(Port::Serial(port))
     }
 
+    /// As [`Instrument::connect`], for a device of any kind.
+    pub fn connect_any(address: &str) -> Result<Self> {
+        Self::new(Port::Tcp(tcp_stream(address)?))
+    }
+
     /// The device made in the program, for a device of any kind.
     pub fn virtual_any() -> Self {
         Self::new(Port::Virtual(Box::default())).expect("the virtual device answers")
@@ -469,29 +474,36 @@ impl Instrument<VirtualScpi> {
     }
 }
 
-impl Instrument<TcpStream> {
-    /// Connects to a simulated device, `hantek2xx2_sim`, at `address`:
-    /// `127.0.0.1:5025`.
-    pub fn connect(address: &str) -> Result<Self> {
-        let failed = |error: std::io::Error| InstrumentError::Connect {
+/// A TCP connection to `address`, `127.0.0.1:5025`, set up as the client
+/// needs it.
+fn tcp_stream(address: &str) -> Result<TcpStream> {
+    let failed = |error: std::io::Error| InstrumentError::Connect {
+        address: address.to_string(),
+        message: error.to_string(),
+    };
+    let resolved = address
+        .to_socket_addrs()
+        .map_err(failed)?
+        .next()
+        .ok_or_else(|| InstrumentError::Connect {
             address: address.to_string(),
-            message: error.to_string(),
-        };
-        let resolved = address
-            .to_socket_addrs()
-            .map_err(failed)?
-            .next()
-            .ok_or_else(|| InstrumentError::Connect {
-                address: address.to_string(),
-                message: "the address has no host".to_string(),
-            })?;
-        let stream = TcpStream::connect_timeout(&resolved, TIMEOUT).map_err(failed)?;
-        // The client reads again until its own time is up.
-        stream
-            .set_read_timeout(Some(Duration::from_millis(10)))
-            .map_err(failed)?;
-        stream.set_nodelay(true).map_err(failed)?;
-        Self::new(stream)
+            message: "the address has no host".to_string(),
+        })?;
+    let stream = TcpStream::connect_timeout(&resolved, TIMEOUT).map_err(failed)?;
+    // The client reads again until its own time is up.
+    stream
+        .set_read_timeout(Some(Duration::from_millis(10)))
+        .map_err(failed)?;
+    stream.set_nodelay(true).map_err(failed)?;
+    Ok(stream)
+}
+
+impl Instrument<TcpStream> {
+    /// Connects to a device that answers SCPI on a TCP port at `address`,
+    /// `127.0.0.1:5025`: the simulated device, `hantek2xx2_sim`, or a
+    /// serial port that another computer has put on the network.
+    pub fn connect(address: &str) -> Result<Self> {
+        Self::new(tcp_stream(address)?)
     }
 }
 

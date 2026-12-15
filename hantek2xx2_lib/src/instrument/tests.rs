@@ -335,3 +335,59 @@ fn limit_of_the_sample_rate() {
     scope.set_time_scale(1e-6).unwrap();
     assert_eq!(scope.scope_settings().unwrap().sample_rate, 100e6);
 }
+
+/// The virtual device on a TCP port of this computer, for one connection:
+/// what `hantek2xx2_sim` is. Returns its address.
+fn virtual_on_tcp() -> String {
+    use std::io::ErrorKind;
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(1)))
+            .unwrap();
+        let mut device = VirtualScpi::new();
+        device.set_quick(true);
+        let mut buffer = [0; 4096];
+        loop {
+            match stream.read(&mut buffer) {
+                Ok(0) => return,
+                Ok(count) => device.write_all(&buffer[..count]).unwrap(),
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {}
+                Err(_) => return,
+            }
+            while let Ok(count) = device.read(&mut buffer) {
+                if count == 0 || stream.write_all(&buffer[..count]).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    address
+}
+
+#[test]
+fn connects_over_tcp_as_any_port() {
+    let mut scope = Instrument::connect_any(&virtual_on_tcp()).unwrap();
+    assert_eq!(scope.identity().model, "2D72");
+    assert!(scope.virtual_device().is_none());
+    scope.set_time_scale(2e-3).unwrap();
+    assert_eq!(scope.scope_settings().unwrap().time_scale, 2e-3);
+}
+
+#[test]
+fn no_connection_is_told_with_the_address() {
+    // A port that nothing listens at: it was free a moment ago.
+    let address = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().to_string()
+    };
+    let Err(error) = Instrument::connect_any(&address) else {
+        panic!("connected to nothing");
+    };
+    assert!(error.to_string().contains(&address));
+}
