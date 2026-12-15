@@ -82,34 +82,6 @@ impl Hantek2xx2Error {
     }
 }
 
-/// What a device with the patch of Hantek's firmware could do beyond the
-/// stock one. The open firmware has no such thing: no device has it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct FirmwarePatch {
-    pub version: u8,
-    pub capture_in_one: bool,
-    pub memory_read: bool,
-    pub restart_timing: bool,
-    pub reread: bool,
-}
-
-/// How Hantek's firmware pulsed the relays of its inputs when it started
-/// again after a capture. The open firmware is not told.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct RestartTiming {
-    pub pulse_ms: u8,
-    pub settle_ms: u8,
-    pub skip_off: bool,
-}
-
-impl RestartTiming {
-    pub const STOCK: Self = Self {
-        pulse_ms: 50,
-        settle_ms: 50,
-        skip_off: false,
-    };
-}
-
 /// Scope settings as reported by the device, in device units.
 ///
 /// Enumerated values use the same numbering as the corresponding commands,
@@ -563,16 +535,9 @@ impl Hantek2xx2 {
         Ok(self.instrument.identity().generator)
     }
 
-    pub fn read_firmware_patch(&mut self) -> Result<Option<FirmwarePatch>> {
-        Ok(None)
-    }
-
-    pub fn read_restart_timing(&mut self) -> Result<RestartTiming> {
-        Ok(RestartTiming::STOCK)
-    }
-
-    pub fn set_restart_timing(&mut self, _timing: RestartTiming) -> Result<RestartTiming> {
-        Ok(RestartTiming::STOCK)
+    /// The version of the firmware, as the device tells it.
+    pub fn firmware_version(&self) -> &str {
+        &self.instrument.identity().firmware
     }
 
     pub fn read_serial_number(&mut self) -> Result<Option<String>> {

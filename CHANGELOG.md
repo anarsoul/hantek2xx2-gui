@@ -30,8 +30,11 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   user needs access to serial ports: the group `uucp` or `dialout`.
 - The virtual device is a scope with the open firmware: 500 mV/div and a
   trigger level of 1 V after it is connected.
+- The `Settings` window shows the version of the device's firmware.
 
 ### Removed
 
+- `Capture rate`: it was for the patch of Hantek's firmware. The open
+  firmware captures as fast as it can while the program reads it.
 - The command-line tool and the patch for Hantek's firmware. They stay in
   hanteker.

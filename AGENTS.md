@@ -35,8 +35,7 @@ layer that is to go:
   screen (`RawScopeSettings`), a capture as the 1200 samples around the
   middle of the screen, a sample in the middle being 130. What Hantek's
   firmware had and this one has not is there as something that does
-  nothing: `FirmwarePatch`, `RestartTiming`, `read_keys`,
-  `reset_capture_state`. `set_remote_control` is the remote mode. It is
+  nothing: `read_keys`, `reset_capture_state`. `set_remote_control` is the remote mode. It is
   there to keep the GUI running while the GUI is moved to `Instrument`,
   not to build on.
 - With it the GUI was run on a 2C72: the test signal at 200 us/div, 56
@@ -47,12 +46,10 @@ layer that is to go:
   has the parts; the GUI is to show them.
 - The single sweep of the device is not used: the GUI takes one capture
   and stops.
-- Parts of the GUI are about the quirks of Hantek's firmware: captures in
-  the layout of other channels (`layout_is_wrong`), captures with every
-  second sample missing (`half_empty`), `CaptureRate`, locking the device,
-  asking for the settings because the device does not tell. Each is to be
-  looked at again against the open firmware, and dropped where the
-  firmware does not do that.
+- The worker still does what Hantek's firmware needed and may not be
+  needed now: it asks for the settings every second while it captures,
+  and starts and stops the scope around its captures. To be looked at
+  again when it is moved to `Instrument`.
 - `hantek2xx2_gui/README.md` still describes the program as it was, under a
   note that says so.
 
@@ -63,11 +60,9 @@ What is to come, each a change of its own:
    in the GUI. The worker (`device.rs`) on `Instrument`, with frames as
    they come: all 3072 points, their preambles, the parts of a slow
    capture and of the roll.
-2. What was for the quirks of Hantek's firmware goes: `layout_is_wrong`,
-   `half_empty`, `CaptureRate`, `FirmwarePatch`.
-3. The multimeter and the generator on `dmm_reading` and
+2. The multimeter and the generator on `dmm_reading` and
    `generator_settings`.
-4. `Hantek2xx2`, `device/cfg.rs` and `device/usb.rs` go. The README of
+3. `Hantek2xx2`, `device/cfg.rs` and `device/usb.rs` go. The README of
    the GUI.
 
 ## Layout

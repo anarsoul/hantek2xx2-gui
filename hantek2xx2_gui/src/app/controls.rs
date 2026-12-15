@@ -6,27 +6,16 @@ use hantek2xx2_lib::device::cfg::{Coupling, Probe, Scale, TimeScale, TriggerMode
 use hantek2xx2_lib::models::VirtualWaveform;
 
 use crate::analysis::MathOp;
-use crate::device::{CaptureRate, WAVEFORMS};
+use crate::device::WAVEFORMS;
 use crate::format::{format_scale, format_volts, parse_volts, pretty_unit};
 use crate::screen::{self, CHANNEL_COLORS};
 use crate::settings::{H_DIVS, NUM_CHANNELS, UNITS_PER_DIV, V_DIVS, probe_factor};
 
 use super::{ScopeApp, frequency_control, grid, section, stepper};
 
-const CAPTURE_RATE_HINT: &str = "How quickly the device restarts after each capture. Go back \
-     to Stock if the traces move or the device clicks.";
-
 /// The fastest a signal of the virtual device is: what the inputs of the
 /// device it stands for let through.
 const SIGNAL_MAX_HZ: u32 = 70_000_000;
-
-fn capture_rate_label(rate: CaptureRate) -> &'static str {
-    match rate {
-        CaptureRate::Stock => "Stock",
-        CaptureRate::Fast => "Fast",
-        CaptureRate::Fastest => "Fastest",
-    }
-}
 
 impl ScopeApp {
     pub(super) fn controls(&mut self, ui: &mut egui::Ui) {
@@ -198,9 +187,6 @@ impl ScopeApp {
     }
 
     pub(super) fn horizontal_controls(&mut self, ui: &mut egui::Ui) {
-        // Only a patched firmware lets it be chosen.
-        let can_set_rate = self.connected() && self.patch.is_some_and(|patch| patch.restart_timing);
-        let capture_rate = &mut self.capture_rate;
         let settings = &mut self.settings;
         section(ui, "Horizontal", None, |ui| {
             grid(ui, "horizontal", |ui| {
@@ -222,21 +208,6 @@ impl ScopeApp {
                         .suffix(" div"),
                 );
                 ui.end_row();
-
-                if can_set_rate {
-                    ui.label("Capture rate").on_hover_text(CAPTURE_RATE_HINT);
-                    egui::ComboBox::from_id_salt("capture_rate")
-                        .width(110.0)
-                        .selected_text(capture_rate_label(*capture_rate))
-                        .show_ui(ui, |ui| {
-                            for rate in CaptureRate::ALL {
-                                ui.selectable_value(capture_rate, rate, capture_rate_label(rate));
-                            }
-                        })
-                        .response
-                        .on_hover_text(CAPTURE_RATE_HINT);
-                    ui.end_row();
-                }
             });
         });
     }

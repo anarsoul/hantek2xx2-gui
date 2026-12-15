@@ -10,8 +10,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use hantek2xx2_lib::device::cfg::DeviceFunction;
 use hantek2xx2_lib::models::hantek2xx2::{
-    AwgReadback, DmmDigit, DmmReading, FirmwarePatch, Hantek2xx2, Hantek2xx2Error,
-    RawScopeSettings, RestartTiming, model_name,
+    AwgReadback, DmmDigit, DmmReading, Hantek2xx2, Hantek2xx2Error, RawScopeSettings, model_name,
 };
 use hantek2xx2_lib::models::{VirtualSignal, VirtualWaveform};
 use log::{debug, warn};
@@ -22,9 +21,6 @@ const USB_TIMEOUT: Duration = Duration::from_millis(1000);
 /// Pause between attempts while the device has nothing captured. Short:
 /// asking whether it has is one short line and its reply.
 const WAIT_DELAY: Duration = Duration::from_millis(4);
-/// The same for a device that was told to be quicker about its captures: it
-/// has the next one in less than that.
-const WAIT_DELAY_FAST: Duration = Duration::from_millis(4);
 /// Pause between multimeter readings; the meter itself updates a few times
 /// per second.
 const DMM_POLL: Duration = Duration::from_millis(200);
@@ -32,16 +28,6 @@ const DMM_POLL: Duration = Duration::from_millis(200);
 /// anyway. It has no way to tell by itself.
 const IDLE_POLL: Duration = Duration::from_millis(1000);
 
-/// After a channel is turned on or off, the device may hand out captures of
-/// the channels there were before: often the next one, sometimes one or two
-/// later, mostly none, and also if it only gets asked much later. It does
-/// not tell which channels a capture is of. Taken for one of the channels
-/// there are now, two channels come out as one that zigzags between them,
-/// or one channel as two.
-///
-/// So this many captures after such a change are looked at, and dropped if
-/// they look like that: see [`layout_is_wrong`].
-const SUSPECT_CAPTURES: u32 = 3;
 /// How many events may wait for the window before those that are only good
 /// while they are new are not sent any more: captures, readings of the
 /// multimeter, that the device is waiting.
@@ -58,124 +44,6 @@ const EVENTS_WAITING_MOST: usize = 4;
 /// and an event changes nothing that has to settle: what it shows is drawn
 /// once, and what then needs another frame asks for it itself.
 const REPAINT_DELAY: Duration = Duration::from_millis(1);
-/// How far from the value between them most samples are in a capture that
-/// is taken for [`half_empty`]: more than noise is.
-const HALF_EMPTY_APART: u8 = 8;
-
-/// The mean difference between samples `step` apart.
-fn mean_step(data: &[u8], step: usize) -> f32 {
-    let count = data.len().saturating_sub(step);
-    if count == 0 {
-        return 0.0;
-    }
-    let sum: u32 = data
-        .iter()
-        .zip(&data[step..])
-        .map(|(a, b)| a.abs_diff(*b) as u32)
-        .sum();
-    sum as f32 / count as f32
-}
-
-/// Whether a capture looks like one of other channels than the `channels`
-/// it was asked for. A guess, good for a capture that is suspect anyway.
-///
-/// The samples of two channels alternate. Read as one channel, neighbours
-/// differ by what the channels differ, far more than every second sample
-/// does. One channel read as two gives the same curve twice: a sample is no
-/// further from the one beside it, taken for the other channel, than from
-/// the next of its own. Two channels that show the same look like that, too.
-fn layout_is_wrong(data: &[u8], channels: usize) -> bool {
-    let beside = mean_step(data, 1);
-    let second = mean_step(data, 2);
-    match channels {
-        1 => beside > 3.0 * second + 2.0,
-        2 => {
-            let pairs = data.len() / 2;
-            if pairs == 0 {
-                return false;
-            }
-            let within: u32 = data
-                .iter()
-                .step_by(2)
-                .zip(data.iter().skip(1).step_by(2))
-                .map(|(a, b)| a.abs_diff(*b) as u32)
-                .sum();
-            within as f32 / pairs as f32 <= second + 1.0
-        }
-        _ => false,
-    }
-}
-
-/// Whether a capture of one channel has the samples in every second place
-/// only, and the same value in all the places between.
-///
-/// One capture in a hundred or two of a single channel is like that, with
-/// 0 between the samples, at 1 us per division on a 2C72: half as many
-/// samples, of half the time. It is so in the memory of the device, not in
-/// the reading of it: read again, the capture is the same. Drawn, it is a
-/// filled shape from the signal down to the edge of the screen.
-///
-/// A signal does not do that: it would have to be of half the sample rate
-/// to one part in a thousand, and clipped.
-fn half_empty(data: &[u8]) -> bool {
-    let places = |first: usize| data.iter().skip(first).step_by(2);
-    [0, 1].into_iter().any(|empty| {
-        let Some(&fill) = places(empty).next() else {
-            return false;
-        };
-        let others = places(1 - empty).count();
-        places(empty).all(|&sample| sample == fill)
-            && places(1 - empty)
-                .filter(|sample| sample.abs_diff(fill) >= HALF_EMPTY_APART)
-                .count()
-                * 4
-                > others * 3
-    })
-}
-
-/// How quick the device is to be about starting again after a capture, if
-/// its firmware lets that be chosen: see [`RestartTiming`]. The shorter
-/// timings are what was tried on one 2C72; nobody knows yet how short is
-/// too short for other devices.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum CaptureRate {
-    /// As the stock firmware.
-    Stock,
-    #[default]
-    Fast,
-    Fastest,
-}
-
-impl CaptureRate {
-    pub const ALL: [Self; 3] = [Self::Stock, Self::Fast, Self::Fastest];
-
-    pub fn timing(self) -> RestartTiming {
-        let short = |ms| RestartTiming {
-            pulse_ms: ms,
-            settle_ms: ms,
-            skip_off: true,
-        };
-        match self {
-            Self::Stock => RestartTiming::STOCK,
-            Self::Fast => short(10),
-            Self::Fastest => short(5),
-        }
-    }
-
-    /// The name it is remembered by.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Stock => "stock",
-            Self::Fast => "fast",
-            Self::Fastest => "fastest",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|rate| rate.name() == name)
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AcquireMode {
     Stop,
@@ -219,9 +87,6 @@ pub enum Command {
     Sync,
     /// Have the device find its settings by itself, as its Auto key does.
     AutoSet,
-    /// How quick the device is to be about its captures while they are read
-    /// from here. Nothing happens with a firmware that can not do it.
-    Rate(CaptureRate),
 }
 
 pub struct Capture {
@@ -242,9 +107,8 @@ pub enum Event {
     /// whether it has a generator if it tells.
     Connected(String, Option<RawScopeSettings>, Option<bool>),
     Disconnected,
-    /// What the firmware of the device can do beyond the stock one, sent
-    /// after `Connected`.
-    Firmware(Option<FirmwarePatch>),
+    /// The version of the firmware of the device, sent after `Connected`.
+    Firmware(String),
     /// Settings read back after changing some: the device adjusts related
     /// ones on its own.
     Settings(RawScopeSettings, Applied),
@@ -396,9 +260,6 @@ struct Worker {
     ctx: egui::Context,
     device: Option<Hantek2xx2>,
     acquire: Acquire,
-    /// How many of the next captures are not to be trusted: see
-    /// [`SUSPECT_CAPTURES`].
-    suspect_captures: u32,
     /// Settings were changed and not read back yet.
     readback_pending: bool,
     /// [`Event::Waiting`] was sent, and no capture since.
@@ -414,13 +275,8 @@ struct Worker {
     was_running: bool,
     /// Whether the device has a generator, if it tells.
     has_generator: Option<bool>,
-    /// What the firmware of the device can do beyond the stock one.
-    patch: Option<FirmwarePatch>,
-    /// How quick the device is to be about its captures while they are read.
-    rate: CaptureRate,
-    /// Whether the device was told so, and has not been told to be as the
-    /// stock firmware again.
-    fast: bool,
+    /// The version of the firmware of the device.
+    firmware: String,
     /// Keep reading the multimeter.
     dmm: bool,
     /// The last multimeter read failed: say so once, not five times a second.
@@ -496,7 +352,6 @@ impl Worker {
                 channels: Vec::new(),
                 samples: 0,
             },
-            suspect_captures: 0,
             readback_pending: false,
             told_waiting: false,
             applied: 0,
@@ -504,9 +359,7 @@ impl Worker {
             locked: false,
             was_running: true,
             has_generator: None,
-            patch: None,
-            rate: CaptureRate::Stock,
-            fast: false,
+            firmware: String::new(),
             dmm: false,
             dmm_failing: false,
             signals: default_signals(),
@@ -611,7 +464,7 @@ impl Worker {
                 match self.connect(virtual_device) {
                     Ok((info, settings)) => {
                         self.emit(Event::Connected(info, settings, self.has_generator));
-                        self.emit(Event::Firmware(self.patch));
+                        self.emit(Event::Firmware(self.firmware.clone()));
                         self.read_test_signal();
                     }
                     Err(message) => self.emit(Event::Error(message)),
@@ -641,14 +494,6 @@ impl Worker {
                 }
             }
             Command::Sync => self.readback_pending = self.device.is_some(),
-            Command::Rate(rate) => {
-                self.rate = rate;
-                if self.acquiring()
-                    && let Err(error) = self.set_restart_timing(rate.timing())
-                {
-                    self.fail(error);
-                }
-            }
             Command::AutoSet => {
                 // The device does not answer for a quarter of a minute.
                 let found = match self.device.as_mut() {
@@ -669,9 +514,6 @@ impl Worker {
                 debug!("acquire: {:?}", acquire);
                 self.told_waiting = false;
                 let was = self.acquire.mode;
-                if !self.acquire.channels.is_empty() && acquire.channels != self.acquire.channels {
-                    self.suspect_captures = SUSPECT_CAPTURES;
-                }
                 self.acquire = acquire;
                 let result = match (was, self.acquire.mode) {
                     (AcquireMode::Stop, AcquireMode::Run | AcquireMode::Single) => {
@@ -708,30 +550,12 @@ impl Worker {
         // What is shown is to be newer than the request for it.
         device.skip_held_capture()?;
         self.locked = true;
-        self.set_restart_timing(self.rate.timing())
-    }
-
-    /// Tells the device how to pulse its relays when it starts again after a
-    /// capture, if its firmware can be told.
-    fn set_restart_timing(&mut self, timing: RestartTiming) -> Result<(), Hantek2xx2Error> {
-        let Some(device) = self.device.as_mut() else {
-            return Ok(());
-        };
-        if !self.patch.is_some_and(|patch| patch.restart_timing) {
-            return Ok(());
-        }
-        let took = device.set_restart_timing(timing)?;
-        debug!("restart timing: {:?}", took);
-        self.fast = took != RestartTiming::STOCK;
         Ok(())
     }
 
     /// Leaves the scope the way it was before acquiring, running or stopped,
     /// or stopped in any case after a single capture, and unlocked.
     fn end_acquiring(&mut self) -> Result<(), Hantek2xx2Error> {
-        // Other programs get the device as the stock firmware has it. Tried
-        // first, but what follows is not to be left undone if it fails.
-        let timing = self.set_restart_timing(RestartTiming::STOCK);
         let Some(device) = self.device.as_mut() else {
             return Ok(());
         };
@@ -743,7 +567,7 @@ impl Worker {
         };
         self.locked = false;
         device.set_remote_control(false)?;
-        restored.and(timing)
+        restored
     }
 
     fn connect(
@@ -803,22 +627,7 @@ impl Worker {
                 None
             }
         };
-        self.patch = match device.read_firmware_patch() {
-            Ok(patch) => patch,
-            Err(error) => {
-                debug!("can not ask for the firmware patch: {}", error);
-                None
-            }
-        };
-        debug!("firmware patch: {:?}", self.patch);
-        self.fast = false;
-        // The device keeps the timing of its restart as long as it is on: a
-        // program that was killed while it captured has left its own.
-        if self.patch.is_some_and(|patch| patch.restart_timing)
-            && let Err(error) = device.set_restart_timing(RestartTiming::STOCK)
-        {
-            debug!("can not set the restart timing: {}", error);
-        }
+        self.firmware = device.firmware_version().to_string();
         // All the models call themselves the same over USB: name the one
         // this is, if it tells.
         let info = match self.has_generator {
@@ -928,8 +737,7 @@ impl Worker {
             debug!("can not restore the scope: {}", error);
         }
         self.acquire.mode = AcquireMode::Stop;
-        self.patch = None;
-        self.fast = false;
+        self.firmware.clear();
         if let Some(mut device) = self.device.take() {
             // Give the device its keys and its screen back. Even if it was
             // not locked from here: an earlier program may have left it so.
@@ -969,8 +777,7 @@ impl Worker {
         let gone = error.is_device_gone();
         self.acquire.mode = AcquireMode::Stop;
         self.emit(Event::Error(error.to_string()));
-        // The device stays locked until it is told otherwise, and keeps the
-        // timing of its restart. An I/O error is taken for an unplugged
+        // The device stays locked until it is told otherwise. An I/O error is taken for an unplugged
         // device, but it may still be there: if it is gone, this fails at
         // once.
         if was_acquiring && let Err(error) = self.end_acquiring() {
@@ -1015,26 +822,9 @@ impl Worker {
         match result {
             Ok(None) => {
                 self.tell_waiting();
-                thread::sleep(if self.fast {
-                    WAIT_DELAY_FAST
-                } else {
-                    WAIT_DELAY
-                });
-            }
-            Ok(Some(data))
-                if self.suspect_captures > 0
-                    && layout_is_wrong(&data, self.acquire.channels.len()) =>
-            {
-                debug!("dropped a capture of other channels than asked for");
-                self.suspect_captures -= 1;
-                self.tell_waiting();
-            }
-            Ok(Some(data)) if self.acquire.channels.len() == 1 && half_empty(&data) => {
-                debug!("dropped a capture with every second sample missing");
-                self.tell_waiting();
+                thread::sleep(WAIT_DELAY);
             }
             Ok(Some(data)) => {
-                self.suspect_captures = self.suspect_captures.saturating_sub(1);
                 let capture = Event::Capture(Capture {
                     channels: self.acquire.channels.clone(),
                     data,
@@ -1068,75 +858,9 @@ impl Worker {
 mod tests {
     use super::*;
 
-    /// A sine with a little noise around `level`.
-    fn signal(level: f32, count: usize) -> Vec<u8> {
-        (0..count)
-            .map(|i| {
-                let noise = (i * 7919 % 5) as f32 - 2.0;
-                (level + 40.0 * (i as f32 / 30.0).sin() + noise) as u8
-            })
-            .collect()
-    }
-
-    fn interleave(ch1: &[u8], ch2: &[u8]) -> Vec<u8> {
-        ch1.iter().zip(ch2).flat_map(|(a, b)| [*a, *b]).collect()
-    }
-
-    #[test]
-    fn capture_rates() {
-        for rate in CaptureRate::ALL {
-            assert_eq!(CaptureRate::from_name(rate.name()), Some(rate));
-            let timing = rate.timing();
-            // The device takes a 0 for the stock timing.
-            assert!(timing.pulse_ms > 0 && timing.settle_ms > 0);
-        }
-        assert_eq!(CaptureRate::Stock.timing(), RestartTiming::STOCK);
-        assert_eq!(CaptureRate::from_name("faster"), None);
-    }
-
-    #[test]
-    fn layouts() {
-        let one = signal(130.0, 1200);
-        let two = interleave(&signal(150.0, 1200), &[80; 1200]);
-        assert!(!layout_is_wrong(&one, 1));
-        assert!(!layout_is_wrong(&two, 2));
-        // Two channels where one was asked for, and the other way round.
-        assert!(layout_is_wrong(&two[..1200], 1));
-        assert!(layout_is_wrong(&signal(130.0, 2400), 2));
-
-        // Two channels crossing each other all the time are two channels.
-        let crossing = interleave(&signal(130.0, 1200), &signal(130.0, 1300)[100..]);
-        assert!(!layout_is_wrong(&crossing, 2));
-        // A flat line is one channel.
-        assert!(!layout_is_wrong(&[130; 1200], 1));
-    }
-
-    #[test]
-    fn half_empty_captures() {
-        let one = signal(130.0, 1200);
-        // As the device sends them: 0 first, a sample, 0, the next.
-        assert!(half_empty(&interleave(&[0; 600], &one[..600])));
-        assert!(half_empty(&interleave(&one[..600], &[3; 600])));
-        assert!(!half_empty(&one));
-        // Flat lines, at the edge of the screen too, and nothing at all.
-        assert!(!half_empty(&[130; 1200]));
-        assert!(!half_empty(&[0; 1200]));
-        assert!(!half_empty(&[]));
-        // A signal that is clipped at the bottom now and then.
-        let clipped: Vec<u8> = one
-            .iter()
-            .map(|s| s.saturating_sub(128).saturating_mul(20))
-            .collect();
-        assert!(!half_empty(&clipped));
-        // Noise of one step around a flat line.
-        let noise: Vec<u8> = (0..1200).map(|i| 130 + (i % 2) as u8).collect();
-        assert!(!half_empty(&noise));
-    }
-
     /// A worker connected to the virtual device, and what it sent of that.
     fn virtual_scope() -> (DeviceHandle, Vec<Event>) {
         let handle = DeviceHandle::spawn(egui::Context::default());
-        handle.send(Command::Rate(CaptureRate::Fastest));
         handle.send(Command::Connect {
             virtual_device: true,
         });
@@ -1177,7 +901,7 @@ mod tests {
         };
         assert_eq!(name, "Virtual 2D72");
         assert!(settings.running && settings.channels[0].enabled);
-        assert!(matches!(events[1], Event::Firmware(None)));
+        assert!(matches!(&events[1], Event::Firmware(version) if !version.is_empty()));
     }
 
     #[test]

@@ -8,15 +8,12 @@ use hantek2xx2_lib::device::cfg::{
     AwgType, DeviceFunction, DmmMode, Scale, TimeScale, TriggerMode,
 };
 use hantek2xx2_lib::models::VirtualSignal;
-use hantek2xx2_lib::models::hantek2xx2::{
-    BANDWIDTH_LIMITED_HZ, DmmReading, FirmwarePatch, model_bandwidth_hz,
-};
+use hantek2xx2_lib::models::hantek2xx2::{BANDWIDTH_LIMITED_HZ, DmmReading, model_bandwidth_hz};
 use remote::Remote;
 
 use crate::analysis::{self, Math, MathOp, Spectrum, SpectrumAverage, Volts, Window};
 use crate::device::{
-    Acquire, AcquireMode, Applied, CaptureRate, Command, DeviceHandle, Event, TestSignal,
-    default_signals,
+    Acquire, AcquireMode, Applied, Command, DeviceHandle, Event, TestSignal, default_signals,
 };
 use crate::export::{self, Saved};
 use crate::format::{format_math, format_scale, format_si, format_volts, format_wait, pretty_unit};
@@ -82,18 +79,15 @@ pub fn versions() -> String {
 }
 
 /// What is told of the firmware of a device.
-fn firmware_told(patch: Option<FirmwarePatch>) -> String {
-    match patch {
-        Some(patch) => format!("firmware patch {}", patch.version),
-        None => "stock firmware".to_owned(),
-    }
+fn firmware_told(version: &str) -> String {
+    format!("firmware {version}")
 }
 
 /// What a bug report is to tell: the versions and the device, if one is
 /// connected.
-fn info(device: Option<(&str, Option<FirmwarePatch>)>) -> String {
+fn info(device: Option<(&str, &str)>) -> String {
     let device = match device {
-        Some((name, patch)) => format!("{name}, {}", firmware_told(patch)),
+        Some((name, firmware)) => format!("{name}, {}", firmware_told(firmware)),
         None => "no device connected".to_owned(),
     };
     format!("{}{device}\n", versions())
@@ -184,11 +178,8 @@ pub struct ScopeApp {
     /// How many captures more are taken for aliased: see
     /// [`ALIASED_CAPTURES`].
     aliased_lately: u8,
-    /// What the firmware of the device can do beyond the stock one.
-    patch: Option<FirmwarePatch>,
-    capture_rate: CaptureRate,
-    /// What the worker was told of it.
-    sent_capture_rate: Option<CaptureRate>,
+    /// The version of the firmware of the device.
+    firmware: String,
     test_signal: TestSignal,
     /// What the device has been told so far, once it has told what it is set
     /// to: nothing is sent before.
@@ -437,9 +428,7 @@ impl ScopeApp {
             awg_output: None,
             has_generator: None,
             aliased_lately: 0,
-            patch: None,
-            capture_rate: state.capture_rate,
-            sent_capture_rate: None,
+            firmware: String::new(),
             test_signal: TestSignal {
                 frequency_hz: 1000,
                 duty: 50,
@@ -599,13 +588,13 @@ impl ScopeApp {
                     self.traces.clear();
                     self.clear_retained();
                 }
-                Event::Firmware(patch) => self.patch = patch,
+                Event::Firmware(version) => self.firmware = version,
                 Event::Disconnected => {
                     self.link = Link::Disconnected;
                     // What this device did not have the next one may.
                     self.unavailable.clear();
                     self.has_generator = None;
-                    self.patch = None;
+                    self.firmware.clear();
                     self.auto_setting = false;
                     self.mode = AcquireMode::Stop;
                     self.sent_acquire = None;
@@ -857,11 +846,6 @@ impl ScopeApp {
             self.sent_dmm_read = Some(dmm_read);
             self.dmm_stats = DmmStats::default();
             self.dmm_reading = None;
-        }
-
-        if self.sent_capture_rate != Some(self.capture_rate) {
-            self.device.send(Command::Rate(self.capture_rate));
-            self.sent_capture_rate = Some(self.capture_rate);
         }
 
         // With the trigger mode Single the device stops after a capture, but
@@ -1192,7 +1176,6 @@ impl ScopeApp {
             cursors_level_on: self.cursors_level_on,
             cursors_level: self.cursors_level,
             export_dir: self.export_dir.clone(),
-            capture_rate: self.capture_rate,
             mcp: self.mcp,
             retain: self.retain,
             retain_graded: self.retain_graded,

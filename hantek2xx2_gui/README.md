@@ -11,7 +11,7 @@ and Windows, built with [egui](https://github.com/emilk/egui).
 > This document still describes the program that this one is derived from,
 > [hanteker](https://github.com/hkoosha/hanteker), which controls a scope
 > with Hantek's own firmware. The sections on connecting, on the device's
-> keys and on the [capture rate](#capture-rate) will change.
+> keys will change.
 
     cargo run --release -p hantek2xx2_gui
 
@@ -86,28 +86,6 @@ it.
 The device is unlocked when the program exits, also when it is ended by a
 signal, by Ctrl-C or by closing its terminal. If the program is killed in a
 way it cannot handle, the device stays locked: connecting again unlocks it.
-
-### Capture rate
-
-The device makes four or five captures per second, whatever the program
-does, because it takes that long to restart after each one. After each
-capture that is read, the device sets up its inputs again by pulsing their
-relays. The stock firmware takes 100 ms per channel for that.
-
-With the firmware patch from hanteker, the device
-can be told to restart faster, and `Capture rate` appears under
-`Horizontal`:
-
-- `Stock`: as without the patch.
-- `Fast`: about 25 captures per second, with a 10 ms relay pulse and 10 ms
-  of settling time.
-- `Fastest`: about 35 captures per second, with 5 ms and 5 ms.
-
-`Fast` and `Fastest` also skip a channel that is off. The shorter timings
-were tested on one device, a 2C72. If the traces are not where they are
-with `Stock`, or the device clicks while capturing, go back to `Stock`.
-The setting is sent to the device only while `Run` is on. `Fast` is the
-default, so a patched device captures at that rate from the first `Run`.
 
 ### Slow time bases
 
@@ -429,7 +407,7 @@ chosen.
 ## Settings
 
 `⚙` at the right of the toolbar opens the `Settings` window. `Device`
-shows the connected model and whether its firmware has the patch.
+shows the connected model and the version of its firmware.
 `Control` turns the MCP server on or off, see [MCP server](#mcp-server).
 `Program` shows the program version; `Copy info` copies it with the
 operating system and the device, for a bug report. Esc closes the window.
@@ -454,7 +432,7 @@ after it has been turned `On` or `Off` here.
 
 ## Saved settings and presets
 
-The window size, the cursors, `Capture rate`, `Retain` with `Graded`,
+The window size, the cursors, `Retain` with `Graded`,
 `Histogram` with `Log`, the measurements chosen in `Measure` and whether
 they are shown, the spectrum's `Window`, dB/div, `Top`, markers and level
 cursors, the folder of the last saved file, and whether the MCP server is

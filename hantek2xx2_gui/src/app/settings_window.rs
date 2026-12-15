@@ -9,7 +9,7 @@ use super::{ERROR_COLOR, Link, ScopeApp, VERSION, firmware_told, frequency_contr
 impl ScopeApp {
     pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
         let device = match &self.link {
-            Link::Connected(name) => Some((name.as_str(), self.patch)),
+            Link::Connected(name) => Some((name.as_str(), self.firmware.as_str())),
             _ => None,
         };
         let has_test_signal = device.is_some() && self.has_generator == Some(false);
@@ -35,8 +35,8 @@ impl ScopeApp {
                     .show(ui, |ui| {
                         of(ui, "Device");
                         match device {
-                            Some((name, patch)) => {
-                                ui.label(format!("{name}, {}", firmware_told(patch)))
+                            Some((name, firmware)) => {
+                                ui.label(format!("{name}, {}", firmware_told(firmware)))
                             }
                             None => ui.weak("Not connected"),
                         };

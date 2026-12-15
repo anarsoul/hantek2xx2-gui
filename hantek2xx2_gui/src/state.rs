@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use crate::analysis::Window;
 use crate::app::SPECTRUM_DB_PER_DIV;
-use crate::device::CaptureRate;
 use crate::measure::Measure;
 use crate::retain::Retain;
 
@@ -20,7 +19,6 @@ pub struct State {
     pub cursors_level: [f32; 2],
     /// Where the last file was saved.
     pub export_dir: Option<PathBuf>,
-    pub capture_rate: CaptureRate,
     /// Whether the MCP server is on.
     pub mcp: bool,
     pub retain: Retain,
@@ -55,7 +53,6 @@ impl Default for State {
             cursors_level_on: false,
             cursors_level: [-1.0, 1.0],
             export_dir: None,
-            capture_rate: CaptureRate::default(),
             mcp: false,
             retain: Retain::default(),
             retain_graded: false,
@@ -107,9 +104,6 @@ impl State {
                 "cursors_level" => state.cursors_level = pair(value).unwrap_or(state.cursors_level),
                 "export_dir" if !value.is_empty() => state.export_dir = Some(PathBuf::from(value)),
                 "mcp" => state.mcp = value == "true",
-                "capture_rate" => {
-                    state.capture_rate = CaptureRate::from_name(value).unwrap_or(state.capture_rate)
-                }
                 "retain" => state.retain = Retain::from_name(value).unwrap_or(state.retain),
                 "retain_graded" => state.retain_graded = value == "true",
                 "measures_on" => state.measures_on = value != "false",
@@ -181,7 +175,6 @@ impl State {
         {
             text += &format!("export_dir={}\n", dir);
         }
-        text += &format!("capture_rate={}\n", self.capture_rate.name());
         text += &format!("mcp={}\n", self.mcp);
         text += &format!("retain={}\n", self.retain.name());
         text += &format!("retain_graded={}\n", self.retain_graded);
@@ -289,10 +282,9 @@ pub fn understood(key: &str, value: &str) -> bool {
 }
 
 /// Whether a value is of a preset: how the capture is shown. Not what is
-/// of the program, the window and where files go, nor of the device that
-/// is plugged in: how fast its firmware lets it capture.
+/// of the program, the window and where files go.
 fn of_preset(key: &str) -> bool {
-    !matches!(key, "window" | "export_dir" | "capture_rate" | "mcp")
+    !matches!(key, "window" | "export_dir" | "mcp")
 }
 
 /// The most characters the name of a preset has.
@@ -441,7 +433,6 @@ mod tests {
         assert!(presets.names().is_empty());
         let kept = State {
             window: Some([1300.0, 800.0]),
-            capture_rate: CaptureRate::Fastest,
             mcp: true,
             measures_on: false,
             histogram_on: true,
@@ -461,7 +452,6 @@ mod tests {
         taken.take_text(&presets.load("Audio").unwrap(), of_preset);
         let mut expected = kept.clone();
         expected.window = None;
-        expected.capture_rate = CaptureRate::default();
         expected.mcp = false;
         assert_eq!(taken, expected);
         // Also where a file has it.
@@ -497,7 +487,6 @@ mod tests {
             cursors_level_on: false,
             cursors_level: [0.04, 2.0],
             export_dir: Some(PathBuf::from("/home/user/my captures=1")),
-            capture_rate: CaptureRate::Fastest,
             mcp: true,
             retain: Retain::Secs5,
             retain_graded: true,
@@ -529,7 +518,7 @@ mod tests {
     #[test]
     fn bad_text() {
         let state = State::from_text(
-            "window=0 100\ncursors_time=1 nan\nnonsense\nwhat=ever\ncapture_rate=warp\nretain=a while\n\
+            "window=0 100\ncursors_time=1 nan\nnonsense\nwhat=ever\nretain=a while\n\
              spectrum_window=kaiser\nspectrum_db_per_div=3\nspectrum_ref=inf\n\
              spectrum_markers=-5 7\nspectrum_levels=1 inf\n",
         );
