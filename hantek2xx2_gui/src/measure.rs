@@ -263,7 +263,8 @@ impl Value {
 /// volts and seconds, each where [`Value`] has it, of the channels with
 /// `volts` for each and `secs_per_div`. The math trace has its levels only.
 /// With `smooth` the edges are of the curve between the samples, where one
-/// is drawn.
+/// is drawn. Of a trace that is a band there is only how high it is: its
+/// mean, its RMS and its times are not those of the signal.
 pub fn rows(
     traces: &[Trace],
     volts: impl Fn(usize) -> Volts,
@@ -278,7 +279,7 @@ pub fn rows(
         let level = |div: f32| Some(((div - zero) * per_div) as f64);
         Some([
             (Value::Pp, Some(((max - min) * per_div) as f64)),
-            (Value::Mean, level(mean)),
+            (Value::Mean, level(mean).filter(|_| !trace.is_band())),
             (Value::Min, level(min)),
             (Value::Max, level(max)),
         ])
@@ -296,6 +297,10 @@ pub fn rows(
         let Some(levels) = min_max_mean(trace, channel.offset_div, channel.per_div) else {
             continue;
         };
+        if trace.is_band() {
+            rows.push((trace.channel, Value::row(levels)));
+            continue;
+        }
         let cycles = cycles(&trace.divs);
         let rms = rms(&trace.divs, cycles.as_ref(), to_volts);
         let ac_rms = ac_rms(&trace.divs, cycles.as_ref(), to_volts);
@@ -550,6 +555,29 @@ impl Readout {
 mod tests {
     use super::*;
 
+    #[test]
+    fn band_has_its_height_only() {
+        use crate::screen::Peaks;
+        let mut band = trace(1, [-2.0, 2.0].repeat(1000), 200.0);
+        let row = |trace: Trace| {
+            let volts = |_| Volts {
+                offset_div: 0.0,
+                per_div: 1.0,
+            };
+            rows(&[trace], volts, 1e-3, None, false).remove(0).1
+        };
+        band.peaks = Some(Peaks {
+            per_div: 3200.0,
+            band: true,
+        });
+        let values = row(band);
+        assert_eq!(Value::Pp.of(&values), Some(4.0));
+        assert_eq!(Value::Max.of(&values), Some(2.0));
+        for value in [Value::Mean, Value::Rms, Value::Period, Value::Duty] {
+            assert_eq!(value.of(&values), None, "{value:?}");
+        }
+    }
+
     fn close(a: f32, b: f32, tolerance: f32) -> bool {
         (a - b).abs() <= tolerance
     }
@@ -716,6 +744,7 @@ mod tests {
             curve: Vec::new(),
             curve_step: 0,
             clipped: false,
+            peaks: None,
         }
     }
 

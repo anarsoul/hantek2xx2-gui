@@ -23,9 +23,7 @@ use crate::retain::{self, Retain, Retained};
 use crate::screen::{
     self, CHANNEL_COLORS, Graph, GraphLine, MATH_CHANNEL, Marker, Over, ScreenInfo, Trace,
 };
-use crate::settings::{
-    Action, AwgSettings, H_DIVS, NUM_CHANNELS, Settings, UNITS_PER_DIV, V_DIVS, probe_factor,
-};
+use crate::settings::{Action, AwgSettings, NUM_CHANNELS, Settings, V_DIVS, probe_factor};
 use crate::state::State;
 use hantek2xx2_lib::instrument::DmmStatistics;
 
@@ -119,8 +117,8 @@ enum Link {
 struct Aliasing {
     /// Half of the sample rate.
     nyquist_hz: f64,
-    /// What the input lets through.
-    bandwidth_hz: f64,
+    /// What the input lets through, if that is known of the model.
+    bandwidth_hz: Option<f64>,
     /// One of the last captures looked like it: see
     /// [`analysis::looks_aliased`].
     likely: bool,
@@ -550,7 +548,7 @@ impl ScopeApp {
         for event in events {
             match event {
                 Event::Ports(ports) => self.ports = ports,
-                Event::Connected(info, raw, has_generator, through) => {
+                Event::Connected(info, raw, has_generator, through, can) => {
                     self.link = Link::Connected(info);
                     self.through = through;
                     // Show what the device is set to. If that is not known,
@@ -558,8 +556,17 @@ impl ScopeApp {
                     self.unavailable.clear();
                     self.has_generator = has_generator;
                     self.test_signal_applied = None;
-                    if has_generator == Some(false) {
+                    if has_generator == Some(false) || !can.generator {
                         self.unavailable.push(DeviceFunction::AWG);
+                    }
+                    if !can.multimeter {
+                        self.unavailable.push(DeviceFunction::DMM);
+                    }
+                    if self.settings.can != can {
+                        self.settings.can = can;
+                        self.settings.fit();
+                        self.retained.set_width(self.settings.h_divs());
+                        self.limit_cursors();
                     }
                     self.awg_applied = None;
                     self.awg_output = None;
@@ -678,24 +685,21 @@ impl ScopeApp {
                         continue;
                     }
                     self.traces_applied = capture.applied;
-                    self.traces = screen::decode(
-                        &capture.frame,
-                        self.settings.time_scale.secs_per_div(),
-                        self.settings.time_offset_div,
-                        self.settings.roll,
-                    );
+                    self.traces = screen::decode(&capture.frame, &self.settings);
                     // Of a capture that is still taken its parts come, each
                     // with what the one before had: only the whole counts.
                     // Nor does one of other channels than are on: the
                     // first after a channel was turned on or off may be of
                     // before that, and would stay in what is gathered.
-                    let whole = (self.settings.roll || device::complete(&capture.frame))
-                        && self.traces_of_enabled();
+                    let whole =
+                        (self.settings.roll || capture.complete) && self.traces_of_enabled();
                     self.captures += 1;
                     self.aliased_lately = if self
                         .traces
                         .iter()
-                        .any(|trace| analysis::looks_aliased(&trace.whole))
+                        // Not of the lowest and highest of stretches:
+                        // those go up and down all the time.
+                        .any(|trace| trace.peaks.is_none() && analysis::looks_aliased(&trace.whole))
                     {
                         ALIASED_CAPTURES
                     } else {
@@ -885,14 +889,14 @@ impl ScopeApp {
                 DeviceFunction::AWG,
             ] {
                 let label = function_name(&function);
-                // Known only once the device has refused it.
+                // Some are known only once the device has refused them.
                 let available = !self.unavailable.contains(&function);
                 // Each button straight in the row: a row wraps only the
                 // widgets that are its own, not those of a `Ui` inside it.
                 let selected = self.settings.function == function;
                 if ui
                     .add_enabled(available, egui::Button::selectable(selected, label))
-                    .on_disabled_hover_text("Not available on this device.")
+                    .on_disabled_hover_text(self.unavailable_hint(&function))
                     .clicked()
                 {
                     self.settings.function = function;
@@ -1321,7 +1325,10 @@ impl ScopeApp {
         if stopped && self.settings.function != DeviceFunction::AWG {
             ui.label(RichText::new("Stopped.").strong().color(WARN_COLOR));
         }
+        let keys_work = self.settings.can.keys_while_capturing;
         ui.weak(match (&self.settings.function, stopped) {
+            (DeviceFunction::Scope, true) if keys_work => "Press Run to capture.",
+            (DeviceFunction::Scope, false) if keys_work => "Running. The device's own keys work.",
             (DeviceFunction::Scope, true) => {
                 "The device's own keys work. Press Run to capture here; this locks the \
                  device's keys and screen until Stop."
@@ -1412,7 +1419,7 @@ impl ScopeApp {
     /// The time base `by` steps faster than it is.
     fn step_time_base(&mut self, by: i32) {
         // In order, the fastest first.
-        let scales: Vec<TimeScale> = TimeScale::my_iter().collect();
+        let scales: Vec<TimeScale> = TimeScale::offered(self.settings.can).collect();
         if let Some(at) = scales.iter().position(|s| *s == self.settings.time_scale) {
             self.settings.time_scale = scales[stepped(scales.len(), at, -by)].clone();
         }
@@ -1422,7 +1429,7 @@ impl ScopeApp {
     /// trace as much larger.
     fn step_scale(&mut self, channel: usize, by: i32) {
         // In order, the smallest first.
-        let scales: Vec<Scale> = Scale::my_iter().collect();
+        let scales: Vec<Scale> = Scale::offered(self.settings.can).collect();
         let scale = &mut self.settings.channels[channel - 1].scale;
         if let Some(at) = scales.iter().position(|s| s == scale) {
             *scale = scales[stepped(scales.len(), at, -by)].clone();
@@ -1437,8 +1444,9 @@ impl ScopeApp {
             .and_then(Trace::middle);
         if let Some(middle) = middle {
             let limit = V_DIVS / 2.0;
+            let units = self.settings.units_per_div();
             self.settings.trigger_level_div =
-                ((middle * UNITS_PER_DIV).round() / UNITS_PER_DIV).clamp(-limit, limit);
+                ((middle * units).round() / units).clamp(-limit, limit);
         }
     }
 
@@ -1462,6 +1470,21 @@ impl ScopeApp {
             .map_or(source, |idx| idx + 1)
     }
 
+    /// Keeps the time cursors on the screen of the device.
+    fn limit_cursors(&mut self) {
+        let limit = self.settings.h_divs() / 2.0;
+        self.cursors_time = self.cursors_time.map(|div| div.clamp(-limit, limit));
+    }
+
+    /// Why a function is not to be had.
+    fn unavailable_hint(&self, function: &DeviceFunction) -> &'static str {
+        if device::has_function(self.settings.can, function) {
+            "Not available on this device."
+        } else {
+            "Not supported by this program for this device yet."
+        }
+    }
+
     /// Whether the histogram of the levels is gathered now: where it is
     /// shown.
     fn gathers(&self) -> bool {
@@ -1472,7 +1495,9 @@ impl ScopeApp {
     /// from the left: between the time cursors if they are on.
     fn histogram_window(&self) -> Option<[f32; 2]> {
         self.cursors_time_on.then(|| {
-            let [a, b] = self.cursors_time.map(|div| div + H_DIVS / 2.0);
+            let [a, b] = self
+                .cursors_time
+                .map(|div| div + self.settings.h_divs() / 2.0);
             [a.min(b), a.max(b)]
         })
     }
@@ -1493,7 +1518,9 @@ impl ScopeApp {
 
     /// Counts the traces of the capture shown.
     fn add_to_histogram(&mut self) {
-        let window = self.histogram_window().unwrap_or([0.0, H_DIVS]);
+        let window = self
+            .histogram_window()
+            .unwrap_or([0.0, self.settings.h_divs()]);
         let math = self.math_trace();
         self.histogram.add(
             self.traces
@@ -1700,7 +1727,8 @@ impl ScopeApp {
                     &ScreenInfo {
                         traces: &self.traces,
                         math: math.as_ref().map(|math| &math.trace),
-                        h_divs: H_DIVS as usize,
+                        h_divs: settings.h_divs() as usize,
+                        units_per_div: settings.units_per_div(),
                         offsets: &offsets,
                         trigger: Some(Marker {
                             channel: settings.trigger_source,
@@ -1822,15 +1850,18 @@ impl ScopeApp {
                 continue;
             };
             let aliasing = Aliasing {
-                nyquist_hz: trace.per_div as f64 / time_scale / 2.0,
+                nyquist_hz: trace.captured_per_div() as f64 / time_scale / 2.0,
                 bandwidth_hz: if channel.bw_limit {
-                    BANDWIDTH_LIMITED_HZ
+                    Some(BANDWIDTH_LIMITED_HZ)
                 } else {
                     model_hz
                 },
                 likely: self.aliased_lately > 0,
             };
-            if aliasing.nyquist_hz >= aliasing.bandwidth_hz {
+            if aliasing
+                .bandwidth_hz
+                .is_some_and(|bandwidth_hz| aliasing.nyquist_hz >= bandwidth_hz)
+            {
                 continue;
             }
             // Of the channels shown, the one that lets the most through.
@@ -1912,22 +1943,25 @@ impl ScopeApp {
         let Some(trace) = self.traces.first() else {
             return;
         };
-        let rate_hz = trace.per_div as f64 / self.settings.time_scale.secs_per_div();
+        let rate_hz = trace.captured_per_div() as f64 / self.settings.time_scale.secs_per_div();
         let rate = format_si(rate_hz, "Sa/s");
+        let stretches = trace.peaks.is_some();
+        let band = self.traces.iter().any(Trace::is_band);
         let aliasing = self.aliasing();
         let (text, color) = match &aliasing {
+            _ if band => ("Min/max only".to_owned(), WARN_COLOR),
             Some(aliasing) if aliasing.likely => {
-                let text = if outer.width() >= WIDE {
-                    format!(
+                let text = match aliasing.bandwidth_hz {
+                    Some(bandwidth_hz) if outer.width() >= WIDE => format!(
                         "Aliasing likely: Fs/2 {} < {} input",
                         format_si(aliasing.nyquist_hz, "Hz"),
-                        format_si(aliasing.bandwidth_hz, "Hz")
-                    )
-                } else {
-                    "Aliasing likely".to_owned()
+                        format_si(bandwidth_hz, "Hz")
+                    ),
+                    _ => "Aliasing likely".to_owned(),
                 };
                 (text, WARN_COLOR)
             }
+            _ if stretches => (format!("{rate}, min/max"), IDLE_COLOR),
             _ => (rate.clone(), IDLE_COLOR),
         };
         let font = egui::FontId::proportional(12.0);
@@ -1946,14 +1980,17 @@ impl ScopeApp {
         // The state is at the right end of the header, 18 from the edge.
         let at = egui::pos2(outer.right() - 18.0 - state_width - 16.0, outer.top() + 5.0);
         let rect = painter.text(at, egui::Align2::RIGHT_TOP, text, font, color);
-        let hover = match &aliasing {
+        let mut hover = match &aliasing {
             Some(aliasing) => {
                 let nyquist = format_si(aliasing.nyquist_hz, "Hz");
+                let bandwidth = match aliasing.bandwidth_hz {
+                    Some(hz) => format!(", and the input bandwidth is {}", format_si(hz, "Hz")),
+                    None => String::new(),
+                };
                 format!(
                     "Sampled at {rate}: signal content above {nyquist} (the Nyquist \
-                     frequency) aliases to a lower frequency, and the input bandwidth is \
-                     {}. A faster time base samples faster.",
-                    format_si(aliasing.bandwidth_hz, "Hz"),
+                     frequency) aliases to a lower frequency{bandwidth}. A faster time base \
+                     samples faster.",
                 )
             }
             None => format!(
@@ -1962,6 +1999,15 @@ impl ScopeApp {
                 format_si(rate_hz / 2.0, "Hz"),
             ),
         };
+        if stretches {
+            hover += "\n\nThe capture has more samples than are read: the trace shows the \
+                 minimum and maximum of each interval.";
+        }
+        if band {
+            hover += " The signal is too fast for this time base: only Vpp, Min and Max are \
+                 measured. Choose a faster time base for the other measurements and the \
+                 spectrum.";
+        }
         ui.interact(rect, ui.scope_id().with("aliasing"), egui::Sense::hover())
             .on_hover_text(hover);
     }

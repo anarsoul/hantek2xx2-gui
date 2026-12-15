@@ -82,9 +82,24 @@ of the protocol of Hantek's firmware is left in the library.
   `Graded`. `spectrum.png`: `Spectrum`, 2 us/div, `Average` 16.
   `spectrum-5us.png`, `spectrum-10us.png`: the same at 5 and 10 us/div.
 
+- OpenOSC: the GUI has the scope of the ZT703S and ZT706S. It was run on
+  the emulator, both models, through the MCP server: each setting, the
+  roll, a single capture, `Auto`, the views, a preset of a Hantek, the link
+  cut. Not tried on a device, nor the search for one on USB. `Settings::can`
+  is the `Capabilities` of the device: the width of the screen, the steps
+  and the lists of the controls are by it, and `Settings::fit` brings what
+  it has not to the nearest. `screen::decode` makes one trace of the lowest
+  and highest samples, and calls it a band (`Trace::is_band`) where the
+  signal is too fast for them: then only Vpp, Min and Max are told. A
+  spectrum is made of `Trace::even`, the middles: the lowest and highest in
+  turn have lines of their own in it.
+
 What is to come:
 
-1. The menu next to `Connect` with two oscilloscopes, with one that
+1. OpenOSC: the multimeter (`SYST:DMM:RES?`, with `SYST:PAR ON`), the
+   generator, the ZT702S with its one channel, and reports of those who
+   have a device.
+2. The menu next to `Connect` with two oscilloscopes, with one that
    has no serial number, and on Windows and macOS: it was run on Linux
    with one 2C72, on the virtual device and on `hantek2xx2_sim`.
 
@@ -151,8 +166,7 @@ A cargo workspace of three crates, edition 2024, all of the same version.
   (`scpi::Replies`), `WAV:SEQ?` keeps a capture, so `ACQ:FRAM?` is asked,
   a record has up to 512K samples, of which the part on the screen is
   read, in pairs of lowest and highest where it is many, and `SYST:REM`
-  may end the USB connection, so it is never sent. `serial::ports` does
-  not find these devices yet, and the GUI refuses them.
+  may end the USB connection, so it is never sent.
 - `tests/openosc.rs`: `Instrument` against the emulator of OpenOSC, which
   runs its firmware on a PC: `tools/firmware-emulator` of
   `smokkelaar/OpenOSC-Android`. Skipped unless `OPENOSC_EMULATOR` names

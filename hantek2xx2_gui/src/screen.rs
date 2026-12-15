@@ -1,13 +1,15 @@
 //! The oscilloscope screen: decoding of captured data and painting.
 
+use std::borrow::Cow;
+
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, pos2,
     vec2,
 };
 
 use crate::histogram::{self, Histogram};
-use crate::settings::{H_DIVS, UNITS_PER_DIV, V_DIVS};
-use hantek2xx2_lib::scpi::Frame;
+use crate::settings::{Settings, V_DIVS};
+use hantek2xx2_lib::scpi::{Frame, FrameChannel};
 
 /// Sample value at the vertical centre of the screen.
 const ZERO_LEVEL: f32 = 128.0;
@@ -49,7 +51,26 @@ pub struct Trace {
     /// captures, 0 or 255: the signal may go further, and its levels are
     /// more than they seem.
     pub clipped: bool,
+    /// The samples are not those of the capture, but the lowest and the
+    /// highest of each stretch of them, two for each.
+    pub peaks: Option<Peaks>,
 }
+
+/// What a trace has beside the lowest and the highest samples of stretches.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Peaks {
+    /// The samples of the capture to a division.
+    pub per_div: f32,
+    /// The signal goes up and down within the stretches: the trace is a
+    /// band, of which nothing can be told but how high it is.
+    pub band: bool,
+}
+
+/// The trace is a band if the stretches are as high as this in the mean, in
+/// divisions and as a part of all that the trace spans: some ten of them to
+/// a period. Less in divisions is noise.
+const BAND_DIVS: f32 = 0.25;
+const BAND_PART: f32 = 0.2;
 
 /// Samples this many per division or more need no curve between them.
 const DENSE_PER_DIV: f32 = 100.0;
@@ -149,6 +170,31 @@ impl Trace {
             .map(move |(i, &div)| [start_div + i as f32 / per_div, div])
     }
 
+    /// Whether the signal is too fast for what there is of the capture: see
+    /// [`Peaks::band`].
+    pub fn is_band(&self) -> bool {
+        self.peaks.is_some_and(|peaks| peaks.band)
+    }
+
+    /// What a spectrum is made of: all the samples, evenly apart, and how
+    /// many there are to a division. Of stretches it is the middle between
+    /// the lowest and the highest: one after the other they are not where
+    /// the signal was at even times, and that has lines of its own.
+    pub fn even(&self) -> (Cow<'_, [f32]>, f32) {
+        if self.peaks.is_none() {
+            return (Cow::Borrowed(&self.whole), self.per_div);
+        }
+        let (pairs, _) = self.whole.as_chunks::<2>();
+        let middles = pairs.iter().map(|[a, b]| (a + b) / 2.0).collect();
+        (Cow::Owned(middles), self.per_div / 2.0)
+    }
+
+    /// The samples of the capture to a division, which may be more than the
+    /// trace has.
+    pub fn captured_per_div(&self) -> f32 {
+        self.peaks.map_or(self.per_div, |peaks| peaks.per_div)
+    }
+
     /// Where the samples are on the screen.
     pub fn samples(&self) -> impl Iterator<Item = [f32; 2]> + '_ {
         self.placed(&self.divs, self.per_div)
@@ -175,48 +221,132 @@ impl Trace {
     }
 }
 
-/// The traces of a frame, one for each of its channels, as the screen
-/// shows them with `secs_per_div` and the trigger `time_offset_div`
+/// The lowest and the highest sample of each stretch as one row, two to a
+/// stretch, in the order the signal has passed them: the highest first
+/// where it falls.
+fn in_order(lows: &[u8], highs: &[u8]) -> Vec<u8> {
+    let count = lows.len().min(highs.len());
+    let middle = |at: usize| i32::from(lows[at]) + i32::from(highs[at]);
+    (0..count)
+        .flat_map(|at| {
+            let rises = middle((at + 1).min(count - 1)) >= middle(at.saturating_sub(1));
+            if rises {
+                [lows[at], highs[at]]
+            } else {
+                [highs[at], lows[at]]
+            }
+        })
+        .collect()
+}
+
+/// Whether these, two to a stretch, are a band: see [`Peaks::band`].
+fn is_band(divs: &[f32]) -> bool {
+    let (pairs, _) = divs.as_chunks::<2>();
+    let least = divs.iter().copied().fold(f32::INFINITY, f32::min);
+    let most = divs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let sum: f32 = pairs.iter().map(|[a, b]| (a - b).abs()).sum();
+    let mean = sum / pairs.len().max(1) as f32;
+    mean > BAND_DIVS && mean > BAND_PART * (most - least)
+}
+
+/// The traces of a frame as the screen shows them with these settings.
+pub fn decode(frame: &Frame, settings: &Settings) -> Vec<Trace> {
+    let can = settings.can;
+    let div_of = |channel: &FrameChannel, raw: u8| {
+        let nominal = (raw as f32 - ZERO_LEVEL) / can.counts_per_division as f32;
+        if !can.calibrated_counts {
+            return nominal;
+        }
+        // By its volts: the counts to a division are not quite the same for
+        // each channel and V/div.
+        match settings
+            .channels
+            .get(usize::from(channel.channel).wrapping_sub(1))
+        {
+            Some(of) => (channel.preamble.volts(raw) / of.volts_per_div()) as f32 + of.offset_div,
+            None => nominal,
+        }
+    };
+    place(
+        frame,
+        settings.time_scale.secs_per_div(),
+        settings.time_offset_div,
+        settings.roll,
+        settings.h_divs(),
+        div_of,
+    )
+}
+
+/// As [`decode`], of a Hantek.
+#[cfg(test)]
+pub fn decode_at(frame: &Frame, secs_per_div: f64, time_offset_div: f32, roll: bool) -> Vec<Trace> {
+    let div_of = |_: &FrameChannel, raw: u8| (raw as f32 - ZERO_LEVEL) / 25.0;
+    place(frame, secs_per_div, time_offset_div, roll, 12.0, div_of)
+}
+
+/// The traces of a frame, one for each of its channels, as a screen
+/// `h_divs` wide shows them with `secs_per_div` and the trigger `time_offset_div`
 /// divisions right of its centre, or in the roll mode, where the newest
 /// sample is at the right edge.
 ///
 /// A frame has more samples than the screen shows, and may have fewer:
 /// what is beyond the screen is left out, but for its part in the curve
 /// through the samples that are on it.
-pub fn decode(frame: &Frame, secs_per_div: f64, time_offset_div: f32, roll: bool) -> Vec<Trace> {
+fn place(
+    frame: &Frame,
+    secs_per_div: f64,
+    time_offset_div: f32,
+    roll: bool,
+    h_divs: f32,
+    div_of: impl Fn(&FrameChannel, u8) -> f32,
+) -> Vec<Trace> {
     frame
         .channels
         .iter()
         .filter(|channel| channel.preamble.x_increment > 0.0)
         .map(|channel| {
             let preamble = &channel.preamble;
-            let divs: Vec<f32> = channel
-                .points
-                .iter()
-                .map(|&raw| (raw as f32 - ZERO_LEVEL) / UNITS_PER_DIV)
-                .collect();
-            let per_div = (secs_per_div / preamble.x_increment) as f32;
+            let stretches = !channel.highs.is_empty();
+            let (points, increment, origin) = if stretches {
+                // The two of a stretch at a quarter and at three quarters
+                // of it.
+                (
+                    Cow::Owned(in_order(&channel.points, &channel.highs)),
+                    preamble.x_increment / 2.0,
+                    preamble.x_origin + preamble.x_increment / 4.0,
+                )
+            } else {
+                (
+                    Cow::Borrowed(&channel.points),
+                    preamble.x_increment,
+                    preamble.x_origin,
+                )
+            };
+            // Of each value once: there are no more than 256.
+            let levels: Vec<f32> = (0..=u8::MAX).map(|raw| div_of(channel, raw)).collect();
+            let divs: Vec<f32> = points.iter().map(|&raw| levels[raw as usize]).collect();
+            let per_div = (secs_per_div / increment) as f32;
             // The time at the left edge of the screen, from the trigger,
             // or in the roll mode from the sample that comes next.
             let left_secs = if roll {
-                -f64::from(H_DIVS) * secs_per_div
+                -f64::from(h_divs) * secs_per_div
             } else {
-                -f64::from(H_DIVS / 2.0 + time_offset_div) * secs_per_div
+                -f64::from(h_divs / 2.0 + time_offset_div) * secs_per_div
             };
             // In samples, the edges of the screen need not be on one. But
             // one that is to be there is, whatever the division made of it.
-            let edge = (left_secs - preamble.x_origin) / preamble.x_increment;
+            let edge = (left_secs - origin) / increment;
             let edge = if (edge - edge.round()).abs() < 1e-3 {
                 edge.round()
             } else {
                 edge
             } as f32;
             let left = edge.max(0.0);
-            let right = edge + H_DIVS * per_div;
+            let right = edge + h_divs * per_div;
             let first = left.floor() as usize;
             let end = (right.ceil().max(0.0) as usize + 1).min(divs.len());
             let first = first.min(end);
-            let clipped = channel.points[first..end]
+            let clipped = points[first..end]
                 .iter()
                 .any(|&raw| raw == u8::MIN || raw == u8::MAX);
             let curve_step = if per_div < DENSE_PER_DIV {
@@ -231,6 +361,10 @@ pub fn decode(frame: &Frame, secs_per_div: f64, time_offset_div: f32, roll: bool
                 divs: divs[first..end].to_vec(),
                 per_div,
                 start_div: (first as f32 - edge) / per_div,
+                peaks: stretches.then(|| Peaks {
+                    per_div: (secs_per_div / channel.sample_interval) as f32,
+                    band: is_band(&divs[first..end]),
+                }),
                 whole: divs,
                 clipped,
             }
@@ -242,7 +376,7 @@ pub fn decode(frame: &Frame, secs_per_div: f64, time_offset_div: f32, roll: bool
 /// division at 1 s/div, their middle at the trigger.
 #[cfg(test)]
 pub fn test_frame(channels: &[(u8, Vec<u8>)], per_div: f64) -> Frame {
-    use hantek2xx2_lib::scpi::{FrameChannel, Preamble};
+    use hantek2xx2_lib::scpi::Preamble;
     Frame {
         sequence: 1,
         channels: channels
@@ -336,6 +470,8 @@ pub struct ScreenInfo<'a> {
     pub math: Option<&'a Trace>,
     /// Horizontal divisions shown.
     pub h_divs: usize,
+    /// Steps of the device to a division: what is dragged goes by them.
+    pub units_per_div: f32,
     /// Zero level of each enabled channel, shown on the left edge.
     pub offsets: &'a [Marker],
     /// Trigger level, shown on the right edge.
@@ -495,8 +631,8 @@ fn handle(
 }
 
 /// Positions the device can take are multiples of a unit.
-fn snap(div: f32, limit: f32) -> f32 {
-    ((div * UNITS_PER_DIV).round() / UNITS_PER_DIV).clamp(-limit, limit)
+fn snap(div: f32, limit: f32, units_per_div: f32) -> f32 {
+    ((div * units_per_div).round() / units_per_div).clamp(-limit, limit)
 }
 
 /// The colour of a trace that is of no device any more: the capture
@@ -561,7 +697,7 @@ pub fn show(ui: &mut egui::Ui, size: egui::Vec2, info: &ScreenInfo) -> ScreenAct
     }
     let y_of = |div: f32| centre.y - div * div_h;
     let v_limit = V_DIVS / 2.0;
-    let div_of_y = |y: f32| snap((centre.y - y) / div_h, v_limit);
+    let div_of_y = |y: f32| snap((centre.y - y) / div_h, v_limit, info.units_per_div);
 
     // Graticule.
     let grid = Stroke::new(1.0, GRID);
@@ -650,7 +786,11 @@ pub fn show(ui: &mut egui::Ui, size: egui::Vec2, info: &ScreenInfo) -> ScreenAct
         );
         if let Some(pos) = moved {
             action.time_div = Some(pos.map_or(0.0, |pos| {
-                snap((pos.x - centre.x) / div_w, h_divs as f32 / 2.0)
+                snap(
+                    (pos.x - centre.x) / div_w,
+                    h_divs as f32 / 2.0,
+                    info.units_per_div,
+                )
             }));
         }
         if moved.is_some() {
@@ -1306,6 +1446,7 @@ mod tests {
             curve_step: 0,
             whole: Vec::new(),
             clipped: false,
+            peaks: None,
         };
         let [above, below] = beyond(&trace, 10.0);
         assert_eq!(above.len(), 2);
@@ -1322,7 +1463,7 @@ mod tests {
     fn decode_short() {
         // Half a screen of samples, in the middle of it.
         let frame = test_frame(&[(1, vec![128; 600])], 100.0);
-        let trace = &decode(&frame, 1.0, 0.0, false)[0];
+        let trace = &decode_at(&frame, 1.0, 0.0, false)[0];
         assert_eq!(trace.divs.len(), 600);
         assert_eq!(trace.start_div, 3.0);
     }
@@ -1332,7 +1473,7 @@ mod tests {
         let at = |raw: u8, place: usize| {
             let mut data = vec![128u8; 1200];
             data[place] = raw;
-            decode(&test_frame(&[(1, data)], 50.0), 1.0, 0.0, false)[0].clipped
+            decode_at(&test_frame(&[(1, data)], 50.0), 1.0, 0.0, false)[0].clipped
         };
         // 50 samples a division: 600 on the screen, from 300 on.
         assert!(!at(128, 600));
@@ -1358,6 +1499,111 @@ mod tests {
         test_frame(&channels, per_div)
     }
 
+    /// A frame of OpenOSC at 1 ms/div and 1 V/div, its whole screen in
+    /// `count` stretches of 16 samples, of a sine of `periods` periods and
+    /// 2 V to each side.
+    fn stretches(count: usize, periods: f64) -> Frame {
+        use hantek2xx2_lib::scpi::{FrameChannel, Preamble};
+        let total = count * 16;
+        let code = |at: usize| {
+            let turns = at as f64 / total as f64 * periods;
+            let volts = 2.0 * (turns * std::f64::consts::TAU).sin();
+            (128.0 + volts * 80.0 / 3.0).round() as u8
+        };
+        let of = |pick: fn(u8, u8) -> u8| -> Vec<u8> {
+            (0..count)
+                .map(|at| (at * 16..(at + 1) * 16).map(code).reduce(pick).unwrap())
+                .collect()
+        };
+        Frame {
+            sequence: 1,
+            channels: vec![FrameChannel {
+                channel: 1,
+                preamble: Preamble {
+                    points: count,
+                    x_increment: 1e-2 / count as f64,
+                    x_origin: -5e-3,
+                    y_increment: 0.0375,
+                    y_origin: 0.0,
+                    y_reference: 128.0,
+                },
+                points: of(u8::min),
+                highs: of(u8::max),
+                sample_interval: 1e-2 / total as f64,
+            }],
+        }
+    }
+
+    fn openosc() -> Settings {
+        use hantek2xx2_lib::instrument::{Capabilities, Firmware};
+        let mut settings = Settings {
+            can: Capabilities::of(Firmware::OpenOsc),
+            ..Settings::default()
+        };
+        settings.fit();
+        settings
+    }
+
+    #[test]
+    fn lowest_and_highest_of_stretches() {
+        let settings = openosc();
+        let trace = &decode(&stretches(2000, 5.0), &settings)[0];
+        assert_eq!(trace.divs.len(), 4000);
+        assert!((trace.per_div - 400.0).abs() < 0.01);
+        assert!((trace.captured_per_div() - 3200.0).abs() < 0.1);
+        assert!(trace.start_div.abs() < 0.01, "{}", trace.start_div);
+        assert!(!trace.is_band());
+        // In the order they came in: no steps back on the way.
+        let back = trace.divs[10..190]
+            .windows(2)
+            .filter(|pair| pair[1] < pair[0] - 1e-3)
+            .count();
+        assert_eq!(back, 0);
+        let (min, max, mean) = trace.min_max_mean().unwrap();
+        assert!((min + 2.0).abs() < 0.04 && (max - 2.0).abs() < 0.04);
+        assert!(mean.abs() < 0.01);
+
+        // Nothing in the spectrum but the sine.
+        let (even, per_div) = trace.even();
+        assert_eq!((even.len(), per_div.round()), (2000, 200.0));
+        let window = crate::analysis::Window::Hann;
+        let spectrum = crate::analysis::spectrum(&even, 2e5, window).unwrap();
+        let (peak, level) = spectrum.peak.unwrap();
+        assert!((peak - 500.0).abs() < 1.0, "{peak}");
+        let other = (spectrum.db.iter().enumerate())
+            .filter(|(bin, _)| *bin as f64 * spectrum.step > 2000.0)
+            .map(|(_, db)| *db)
+            .fold(f32::MIN, f32::max);
+        assert!(other < level - 45.0, "{other} of {level}");
+    }
+
+    #[test]
+    fn band_of_a_fast_signal() {
+        let settings = openosc();
+        let trace = &decode(&stretches(2000, 3000.0), &settings)[0];
+        assert!(trace.is_band());
+        // One or two counts of noise are none.
+        let mut quiet = stretches(2000, 0.0);
+        quiet.channels[0].highs.fill(130);
+        assert!(!decode(&quiet, &settings)[0].is_band());
+    }
+
+    #[test]
+    fn volts_by_the_preamble() {
+        let mut settings = openosc();
+        settings.channels[0].offset_div = -1.0;
+        let mut frame = stretches(2000, 0.0);
+        // The zero of the channel is 3 counts off, its gain 2 %.
+        let channel = &mut frame.channels[0];
+        channel.preamble.y_origin = -3.0 - 80.0 / 3.0;
+        channel.preamble.y_increment = 0.0375 * 1.02;
+        channel.points.fill(125);
+        channel.highs.fill(125);
+        let trace = &decode(&frame, &settings)[0];
+        let volts = frame.channels[0].preamble.volts(125) as f32;
+        assert!((trace.divs[0] - (volts - 1.0)).abs() < 1e-4);
+    }
+
     #[test]
     fn decode_of_a_frame() {
         use hantek2xx2_lib::scpi::{FrameChannel, Preamble};
@@ -1381,39 +1627,39 @@ mod tests {
             }],
         };
         let whole = frame(3072, -3.068e-3);
-        let trace = &decode(&whole, 200e-6, 0.0, false)[0];
+        let trace = &decode_at(&whole, 200e-6, 0.0, false)[0];
         assert_eq!((trace.channel, trace.per_div), (2, 100.0));
         assert_eq!((trace.divs.len(), trace.whole.len()), (1201, 3072));
         assert_eq!((trace.start_div, trace.divs[0]), (0.0, 1.0));
         // The trigger two divisions right of the centre: what was left of
         // the screen comes onto it.
-        let trace = &decode(&whole, 200e-6, 2.0, false)[0];
+        let trace = &decode_at(&whole, 200e-6, 2.0, false)[0];
         assert_eq!((trace.divs.len(), trace.start_div), (1201, 0.0));
         // Six more, and the capture begins on the screen.
-        let trace = &decode(&whole, 200e-6, 10.0, false)[0];
+        let trace = &decode_at(&whole, 200e-6, 10.0, false)[0];
         assert!((trace.start_div - 0.66).abs() < 1e-4);
         assert_eq!(trace.divs.len(), 1135);
 
         // A part of a capture that is still taken: from its beginning.
         let part = frame(1010, -3.068e-3);
-        let trace = &decode(&part, 200e-6, 0.0, false)[0];
+        let trace = &decode_at(&part, 200e-6, 0.0, false)[0];
         assert_eq!((trace.divs.len(), trace.start_div), (1010 - 934, 0.0));
         // Nothing of it on the screen yet.
-        let trace = &decode(&frame(500, -3.068e-3), 200e-6, 0.0, false)[0];
+        let trace = &decode_at(&frame(500, -3.068e-3), 200e-6, 0.0, false)[0];
         assert!(trace.divs.is_empty() && trace.curve.is_empty());
 
         // The roll mode: the newest point at the right edge.
         let roll = frame(500, -500.0 * 2e-6);
-        let trace = &decode(&roll, 200e-6, 3.0, true)[0];
+        let trace = &decode_at(&roll, 200e-6, 3.0, true)[0];
         assert_eq!((trace.divs.len(), trace.start_div), (500, 7.0));
         let roll = frame(3072, -3072.0 * 2e-6);
-        let trace = &decode(&roll, 200e-6, 0.0, true)[0];
+        let trace = &decode_at(&roll, 200e-6, 0.0, true)[0];
         assert_eq!((trace.divs.len(), trace.start_div), (1200, 0.0));
     }
 
     #[test]
     fn decode_whole() {
-        let traces = decode(&frame(&[1, 2], 100.0), 1.0, 0.0, false);
+        let traces = decode_at(&frame(&[1, 2], 100.0), 1.0, 0.0, false);
         assert_eq!(traces.len(), 2);
         assert_eq!(traces[1].divs.len(), 1200);
         assert_eq!(traces[1].whole, traces[1].divs);
@@ -1423,17 +1669,14 @@ mod tests {
     #[test]
     fn decode_fast() {
         // 50 ns per division: samples 525 to 675 are on the screen.
-        let trace = &decode(&frame(&[1], 12.5), 1.0, 0.0, false)[0];
+        let trace = &decode_at(&frame(&[1], 12.5), 1.0, 0.0, false)[0];
         assert_eq!(trace.divs.len(), 151);
         assert_eq!(trace.start_div, 0.0);
-        assert_eq!(
-            trace.divs[0],
-            ((1050 % 251) as f32 - ZERO_LEVEL) / UNITS_PER_DIV
-        );
+        assert_eq!(trace.divs[0], ((1050 % 251) as f32 - ZERO_LEVEL) / 25.0);
 
         // 5 ns per division: the edges are between samples 592 and 593, and
         // between 607 and 608.
-        let trace = &decode(&frame(&[1], 1.25), 1.0, 0.0, false)[0];
+        let trace = &decode_at(&frame(&[1], 1.25), 1.0, 0.0, false)[0];
         assert_eq!(trace.divs.len(), 17);
         assert_eq!(trace.whole.len(), 1200);
         assert!((trace.start_div + 0.4).abs() < 1e-6);
@@ -1445,14 +1688,14 @@ mod tests {
     fn decode_curve() {
         // Close enough samples get none.
         assert!(
-            decode(&frame(&[1], 100.0), 1.0, 0.0, false)[0]
+            decode_at(&frame(&[1], 100.0), 1.0, 0.0, false)[0]
                 .curve
                 .is_empty()
         );
 
         // 5 ns per division: 80 points from one sample to the next make the
         // 100 per division, and every 80th is a sample.
-        let trace = &decode(&frame(&[1], 1.25), 1.0, 0.0, false)[0];
+        let trace = &decode_at(&frame(&[1], 1.25), 1.0, 0.0, false)[0];
         assert_eq!(trace.curve_step, 80);
         assert_eq!(trace.curve.len(), 16 * 80 + 1);
         for (idx, &sample) in trace.divs.iter().enumerate() {

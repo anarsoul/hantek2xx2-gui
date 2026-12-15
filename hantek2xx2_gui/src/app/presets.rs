@@ -109,6 +109,8 @@ impl ScopeApp {
                 _ => {}
             }
         }
+        // What was kept may be of another device.
+        settings.fit();
         // Not `current`: that is of the draw before, and what was changed
         // in the window since would be put back.
         let mut state = self.shown_state();
@@ -128,6 +130,7 @@ impl ScopeApp {
     fn take_state(&mut self, state: &State) {
         self.cursors_time_on = state.cursors_time_on;
         self.cursors_time = state.cursors_time;
+        self.limit_cursors();
         self.cursors_level_on = state.cursors_level_on;
         self.cursors_level = state.cursors_level;
         if (self.retain, self.retain_graded) != (state.retain, state.retain_graded) {

@@ -9,19 +9,19 @@ use crate::cfg::{
     AwgType, Coupling, DeviceFunction, Probe, Scale, TimeScale, TriggerMode, TriggerSlope,
 };
 use hantek2xx2_lib::instrument::{
-    self, GeneratorSettings, InstrumentError, Mode, ScopeSettings, TimeMode, TriggerState,
+    self, Capabilities, Firmware, GeneratorSettings, InstrumentError, Mode, ScopeSettings,
+    TimeMode, TriggerState,
 };
 
 use crate::device::Device;
 
 pub const NUM_CHANNELS: usize = 2;
 
-/// Vertical divisions on screen, and device units per division.
+/// Vertical divisions on screen, of every device.
 pub const V_DIVS: f32 = 8.0;
-/// Horizontal divisions on the screen of the device.
+/// Horizontal divisions of the graph of a spectrum, and of the screen of a
+/// Hantek: that of the device connected is [`Settings::h_divs`].
 pub const H_DIVS: f32 = 12.0;
-/// Device units per division, for offsets and trigger level.
-pub const UNITS_PER_DIV: f32 = 25.0;
 
 pub type Action = Box<dyn FnOnce(&mut Device) -> Result<(), InstrumentError> + Send>;
 
@@ -42,6 +42,9 @@ pub struct ChannelSettings {
 
 #[derive(Clone, PartialEq)]
 pub struct Settings {
+    /// What the device has that these are of: its screen, its steps, what
+    /// there is to choose from. No setting itself.
+    pub can: &'static Capabilities,
     pub function: DeviceFunction,
     pub channels: [ChannelSettings; NUM_CHANNELS],
     pub time_scale: TimeScale,
@@ -73,6 +76,7 @@ impl Default for Settings {
             bw_limit: false,
         };
         Self {
+            can: Capabilities::of(Firmware::Hantek2xx2),
             function: DeviceFunction::Scope,
             channels: [channel(true), channel(false)],
             time_scale: TimeScale::ms1,
@@ -87,26 +91,24 @@ impl Default for Settings {
     }
 }
 
-fn div_to_units(div: f32, half_span_divs: f32) -> f32 {
-    ((div + half_span_divs) * UNITS_PER_DIV)
+/// `per_div` are the steps of the device to a division, here and below.
+fn div_to_units(div: f32, half_span_divs: f32, per_div: f32) -> f32 {
+    ((div + half_span_divs) * per_div)
         .round()
-        .clamp(0.0, 2.0 * half_span_divs * UNITS_PER_DIV)
+        .clamp(0.0, 2.0 * half_span_divs * per_div)
 }
 
 /// Takes over a position the device reports, unless it is the one known
 /// here already: the controls round a little differently, and a value that
 /// changes by that would be sent to the device again, over and over.
-fn take_units(div: &mut f32, units: f32, half_span_divs: f32) {
-    if div_to_units(*div, half_span_divs) != units {
-        *div = units / UNITS_PER_DIV - half_span_divs;
+fn take_units(div: &mut f32, units: f32, half_span_divs: f32, per_div: f32) {
+    if div_to_units(*div, half_span_divs, per_div) != units {
+        *div = units / per_div - half_span_divs;
     }
 }
 
 /// The name of [`Settings::rate_limit`] among the settings as text.
 pub const RATE_LIMIT_KEY: &str = "sample_rate_limit";
-
-/// The slowest time base without the roll mode is below this.
-pub const ROLL_FROM_SECS: f64 = 0.1;
 
 /// The error of the device for something that cannot be done as it is set.
 const SETTINGS_CONFLICT: i32 = -221;
@@ -120,10 +122,9 @@ fn nearest<T>(steps: impl Iterator<Item = T>, value: f64, of: impl Fn(&T) -> f64
 
 /// A voltage as a place on the screen, in units from its lower edge, at a
 /// V/div. The device keeps positions and the trigger level so.
-fn volts_to_units(volts: f64, volts_per_div: f64) -> f32 {
-    let span = V_DIVS * UNITS_PER_DIV;
-    (span / 2.0 + (volts * f64::from(UNITS_PER_DIV) / volts_per_div).round() as f32)
-        .clamp(0.0, span)
+fn volts_to_units(volts: f64, volts_per_div: f64, per_div: f32) -> f32 {
+    let span = V_DIVS * per_div;
+    (span / 2.0 + (volts * f64::from(per_div) / volts_per_div).round() as f32).clamp(0.0, span)
 }
 
 impl ChannelSettings {
@@ -134,6 +135,60 @@ impl ChannelSettings {
 }
 
 impl Settings {
+    /// Horizontal divisions on the screen of the device.
+    pub fn h_divs(&self) -> f32 {
+        self.can.time_divisions as f32
+    }
+
+    /// Steps of the device to a division, for positions and the trigger
+    /// level.
+    pub fn units_per_div(&self) -> f32 {
+        self.can.offset_steps_per_division as f32
+    }
+
+    /// Whether the roll mode is to be had as it is set.
+    pub fn can_roll(&self) -> bool {
+        self.slow_enough_to_roll()
+            && (!self.can.rolls_by_itself || self.trigger_mode == TriggerMode::Auto)
+    }
+
+    fn slow_enough_to_roll(&self) -> bool {
+        self.time_scale.secs_per_div() >= self.can.roll_from * (1.0 - 1e-6)
+    }
+
+    /// Brings what the device does not have to what is nearest of what it
+    /// has: a preset may be of another device.
+    pub fn fit(&mut self) {
+        let can = self.can;
+        for channel in &mut self.channels {
+            if !can.couplings.contains(&channel.coupling.library()) {
+                channel.coupling = Coupling::DC;
+            }
+            let factor = f64::from(probe_factor(&channel.probe));
+            if let Some(probe) = nearest(Probe::offered(can), factor, |it| {
+                f64::from(probe_factor(it))
+            }) {
+                channel.probe = probe;
+            }
+            let scale = f64::from(channel.scale.raw_value());
+            if let Some(scale) = nearest(Scale::offered(can), scale, |it| f64::from(it.raw_value()))
+            {
+                channel.scale = scale;
+            }
+            channel.bw_limit &= can.bandwidth_limit;
+        }
+        let time_scale = self.time_scale.secs_per_div();
+        if let Some(scale) = nearest(TimeScale::offered(can), time_scale, |it| it.secs_per_div()) {
+            self.time_scale = scale;
+        }
+        let limit = self.h_divs() / 2.0;
+        self.time_offset_div = self.time_offset_div.clamp(-limit, limit);
+        if !can.slopes.contains(&self.trigger_slope.library()) {
+            self.trigger_slope = TriggerSlope::Rising;
+        }
+        self.rate_limit &= can.sample_rate_limit;
+    }
+
     /// Takes over what the device reports now, after `apply` has been used
     /// once.
     ///
@@ -154,13 +209,15 @@ impl Settings {
     /// Takes over what the device reports. Values this program does not know
     /// are left as they are; they get sent to the device with the next sync.
     pub fn apply(&mut self, read: &ScopeSettings) {
+        let (can, units_per_div) = (self.can, self.units_per_div());
         for (channel, read) in self.channels.iter_mut().zip(&read.channels) {
             channel.enabled = read.on;
             channel.bw_limit = read.bandwidth_limit;
             take_units(
                 &mut channel.offset_div,
-                volts_to_units(read.offset, read.scale),
+                volts_to_units(read.offset, read.scale, units_per_div),
                 V_DIVS / 2.0,
+                units_per_div,
             );
             channel.coupling = match read.coupling {
                 instrument::Coupling::Ac => Coupling::AC,
@@ -171,12 +228,14 @@ impl Settings {
             if let Some(probe) = probe {
                 // V/div is told at the tip of the probe.
                 let at_input = read.scale / f64::from(read.probe);
-                let scale = nearest(Scale::my_iter(), at_input, |it| f64::from(it.raw_value()));
+                let scale = nearest(Scale::offered(can), at_input, |it| {
+                    f64::from(it.raw_value())
+                });
                 channel.probe = probe;
                 channel.scale = scale.unwrap_or(channel.scale.clone());
             }
         }
-        if let Some(scale) = nearest(TimeScale::my_iter(), read.time_scale, |it| {
+        if let Some(scale) = nearest(TimeScale::offered(can), read.time_scale, |it| {
             it.secs_per_div()
         }) {
             self.time_scale = scale;
@@ -184,12 +243,14 @@ impl Settings {
         // The device can have its trigger point beyond the edges of the
         // screen, the controls here can not. It tells the time of the
         // middle of the screen, from the trigger.
-        let span = H_DIVS * UNITS_PER_DIV;
-        let units = (read.time_offset * f64::from(UNITS_PER_DIV) / read.time_scale).round() as f32;
+        let half = self.h_divs() / 2.0;
+        let span = 2.0 * half * units_per_div;
+        let units = (read.time_offset * f64::from(units_per_div) / read.time_scale).round() as f32;
         take_units(
             &mut self.time_offset_div,
             (span / 2.0 - units).clamp(0.0, span),
-            H_DIVS / 2.0,
+            half,
+            units_per_div,
         );
         self.roll = read.time_mode == TimeMode::Roll;
         self.rate_limit = read.sample_rate_limit;
@@ -201,8 +262,13 @@ impl Settings {
             let channel = &read.channels[source - 1];
             take_units(
                 &mut self.trigger_level_div,
-                volts_to_units(read.trigger.level + channel.offset, channel.scale),
+                volts_to_units(
+                    read.trigger.level + channel.offset,
+                    channel.scale,
+                    units_per_div,
+                ),
                 V_DIVS / 2.0,
+                units_per_div,
             );
         }
         self.trigger_slope = match read.trigger.slope {
@@ -288,9 +354,10 @@ impl Settings {
                 _ => return None,
             });
         }
+        let half = self.h_divs() / 2.0;
         Some(match key {
             "time_scale" => set(&mut self.time_scale, value.parse().ok()),
-            "time_position" => set(&mut self.time_offset_div, position(value, H_DIVS / 2.0)),
+            "time_position" => set(&mut self.time_offset_div, position(value, half)),
             "time_roll" => set(&mut self.roll, on),
             RATE_LIMIT_KEY => set(&mut self.rate_limit, on),
             "trigger_source" => set(
@@ -312,7 +379,8 @@ impl Settings {
     /// after all else, whatever the device had.
     pub fn forget_trigger_level(&mut self, wanted: &Settings) {
         let span = V_DIVS / 2.0;
-        let top = div_to_units(wanted.trigger_level_div, span) == div_to_units(span, span);
+        let units = |div: f32| div_to_units(div, span, wanted.units_per_div());
+        let top = units(wanted.trigger_level_div) == units(span);
         self.trigger_level_div = if top { -span } else { span };
     }
 
@@ -320,6 +388,9 @@ impl Settings {
     /// everything is sent.
     pub fn diff(&self, old: Option<&Settings>) -> Vec<Action> {
         let mut actions: Vec<Action> = Vec::new();
+        let units_per_div = self.units_per_div();
+        let half = self.h_divs() / 2.0;
+        let div_to_units = |div: f32, span: f32| div_to_units(div, span, units_per_div);
 
         macro_rules! changed {
             ($($field:tt)+) => {
@@ -353,11 +424,7 @@ impl Settings {
             let channel = &self.channels[idx];
             let volts_per_div = channel.volts_per_div();
             if changed!(channels[idx].coupling) {
-                let v = match channel.coupling {
-                    Coupling::AC => instrument::Coupling::Ac,
-                    Coupling::DC => instrument::Coupling::Dc,
-                    Coupling::GND => instrument::Coupling::Ground,
-                };
+                let v = channel.coupling.library();
                 actions.push(Box::new(move |d| d.set_coupling(ch, v)));
             }
             // With another probe V/div stays the step it is, and is another
@@ -373,7 +440,7 @@ impl Settings {
             // keeps it as a place on the screen.
             if moved!(V_DIVS / 2.0, channels[idx].offset_div) {
                 let units = div_to_units(channel.offset_div, V_DIVS / 2.0);
-                let divs = f64::from(units / UNITS_PER_DIV - V_DIVS / 2.0);
+                let divs = f64::from(units / units_per_div - V_DIVS / 2.0);
                 actions.push(Box::new(move |d| d.set_offset(ch, divs * volts_per_div)));
             }
             if changed!(channels[idx].bw_limit) {
@@ -401,8 +468,10 @@ impl Settings {
         if changed!(time_scale) {
             actions.push(Box::new(move |d| d.set_time_scale(secs_per_div)));
         }
-        // After the time base: a faster one than it is for ends it.
-        if changed!(roll) {
+        // After the time base: a faster one than it is for ends it. Where
+        // the device rolls by itself it is told only where it would: that
+        // it does not else is not to keep it from it later.
+        if changed!(roll) && (!self.can.rolls_by_itself || self.can_roll()) {
             let v = if self.roll {
                 TimeMode::Roll
             } else {
@@ -414,11 +483,11 @@ impl Settings {
                 other => other,
             }));
         }
-        if moved!(H_DIVS / 2.0, time_offset_div) {
+        if moved!(half, time_offset_div) {
             // The device takes the time of the middle of the screen, from
             // the trigger.
-            let units = div_to_units(self.time_offset_div, H_DIVS / 2.0);
-            let divs = f64::from(H_DIVS / 2.0 - units / UNITS_PER_DIV);
+            let units = div_to_units(self.time_offset_div, half);
+            let divs = f64::from(half - units / units_per_div);
             actions.push(Box::new(move |d| d.set_time_offset(divs * secs_per_div)));
         }
         if changed!(trigger_source) {
@@ -426,11 +495,7 @@ impl Settings {
             actions.push(Box::new(move |d| d.set_trigger_source(v)));
         }
         if changed!(trigger_slope) {
-            let v = match self.trigger_slope {
-                TriggerSlope::Rising => instrument::Slope::Rising,
-                TriggerSlope::Falling => instrument::Slope::Falling,
-                TriggerSlope::Both => instrument::Slope::Either,
-            };
+            let v = self.trigger_slope.library();
             actions.push(Box::new(move |d| d.set_trigger_slope(v)));
         }
         if changed!(trigger_mode) {
@@ -448,7 +513,7 @@ impl Settings {
             let source = &self.channels[self.trigger_source.clamp(1, NUM_CHANNELS) - 1];
             let units = div_to_units(self.trigger_level_div, V_DIVS / 2.0)
                 - div_to_units(source.offset_div, V_DIVS / 2.0);
-            let volts = f64::from(units / UNITS_PER_DIV) * source.volts_per_div();
+            let volts = f64::from(units / units_per_div) * source.volts_per_div();
             actions.push(Box::new(move |d| d.set_trigger_level(volts)));
         }
 
@@ -670,8 +735,13 @@ pub fn probe_factor(probe: &Probe) -> f32 {
     match probe {
         Probe::X1 => 1.0,
         Probe::X10 => 10.0,
+        Probe::X20 => 20.0,
+        Probe::X50 => 50.0,
         Probe::X100 => 100.0,
+        Probe::X200 => 200.0,
+        Probe::X500 => 500.0,
         Probe::X1000 => 1000.0,
+        Probe::X10000 => 10000.0,
     }
 }
 
@@ -742,6 +812,72 @@ mod tests {
         assert_eq!(taken.trigger_level_div, V_DIVS / 2.0);
         assert_eq!(taken.take("time_position", "-40"), Some(true));
         assert_eq!(taken.time_offset_div, -H_DIVS / 2.0);
+    }
+
+    fn openosc() -> Settings {
+        Settings {
+            can: Capabilities::of(Firmware::OpenOsc),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn fitted_to_another_device() {
+        let mut settings = openosc();
+        settings.channels[0].scale = Scale::mv10;
+        settings.channels[0].coupling = Coupling::GND;
+        settings.channels[0].bw_limit = true;
+        settings.channels[1].probe = Probe::X20;
+        settings.time_scale = TimeScale::s500;
+        settings.time_offset_div = 6.0;
+        settings.trigger_slope = TriggerSlope::Both;
+        settings.fit();
+        assert_eq!(settings.channels[0].scale, Scale::mv20);
+        assert_eq!(settings.channels[0].coupling, Coupling::DC);
+        assert!(!settings.channels[0].bw_limit && !settings.rate_limit);
+        assert_eq!(settings.channels[1].probe, Probe::X20);
+        assert_eq!(settings.time_scale, TimeScale::s20);
+        assert_eq!(settings.time_offset_div, 5.0);
+        assert_eq!(settings.trigger_slope, TriggerSlope::Rising);
+
+        settings.can = Capabilities::of(Firmware::Hantek2xx2);
+        settings.fit();
+        assert_eq!(settings.channels[1].probe, Probe::X10);
+
+        // One that fits stays as it is.
+        let mut hantek = Settings {
+            time_offset_div: 6.0,
+            time_scale: TimeScale::ns5,
+            ..Settings::default()
+        };
+        let before = hantek.clone();
+        hantek.fit();
+        assert!(hantek == before);
+    }
+
+    #[test]
+    fn rolling_by_itself() {
+        let mut settings = openosc();
+        settings.time_scale = TimeScale::ms100;
+        assert!(!settings.can_roll());
+        settings.time_scale = TimeScale::ms200;
+        assert!(settings.can_roll());
+        settings.trigger_mode = TriggerMode::Normal;
+        assert!(!settings.can_roll());
+
+        // That it does not roll now is not told: it is not to be kept
+        // from it later.
+        let rolling = Settings {
+            roll: true,
+            ..settings.clone()
+        };
+        assert!(settings.diff(Some(&rolling)).is_empty());
+        settings.trigger_mode = TriggerMode::Auto;
+        let rolling = Settings {
+            roll: true,
+            ..settings.clone()
+        };
+        assert_eq!(settings.diff(Some(&rolling)).len(), 1);
     }
 
     #[test]

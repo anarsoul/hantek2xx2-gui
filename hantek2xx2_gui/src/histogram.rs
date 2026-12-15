@@ -195,6 +195,7 @@ mod tests {
             curve_step: 1,
             whole: Vec::new(),
             clipped: false,
+            peaks: None,
         }
     }
 

@@ -9,6 +9,9 @@ The program is derived from
 [hanteker](https://github.com/hkoosha/hanteker), which controls a scope
 with Hantek's own firmware. This one needs the open firmware.
 
+The oscilloscope of the ZOYI ZT703S and ZT706S with the OpenOSC firmware is
+supported experimentally, see [ZOYI with OpenOSC](#zoyi-with-openosc).
+
     cargo run --release -p hantek2xx2_gui
 
 ![The scope: a PDM stream with the traces of past captures retained, measurements and cursors](screenshots/time.png)
@@ -93,6 +96,38 @@ an offset. The voltages are at the probe tip, for the probe setting of the
 channel. Its captures take as long as those of the real device, its
 multimeter shows a steady value in every mode, and `Auto` finds its
 signals.
+
+### ZOYI with OpenOSC
+
+The program works with the oscilloscope of the ZOYI ZT703S and ZT706S that
+run the [OpenOSC](https://github.com/bve/OpenOSC) firmware, version 0.23.10
+or later. This support is experimental: it was tested with an emulator of
+the firmware, not with a device. Reports are welcome.
+
+On the device, turn on `USB Remote` in `Settings`, `Files & USB`, then
+connect as to any other oscilloscope. The rest of this document describes
+the Hantek models. With OpenOSC these things differ:
+
+- The screen is 10 divisions wide instead of 12.
+- The controls offer the device's own settings: 20 mV/div to 10 V/div, also
+  40 mV/div and 2.5 V/div, 10 ns/div to 20 s/div, and probes from x1 to
+  x10000. There is no GND coupling, no bandwidth limit, no trigger on both
+  edges and no `Max sample rate`. A preset that has a setting the device
+  does not have gets the nearest one.
+- `Roll mode` is available at 200 ms/div and slower with the trigger mode
+  `Auto`.
+- The device's keys work while the program captures. The program reads the
+  settings once a second and follows them.
+- A capture can have more samples than the program reads. The trace then
+  shows the minimum and the maximum of each of about 2000 intervals, and
+  `min/max` stands next to the sample rate above the screen. Peaks are not
+  lost, but times are only as accurate as an interval is long, and the
+  spectrum ends at a lower frequency. The CSV file and the histogram have
+  these values as well.
+- If the signal is too fast to follow at the time base, `Min/max only`
+  stands there instead: only Vpp, Min and Max are measured, and there is no
+  spectrum. Choose a faster time base.
+- The multimeter and the generator are not supported yet.
 
 ## Capturing
 

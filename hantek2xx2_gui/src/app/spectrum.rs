@@ -97,12 +97,18 @@ impl ScopeApp {
                 .or_else(|| self.traces.first())?;
             Some((trace, self.volts_of(trace.channel).per_div, "V"))
         });
+        let too_fast = source.is_some_and(|(trace, _, _)| trace.is_band());
         let time_scale = self.settings.time_scale.secs_per_div();
         let of_capture = |(trace, per_div, _): (&Trace, f32, &str)| {
-            let values: Vec<f32> = trace.whole.iter().map(|div| div * per_div).collect();
+            // It would be that of the band, not of the signal.
+            if trace.is_band() {
+                return None;
+            }
+            let (even, samples_per_div) = trace.even();
+            let values: Vec<f32> = even.iter().map(|div| div * per_div).collect();
             analysis::spectrum(
                 &values,
-                trace.per_div as f64 / time_scale,
+                samples_per_div as f64 / time_scale,
                 self.spectrum_window,
             )
         };
@@ -143,7 +149,7 @@ impl ScopeApp {
                 average.add(&spectrum, self.spectrum_captures);
             }
             averaged = Some((self.captures, made_of));
-            average.spectrum()
+            average.spectrum().filter(|_| !too_fast)
         } else {
             None
         };
@@ -329,7 +335,11 @@ impl ScopeApp {
                 mark_label: told.as_deref(),
                 x_labels: &x_labels,
                 y_labels: &y_labels,
-                message: lines.is_empty().then_some("No data captured yet."),
+                message: lines.is_empty().then_some(if too_fast {
+                    "The signal is too fast for this time base. Choose a faster time base."
+                } else {
+                    "No data captured yet."
+                }),
                 caption: &caption,
                 state,
                 state_color,

@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use hantek2xx2_lib::instrument::{
-    DEPTH, DmmStatistics, Firmware, GeneratorSettings, Instrument, InstrumentError, Mode, Port,
-    ScopeSettings, TriggerState,
+    Capabilities, DmmStatistics, Firmware, GeneratorSettings, Instrument, InstrumentError, Mode,
+    Port, ScopeSettings, TriggerState,
 };
 use hantek2xx2_lib::models::{VirtualSignal, VirtualWaveform};
 use hantek2xx2_lib::scpi::{Frame, ScpiError};
@@ -29,6 +29,15 @@ const NO_DATA: i32 = -230;
 const HARDWARE_MISSING: i32 = -241;
 /// What the auto set leaves in the queue when it found no signal.
 const NO_SIGNAL: i32 = 100;
+
+/// Whether the program has this function for a device.
+pub fn has_function(can: &Capabilities, function: &DeviceFunction) -> bool {
+    match function {
+        DeviceFunction::Scope => true,
+        DeviceFunction::DMM => can.multimeter,
+        DeviceFunction::AWG => can.generator,
+    }
+}
 
 /// Whether the device seems to be gone, unplugged: the port failed.
 fn is_gone(error: &InstrumentError) -> bool {
@@ -200,17 +209,11 @@ pub struct Capture {
     /// them into volts and seconds. At 100 ms/div and slower, and in the
     /// roll mode, it is what there is of the capture so far.
     pub frame: Frame,
+    /// Whether it is all of a capture and not a part of one that is still
+    /// taken.
+    pub complete: bool,
     /// The changes carried out before it was asked for.
     pub applied: Applied,
-}
-
-/// Whether a frame is a capture and not a part of one that is still
-/// taken: it has all the points.
-pub fn complete(frame: &Frame) -> bool {
-    frame
-        .channels
-        .iter()
-        .all(|channel| channel.points.len() >= DEPTH)
 }
 
 /// How many [`Command::Apply`] the worker had carried out when it read
@@ -221,8 +224,14 @@ pub enum Event {
     /// Device name, its current scope settings if they could be read,
     /// whether it has a generator if it tells, and what it is connected
     /// through: the serial port or the address, nothing for the virtual
-    /// device.
-    Connected(String, Option<ScopeSettings>, Option<bool>, String),
+    /// device. Last what the device has to set.
+    Connected(
+        String,
+        Option<ScopeSettings>,
+        Option<bool>,
+        String,
+        &'static Capabilities,
+    ),
     /// The serial ports that are devices, told while none is connected,
     /// when they are others than before.
     Ports(Vec<PortInfo>),
@@ -522,6 +531,14 @@ impl Worker {
         }
     }
 
+    /// What the device has to set.
+    fn can(&self) -> &'static Capabilities {
+        match &self.device {
+            Some(device) => device.capabilities(),
+            None => Capabilities::of(Firmware::Hantek2xx2),
+        }
+    }
+
     fn acquiring(&self) -> bool {
         self.device.is_some() && self.acquire != AcquireMode::Stop
     }
@@ -567,9 +584,16 @@ impl Worker {
                 Some(command) => self.handle(command),
                 // Once per burst of changes, not once per change.
                 None if self.readback_pending => self.readback(),
-                // Nothing is read back meanwhile: the keys of the device
-                // are locked while it captures for a program, so nothing
-                // changes on it that was not changed from here.
+                // The keys of this one work while it captures.
+                None if self.acquiring()
+                    && self.can().keys_while_capturing
+                    && Instant::now() >= self.next_poll =>
+                {
+                    self.readback()
+                }
+                // Nothing is read back meanwhile from one whose keys are
+                // locked while it captures for a program: nothing changes
+                // on it that was not changed from here.
                 None if self.acquiring() => self.capture(),
                 None => {
                     self.read_dmm();
@@ -619,6 +643,7 @@ impl Worker {
                             settings,
                             self.has_generator,
                             through,
+                            self.can(),
                         ));
                         self.emit(Event::Firmware(self.firmware.clone()));
                         self.read_test_signal();
@@ -761,15 +786,6 @@ impl Worker {
             }
         };
 
-        // The library knows OpenOSC. The screen and the controls do not
-        // yet: they have the divisions and the steps of hantek2xx2-fw.
-        if device.identity().family != Firmware::Hantek2xx2 {
-            let model = &device.identity().model;
-            return Err(InstrumentError::NotSupported(format!(
-                "the OpenOSC firmware of the {model}"
-            )));
-        }
-
         // A program that was killed while it captured has left the device
         // in the remote mode, if the port was not closed since.
         device.set_remote(false)?;
@@ -783,7 +799,16 @@ impl Worker {
             }
         };
         let identity = device.identity();
-        self.has_generator = Some(identity.generator);
+        // Not told of one that the generator is not supported of: it is not
+        // without one, and has no test signal in place of it.
+        self.has_generator = device
+            .capabilities()
+            .generator
+            .then_some(identity.generator);
+        let maker = match identity.family {
+            Firmware::OpenOsc if maker == "Hantek" => "ZOYI",
+            _ => maker,
+        };
         self.firmware = identity.firmware.clone();
         let name = format!("{maker} {}", identity.model);
         self.sequence = None;
@@ -797,14 +822,17 @@ impl Worker {
         let Some(device) = self.device.as_mut() else {
             return;
         };
+        let can = device.capabilities();
         let function = device.mode().map(DeviceFunction::of);
         let awg = match function {
-            Ok(DeviceFunction::AWG) => Some(device.generator_settings()),
+            Ok(DeviceFunction::AWG) if can.generator => Some(device.generator_settings()),
             _ => None,
         };
         match device.scope_settings() {
             Ok(settings) => {
-                if let Ok(function) = function {
+                if let Ok(function) = function
+                    && has_function(can, &function)
+                {
                     self.emit(Event::Function(function, self.applied));
                 }
                 self.emit(Event::Settings(settings, self.applied));
@@ -980,11 +1008,13 @@ impl Worker {
             }
             Ok(Some(frame)) => {
                 self.sequence = Some(frame.sequence);
+                let complete = device.is_complete(&frame);
                 // A single capture is over when it is complete: until then
                 // its parts are shown as they come.
-                let last = self.acquire == AcquireMode::Single && complete(&frame);
+                let last = self.acquire == AcquireMode::Single && complete;
                 let capture = Event::Capture(Capture {
                     frame,
+                    complete,
                     applied: self.applied,
                 });
                 // The one capture that was asked for is not to be lost.
@@ -1148,7 +1178,7 @@ mod tests {
     #[test]
     fn connects_to_the_virtual_device() {
         let (_handle, events) = virtual_scope();
-        let Event::Connected(name, Some(settings), Some(true), through) = &events[0] else {
+        let Event::Connected(name, Some(settings), Some(true), through, _) = &events[0] else {
             panic!("not connected");
         };
         assert!(through.is_empty());

@@ -8,7 +8,7 @@ use eframe::egui::{self, ColorImage, Rect};
 
 use crate::analysis::Math;
 use crate::screen::Trace;
-use crate::settings::{H_DIVS, Settings, probe_factor};
+use crate::settings::{Settings, probe_factor};
 
 /// The samples on the screen as CSV: the time from the trigger point in
 /// seconds, then the volts of each channel, then the math trace if there is
@@ -44,7 +44,7 @@ pub fn csv(traces: &[Trace], settings: &Settings, math: Option<&Math>) -> String
     };
     for idx in 0..first.divs.len() {
         let div = first.start_div + idx as f32 / first.per_div;
-        let from_trigger = div - H_DIVS / 2.0 - settings.time_offset_div;
+        let from_trigger = div - settings.h_divs() / 2.0 - settings.time_offset_div;
         let _ = write!(text, "{:.6e}", from_trigger as f64 * secs_per_div);
         for (trace, volts_per_div) in traces.iter().zip(&volts_per_div) {
             let offset = settings.channels[trace.channel - 1].offset_div;
@@ -134,7 +134,7 @@ mod tests {
     use super::*;
     use crate::analysis::{MathOp, Volts, math};
     use crate::cfg::{Scale, TimeScale};
-    use crate::screen::{decode, test_frame};
+    use crate::screen::{decode_at, test_frame};
 
     #[test]
     fn csv_columns() {
@@ -150,7 +150,7 @@ mod tests {
 
         // Channel 1 at the centre of the screen, channel 2 a division up.
         let frame = test_frame(&[(1, vec![128; 1200]), (2, vec![153; 1200])], 100.0);
-        let traces = decode(&frame, 1.0, 0.0, false);
+        let traces = decode_at(&frame, 1.0, 0.0, false);
         let text = csv(&traces, &settings, None);
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 1201);

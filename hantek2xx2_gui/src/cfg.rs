@@ -1,9 +1,11 @@
 //! What the controls let choose, with the names that the presets and the
 //! MCP server know them by, and the steps of V/div and of the time base.
 
-use hantek2xx2_lib::instrument::{DmmFunction, Mode, Waveform};
+use hantek2xx2_lib::instrument::{self, Capabilities, DmmFunction, Mode, Waveform};
 use strum::IntoEnumIterator;
 use strum_macros::{Display, EnumIter, EnumString, VariantNames};
+
+use crate::settings::probe_factor;
 
 // The names are what the presets and the MCP server have.
 #[allow(clippy::upper_case_acronyms)]
@@ -17,7 +19,32 @@ pub enum DeviceFunction {
     DMM,
 }
 
-impl DeviceFunction {}
+/// Whether `steps` has this one, but for how it was worked out.
+fn has(steps: &[f64], value: f64) -> bool {
+    steps.iter().any(|step| (step / value - 1.0).abs() < 1e-3)
+}
+
+impl Coupling {
+    /// As the library has it.
+    pub fn library(&self) -> instrument::Coupling {
+        match self {
+            Self::AC => instrument::Coupling::Ac,
+            Self::DC => instrument::Coupling::Dc,
+            Self::GND => instrument::Coupling::Ground,
+        }
+    }
+}
+
+impl TriggerSlope {
+    /// As the library has it.
+    pub fn library(&self) -> instrument::Slope {
+        match self {
+            Self::Rising => instrument::Slope::Rising,
+            Self::Falling => instrument::Slope::Falling,
+            Self::Both => instrument::Slope::Either,
+        }
+    }
+}
 
 // The names are what the presets and the MCP server have.
 #[allow(clippy::upper_case_acronyms)]
@@ -35,6 +62,11 @@ impl Coupling {
     pub fn my_iter() -> impl Iterator<Item = Coupling> {
         Self::iter()
     }
+
+    /// Those that a device with `can` has.
+    pub fn offered(can: &'static Capabilities) -> impl Iterator<Item = Coupling> {
+        Self::iter().filter(|it| can.couplings.contains(&it.library()))
+    }
 }
 
 #[derive(Display, Debug, Clone, EnumString, EnumIter, VariantNames, PartialEq, Eq)]
@@ -43,15 +75,30 @@ pub enum Probe {
     X1,
     /// 10:1 probe
     X10,
+    /// 20:1 probe
+    X20,
+    /// 50:1 probe
+    X50,
     /// 100:1 probe
     X100,
+    /// 200:1 probe
+    X200,
+    /// 500:1 probe
+    X500,
     /// 1000:1 probe
     X1000,
+    /// 10000:1 probe
+    X10000,
 }
 
 impl Probe {
     pub fn my_iter() -> impl Iterator<Item = Probe> {
         Self::iter()
+    }
+
+    /// Those that a device with `can` has.
+    pub fn offered(can: &'static Capabilities) -> impl Iterator<Item = Probe> {
+        Self::iter().filter(|it| can.probes.contains(&(probe_factor(it) as u32)))
     }
 }
 
@@ -60,12 +107,14 @@ impl Probe {
 pub enum Scale {
     mv10,
     mv20,
+    mv40,
     mv50,
     mv100,
     mv200,
     mv500,
     v1,
     v2,
+    v2_5,
     v5,
     v10,
     // v20,
@@ -78,16 +127,23 @@ impl Scale {
         Self::iter()
     }
 
+    /// Those that a device with `can` has, the smallest first.
+    pub fn offered(can: &'static Capabilities) -> impl Iterator<Item = Scale> {
+        Self::iter().filter(|it| has(can.scales, f64::from(it.raw_value())))
+    }
+
     pub fn raw_value(&self) -> f32 {
         match self {
             Self::mv10 => 0.01,
             Self::mv20 => 0.02,
+            Self::mv40 => 0.04,
             Self::mv50 => 0.05,
             Self::mv100 => 0.1,
             Self::mv200 => 0.2,
             Self::mv500 => 0.5,
             Self::v1 => 1.0,
             Self::v2 => 2.0,
+            Self::v2_5 => 2.5,
             Self::v5 => 5.0,
             Self::v10 => 10.0,
             // Self::V20 => ?,
@@ -103,9 +159,11 @@ pub enum TimeScale {
     ns5,
     ns10,
     ns20,
+    ns25,
     ns50,
     ns100,
     ns200,
+    ns250,
     ns500,
     us1,
     us2,
@@ -141,6 +199,11 @@ impl TimeScale {
         Self::iter()
     }
 
+    /// Those that a device with `can` has, the fastest first.
+    pub fn offered(can: &'static Capabilities) -> impl Iterator<Item = TimeScale> {
+        Self::iter().filter(|it| has(can.time_scales, it.secs_per_div()))
+    }
+
     /// Seconds per horizontal division.
     pub fn secs_per_div(&self) -> f64 {
         // The names are the unit followed by the number: `us20`.
@@ -171,6 +234,11 @@ pub enum TriggerSlope {
 impl TriggerSlope {
     pub fn my_iter() -> impl Iterator<Item = TriggerSlope> {
         Self::iter()
+    }
+
+    /// Those that a device with `can` has.
+    pub fn offered(can: &'static Capabilities) -> impl Iterator<Item = TriggerSlope> {
+        Self::iter().filter(|it| can.slopes.contains(&it.library()))
     }
 }
 
@@ -321,14 +389,21 @@ pub const BANDWIDTH_LIMITED_HZ: f64 = 20e6;
 
 /// Up to what frequency the inputs of a model let a signal through, in Hz:
 /// the model as the device names it, `2C72`. That of the wider one if the name
-/// does not tell.
+/// does not tell, and `None` for one that it is not known of, the ZT703S
+/// and ZT706S.
 ///
 /// The device does not filter beyond that. For a slower time base it takes
 /// every so-manieth sample and leaves the others out, it does not take
 /// their mean: whatever the signal has above half of the sample rate is in
 /// the capture, as something of a lower frequency.
-pub fn model_bandwidth_hz(model: &str) -> f64 {
-    if model.ends_with("42") { 40e6 } else { 70e6 }
+pub fn model_bandwidth_hz(model: &str) -> Option<f64> {
+    if model.contains("ZT") {
+        None
+    } else if model.ends_with("42") {
+        Some(40e6)
+    } else {
+        Some(70e6)
+    }
 }
 
 #[cfg(test)]
@@ -342,5 +417,24 @@ mod tests {
         assert!(close(TimeScale::us20, 20e-6));
         assert!(close(TimeScale::ms1, 1e-3));
         assert!(close(TimeScale::s500, 500.0));
+        assert!(close(TimeScale::ns250, 250e-9));
+    }
+
+    #[test]
+    fn all_a_device_has_is_offered() {
+        use hantek2xx2_lib::instrument::Firmware;
+        for firmware in [Firmware::Hantek2xx2, Firmware::OpenOsc] {
+            let can = Capabilities::of(firmware);
+            assert_eq!(Scale::offered(can).count(), can.scales.len());
+            assert_eq!(TimeScale::offered(can).count(), can.time_scales.len());
+            assert_eq!(Probe::offered(can).count(), can.probes.len());
+            assert_eq!(Coupling::offered(can).count(), can.couplings.len());
+            assert_eq!(TriggerSlope::offered(can).count(), can.slopes.len());
+        }
+        // In order: the buttons and the wheel go through them.
+        let scales: Vec<f32> = Scale::my_iter().map(|scale| scale.raw_value()).collect();
+        assert!(scales.is_sorted());
+        let times: Vec<f64> = TimeScale::my_iter().map(|it| it.secs_per_div()).collect();
+        assert!(times.is_sorted());
     }
 }

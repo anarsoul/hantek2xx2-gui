@@ -7,20 +7,27 @@ use hantek2xx2_lib::models::VirtualWaveform;
 
 use crate::analysis::MathOp;
 use crate::device::WAVEFORMS;
-use crate::format::{format_scale, format_volts, parse_volts, pretty_unit};
+use crate::format::{format_scale, format_si, format_volts, parse_volts, pretty_unit};
 use crate::screen::{self, CHANNEL_COLORS};
-use crate::settings::{H_DIVS, NUM_CHANNELS, ROLL_FROM_SECS, UNITS_PER_DIV, V_DIVS, probe_factor};
+use crate::settings::{NUM_CHANNELS, V_DIVS, probe_factor};
 
 use super::{ScopeApp, frequency_control, grid, section, stepper};
 
-const ROLL_HINT: &str = "Show the signal continuously, moving from right to left, without \
-     waiting for a trigger. Available at 100 ms/div and slower.";
+const NOT_HERE: &str = "Not available on this device.";
 
 /// The fastest a signal of the virtual device is: what the inputs of the
 /// device it stands for let through.
 const SIGNAL_MAX_HZ: u32 = 70_000_000;
 
+/// More probes than these do not fit beside one another.
+const PROBES_IN_A_ROW: usize = 4;
+
 impl ScopeApp {
+    /// The step of the positions and of the trigger level, in divisions.
+    fn position_step(&self) -> f64 {
+        1.0 / f64::from(self.settings.units_per_div())
+    }
+
     pub(super) fn controls(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for idx in 0..NUM_CHANNELS {
@@ -133,6 +140,7 @@ impl ScopeApp {
 
     pub(super) fn channel_controls(&mut self, ui: &mut egui::Ui, idx: usize) {
         let color = CHANNEL_COLORS[idx];
+        let (can, step) = (self.settings.can, self.position_step());
         let channel = &mut self.settings.channels[idx];
         // The scale is told with the probe in it, as on the device.
         let probe = channel.probe.clone();
@@ -149,7 +157,7 @@ impl ScopeApp {
                         ui,
                         ("scale", idx),
                         &mut channel.scale,
-                        Scale::my_iter(),
+                        Scale::offered(can),
                         |v| format!("{}/div", format_scale(v, &probe)),
                     );
                     ui.end_row();
@@ -157,7 +165,7 @@ impl ScopeApp {
                     ui.label("Position");
                     ui.add(
                         egui::Slider::new(&mut channel.offset_div, -V_DIVS / 2.0..=V_DIVS / 2.0)
-                            .step_by(0.04)
+                            .step_by(step)
                             .fixed_decimals(2)
                             .suffix(" div"),
                     );
@@ -165,7 +173,7 @@ impl ScopeApp {
 
                     ui.label("Coupling");
                     ui.horizontal(|ui| {
-                        for option in Coupling::my_iter() {
+                        for option in Coupling::offered(can) {
                             let text = option.to_string();
                             ui.selectable_value(&mut channel.coupling, option, text);
                         }
@@ -173,16 +181,31 @@ impl ScopeApp {
                     ui.end_row();
 
                     ui.label("Probe");
-                    ui.horizontal(|ui| {
-                        for option in Probe::my_iter() {
-                            let text = option.to_string().to_lowercase();
-                            ui.selectable_value(&mut channel.probe, option, text);
-                        }
-                    });
+                    if can.probes.len() > PROBES_IN_A_ROW {
+                        let name = |probe: &Probe| probe.to_string().to_lowercase();
+                        stepper(
+                            ui,
+                            ("probe", idx),
+                            &mut channel.probe,
+                            Probe::offered(can),
+                            name,
+                        );
+                    } else {
+                        ui.horizontal(|ui| {
+                            for option in Probe::offered(can) {
+                                let text = option.to_string().to_lowercase();
+                                ui.selectable_value(&mut channel.probe, option, text);
+                            }
+                        });
+                    }
                     ui.end_row();
 
                     ui.label("Bandwidth");
-                    ui.checkbox(&mut channel.bw_limit, "Limit");
+                    ui.add_enabled(
+                        can.bandwidth_limit,
+                        egui::Checkbox::new(&mut channel.bw_limit, "Limit"),
+                    )
+                    .on_disabled_hover_text(NOT_HERE);
                     ui.end_row();
                 });
             });
@@ -190,7 +213,9 @@ impl ScopeApp {
     }
 
     pub(super) fn horizontal_controls(&mut self, ui: &mut egui::Ui) {
+        let step = self.position_step();
         let settings = &mut self.settings;
+        let (can, half) = (settings.can, settings.h_divs() / 2.0);
         section(ui, "Horizontal", None, |ui| {
             grid(ui, "horizontal", |ui| {
                 ui.label("Time base");
@@ -198,15 +223,15 @@ impl ScopeApp {
                     ui,
                     "time_scale",
                     &mut settings.time_scale,
-                    TimeScale::my_iter(),
+                    TimeScale::offered(can),
                     |v| format!("{}/div", pretty_unit(v)),
                 );
                 ui.end_row();
 
                 ui.label("Position");
                 ui.add(
-                    egui::Slider::new(&mut settings.time_offset_div, -H_DIVS / 2.0..=H_DIVS / 2.0)
-                        .step_by(0.04)
+                    egui::Slider::new(&mut settings.time_offset_div, -half..=half)
+                        .step_by(step)
                         .fixed_decimals(2)
                         .suffix(" div"),
                 );
@@ -214,12 +239,22 @@ impl ScopeApp {
 
                 // The device has it at the slow time bases only, and ends
                 // it at a faster one.
-                let can_roll = settings.time_scale.secs_per_div() >= ROLL_FROM_SECS;
+                let can_roll = settings.can_roll();
+                let mut hint = format!(
+                    "Show the signal continuously, moving from right to left, without \
+                     waiting for a trigger. Available at {} and slower",
+                    format_si(can.roll_from, "s/div")
+                );
+                hint += if can.rolls_by_itself {
+                    ", with the trigger mode Auto."
+                } else {
+                    "."
+                };
                 settings.roll &= can_roll;
                 ui.label("Roll mode");
                 ui.add_enabled(can_roll, egui::Checkbox::new(&mut settings.roll, "On"))
-                    .on_hover_text(ROLL_HINT)
-                    .on_disabled_hover_text(ROLL_HINT);
+                    .on_hover_text(&hint)
+                    .on_disabled_hover_text(&hint);
                 ui.end_row();
             });
         });
@@ -228,7 +263,9 @@ impl ScopeApp {
     pub(super) fn trigger_controls(&mut self, ui: &mut egui::Ui) {
         let can_half = self.can_trigger_at_half();
         let mut half = false;
+        let step = self.position_step();
         let settings = &mut self.settings;
+        let can = settings.can;
         // The level is in divisions of the screen: in volts it is by the
         // scale and the position of the channel the trigger is of.
         let source = &settings.channels[settings.trigger_source - 1];
@@ -256,7 +293,7 @@ impl ScopeApp {
 
                 ui.label("Slope");
                 ui.horizontal(|ui| {
-                    for option in TriggerSlope::my_iter() {
+                    for option in TriggerSlope::offered(can) {
                         let text = option.to_string();
                         ui.selectable_value(&mut settings.trigger_slope, option, text);
                     }
@@ -271,7 +308,7 @@ impl ScopeApp {
                             &mut settings.trigger_level_div,
                             -V_DIVS / 2.0..=V_DIVS / 2.0,
                         )
-                        .step_by(1.0 / UNITS_PER_DIV as f64)
+                        .step_by(step)
                         .custom_formatter(|div, _| format_volts((div as f32 - zero) * per_div))
                         .custom_parser(|text| {
                             parse_volts(text).map(|volts| zero as f64 + volts / per_div as f64)

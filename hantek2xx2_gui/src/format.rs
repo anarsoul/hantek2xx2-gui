@@ -31,8 +31,8 @@ pub fn format_scale(scale: &Scale, probe: &Probe) -> String {
     let millivolts = (scale.raw_value() * probe_factor(probe) * 1000.0).round() as u64;
     match millivolts {
         0..1_000 => format!("{} mV", millivolts),
-        1_000..1_000_000 => format!("{} V", millivolts / 1_000),
-        _ => format!("{} kV", millivolts / 1_000_000),
+        1_000..1_000_000 => format!("{} V", millivolts as f64 / 1e3),
+        _ => format!("{} kV", millivolts as f64 / 1e6),
     }
 }
 
@@ -185,5 +185,7 @@ mod tests {
         assert_eq!(format_scale(&Scale::mv500, &Probe::X100), "50 V");
         assert_eq!(format_scale(&Scale::v1, &Probe::X1000), "1 kV");
         assert_eq!(format_scale(&Scale::v10, &Probe::X1000), "10 kV");
+        assert_eq!(format_scale(&Scale::v2_5, &Probe::X1), "2.5 V");
+        assert_eq!(format_scale(&Scale::v2_5, &Probe::X10), "25 V");
     }
 }

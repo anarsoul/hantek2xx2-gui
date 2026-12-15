@@ -55,8 +55,9 @@ impl Retain {
     }
 }
 
-/// The screen is this many cells to the division: about what a window of
-/// the size the program starts with has of pixels.
+/// The screen is this many cells to the division, across for one of
+/// [`H_DIVS`]: about what a window of the size the program starts with has
+/// of pixels. One with fewer divisions has as many cells, more to each.
 const CELLS_PER_DIV: usize = 80;
 const WIDTH: usize = H_DIVS as usize * CELLS_PER_DIV;
 const HEIGHT: usize = V_DIVS as usize * CELLS_PER_DIV;
@@ -127,6 +128,8 @@ pub fn graded_most(most: f32) -> f32 {
 /// captures there are, and where they pass often shows brighter than where
 /// they pass once.
 pub struct Retained {
+    /// The divisions across the screen.
+    h_divs: f32,
     /// A weight for each cell, row after row from the top: one for each
     /// trace that passed it, less of it the longer ago that was. Empty until
     /// there is a trace of that layer.
@@ -148,6 +151,7 @@ pub struct Retained {
 impl Default for Retained {
     fn default() -> Self {
         Self {
+            h_divs: H_DIVS,
             layers: Default::default(),
             left: 1.0,
             rows: 0..0,
@@ -187,7 +191,16 @@ impl Retained {
     }
 
     pub fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            h_divs: self.h_divs,
+            ..Self::default()
+        };
+    }
+
+    /// Clears it for a screen of so many divisions across.
+    pub fn set_width(&mut self, h_divs: f32) {
+        self.h_divs = h_divs;
+        self.clear();
     }
 
     /// Adds the traces of a capture, as they are drawn on the screen, with
@@ -228,7 +241,7 @@ impl Retained {
             if layer.is_empty() {
                 layer.resize(WIDTH * HEIGHT, 0.0);
             }
-            if let Some(rows) = draw(layer, trace.line(smooth), 1.0 / self.left) {
+            if let Some(rows) = draw(layer, trace.line(smooth), 1.0 / self.left, self.h_divs) {
                 self.rows = if self.rows.is_empty() {
                     rows
                 } else {
@@ -425,15 +438,12 @@ fn draw(
     layer: &mut [f32],
     line: impl Iterator<Item = [f32; 2]>,
     pass: f32,
+    h_divs: f32,
 ) -> Option<Range<usize>> {
+    let across = WIDTH as f32 / h_divs;
     let mut top = vec![f32::INFINITY; WIDTH];
     let mut bottom = vec![f32::NEG_INFINITY; WIDTH];
-    let cell = |[x, y]: [f32; 2]| {
-        [
-            x * CELLS_PER_DIV as f32,
-            (V_DIVS / 2.0 - y) * CELLS_PER_DIV as f32,
-        ]
-    };
+    let cell = |[x, y]: [f32; 2]| [x * across, (V_DIVS / 2.0 - y) * CELLS_PER_DIV as f32];
 
     let mut before: Option<[f32; 2]> = None;
     for point in line {
@@ -505,6 +515,7 @@ mod tests {
             curve_step: 0,
             whole: divs.to_vec(),
             clipped: false,
+            peaks: None,
         }
     }
 
@@ -553,6 +564,23 @@ mod tests {
     }
 
     #[test]
+    fn narrower_screen() {
+        let mut retained = Retained::default();
+        retained.set_width(10.0);
+        let flat = trace(1, &[1.5; 11]);
+        retained.add([&flat], false, Retain::Forever, Instant::now());
+        let row = ((V_DIVS / 2.0 - 1.495) * CELLS_PER_DIV as f32) as usize;
+        // The ten divisions are all of the picture.
+        assert!(
+            retained.layers[0][row * WIDTH..(row + 1) * WIDTH]
+                .iter()
+                .all(|&weight| weight == 1.0)
+        );
+        retained.clear();
+        assert_eq!(retained.h_divs, 10.0);
+    }
+
+    #[test]
     fn steep_edge() {
         let mut retained = Retained::default();
         // Four divisions up in two.
@@ -580,7 +608,12 @@ mod tests {
     #[test]
     fn upright() {
         let mut layer = vec![0.0; WIDTH * HEIGHT];
-        draw(&mut layer, [[3.0, -1.0], [3.0, 1.0]].into_iter(), 1.0);
+        draw(
+            &mut layer,
+            [[3.0, -1.0], [3.0, 1.0]].into_iter(),
+            1.0,
+            H_DIVS,
+        );
         let column = 3 * CELLS_PER_DIV;
         let hits: f32 = (0..HEIGHT).map(|row| layer[row * WIDTH + column]).sum();
         // From one division below the centre to one above, both ends in.

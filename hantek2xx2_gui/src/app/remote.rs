@@ -16,6 +16,7 @@ use crate::cfg::{
     AwgType, Coupling, DeviceFunction, DmmMode, Probe, Scale, TimeScale, TriggerMode, TriggerSlope,
 };
 use eframe::egui;
+use hantek2xx2_lib::instrument::Capabilities;
 use hantek2xx2_lib::models::VirtualSignal;
 use serde_json::{Map, Value, json};
 
@@ -25,7 +26,7 @@ use crate::device::{AcquireMode, Command, Target, TestSignal, WAVEFORMS, is_addr
 use crate::export;
 use crate::mcp::{Answer, Call, Content, Server};
 use crate::measure::{self, Value as Measured};
-use crate::screen::MATH_CHANNEL;
+use crate::screen::{MATH_CHANNEL, Trace};
 use crate::settings::{Action, AwgSettings, NUM_CHANNELS};
 use crate::state;
 
@@ -39,7 +40,9 @@ const INSTRUCTIONS: &str = "Controls hantek2xx2-gui, an oscilloscope program for
      `run` followed by `wait_for_capture`; then `get_measurements`, `get_samples`, \
      `get_spectrum` or `screenshot`. `get_state` returns all settings and the acquisition \
      status. Each capture takes the device a quarter of a second plus 3072 sample periods: \
-     about half a minute at 1 s/div.";
+     about half a minute at 1 s/div. The oscilloscope of the ZOYI ZT703S and ZT706S with the \
+     OpenOSC firmware works too, with 10 divisions and other scales and time bases; its \
+     multimeter and generator are not supported.";
 
 /// How long a tool waits for what it asked for, in seconds, unless told
 /// with `timeout_s`, and the most it can be told: less than the server
@@ -398,7 +401,7 @@ impl ScopeApp {
         if let Some(function) = &function
             && self.unavailable.contains(function)
         {
-            return Err("This device does not have that function.".to_owned());
+            return Err(self.unavailable_hint(function).to_owned());
         }
 
         // The settings as the lines of a preset.
@@ -448,10 +451,13 @@ impl ScopeApp {
                     "smooth" => matches!(value, "true" | "false"),
                     _ => state::understood(key, value),
                 });
-                if !understood {
+                // Nor what this device does not have.
+                let mut fitted = tried.clone();
+                fitted.fit();
+                if !understood || fitted != tried {
                     return Err(format!(
                         "settings: `{value}` is not a valid value for `{key}`. {}",
-                        values_hint(key)
+                        values_hint(key, self.settings.can)
                     ));
                 }
             }
@@ -905,6 +911,10 @@ impl ScopeApp {
                 // beyond what the device captures.
                 let clipped = self.trace_of(channel).is_some_and(|trace| trace.clipped);
                 row.insert("clipped".to_owned(), json!(clipped));
+                // Why there are no others.
+                if self.trace_of(channel).is_some_and(Trace::is_band) {
+                    row.insert("too_fast_for_time_base".to_owned(), json!(true));
+                }
                 told.insert(format!("ch{channel}"), Value::Object(row));
             }
         }
@@ -962,9 +972,15 @@ impl ScopeApp {
                 "Channel {channel} is not in the capture. Enable it with `set` and capture again."
             )
         })?;
+        if trace.is_band() {
+            return Err(
+                "The signal is too fast for this time base. Choose a faster time base.".to_owned(),
+            );
+        }
         let per_div = self.volts_of(channel).per_div;
-        let values: Vec<f32> = trace.whole.iter().map(|div| div * per_div).collect();
-        let rate = trace.per_div as f64 / self.settings.time_scale.secs_per_div();
+        let (even, samples_per_div) = trace.even();
+        let values: Vec<f32> = even.iter().map(|div| div * per_div).collect();
+        let rate = samples_per_div as f64 / self.settings.time_scale.secs_per_div();
         let spectrum = analysis::spectrum(&values, rate, self.spectrum_window)
             .ok_or("The capture is too short for a spectrum.")?;
         let peaks: Vec<Value> = peaks(&spectrum, count)
@@ -1109,7 +1125,7 @@ fn spread(of: usize, points: usize) -> Vec<usize> {
 const VIEWS: [&str; 3] = ["time", "xy", "spectrum"];
 
 /// What a setting can be, for one that was given something else.
-fn values_hint(key: &str) -> String {
+fn values_hint(key: &str, can: &'static Capabilities) -> String {
     fn all<T: ToString>(values: impl Iterator<Item = T>) -> String {
         let names: Vec<String> = values.map(|value| value.to_string()).collect();
         format!("Valid values: {}.", names.join(", "))
@@ -1120,13 +1136,15 @@ fn values_hint(key: &str) -> String {
         _ => {}
     }
     match key.split_once('_').map_or(key, |(_, rest)| rest) {
-        "scale" if key.starts_with("ch") => all(Scale::my_iter()),
-        "scale" => all(TimeScale::my_iter()),
-        "probe" => all(Probe::my_iter()),
-        "coupling" => all(Coupling::my_iter()),
-        "slope" => all(TriggerSlope::my_iter()),
+        "scale" if key.starts_with("ch") => all(Scale::offered(can)),
+        "scale" => all(TimeScale::offered(can)),
+        "probe" => all(Probe::offered(can)),
+        "coupling" => all(Coupling::offered(can)),
+        "slope" => all(TriggerSlope::offered(can)),
         "mode" => all(TriggerMode::my_iter()),
         "source" => "Valid values: 1, 2.".to_owned(),
+        "bandwidth_limit" if !can.bandwidth_limit => "This device has none.".to_owned(),
+        "rate_limit" if !can.sample_rate_limit => "This device has none.".to_owned(),
         "enabled" | "bandwidth_limit" => "Valid values: true, false.".to_owned(),
         _ => "Use the format that `get_state` returns.".to_owned(),
     }
@@ -1372,12 +1390,14 @@ fn tools() -> Value {
     });
     let settings = format!(
         "Scope settings by name, as `get_state` returns them under `settings`. Settings not \
-         given stay unchanged. Per channel, with the prefix `ch1_` or `ch2_`: `enabled` (true, \
+         given stay unchanged. Not every device has all of the values: the error lists those \
+         that the connected one has. Per channel, with the prefix `ch1_` or `ch2_`: `enabled` (true, \
          false), `scale` ({}; V/div at the scope input, without the probe factor), `position` \
          (divisions from the centre, -4 to 4), `probe` ({}), `coupling` ({}), \
          `bandwidth_limit`. Time base: `time_scale` ({}), `time_position` (position of the \
-         trigger point, divisions from the centre, -6 to 6), `time_roll` (true, false; roll \
-         mode, at 100 ms/div and slower), `sample_rate_limit` (true: at most 200 MSa/s; \
+         trigger point, divisions from the centre, -6 to 6, or -5 to 5 with OpenOSC), \
+         `time_roll` (true, false; roll mode, at 100 ms/div and slower, with OpenOSC at \
+         200 ms/div and slower and the trigger mode Auto), `sample_rate_limit` (true: at most 200 MSa/s; \
          false: 250 MSa/s, above the rated speed of the ADC; the device keeps it, a preset does not). Trigger: `trigger_source` (1, 2), \
          `trigger_slope` ({}), `trigger_mode` ({}), `trigger_level` (divisions from the centre \
          of the screen, not volts: -4 to 4). Display: `view` (time, xy, spectrum), `math`, \
@@ -1620,6 +1640,8 @@ fn tools() -> Value {
 
 #[cfg(test)]
 mod tests {
+    use hantek2xx2_lib::instrument::Firmware;
+
     use super::*;
 
     #[test]
@@ -1721,9 +1743,14 @@ mod tests {
 
     #[test]
     fn what_a_setting_can_be() {
-        assert!(values_hint("ch1_scale").contains("mv200"));
-        assert!(values_hint("time_scale").contains("us100"));
-        assert!(values_hint("trigger_mode").contains("Normal"));
+        let hantek = Capabilities::of(Firmware::Hantek2xx2);
+        let openosc = Capabilities::of(Firmware::OpenOsc);
+        assert!(values_hint("ch1_scale", openosc).contains("v2_5"));
+        assert!(!values_hint("ch1_scale", hantek).contains("v2_5"));
+        assert!(!values_hint("ch1_coupling", openosc).contains("GND"));
+        assert!(values_hint("ch1_scale", hantek).contains("mv200"));
+        assert!(values_hint("time_scale", hantek).contains("us100"));
+        assert!(values_hint("trigger_mode", hantek).contains("Normal"));
         assert_eq!(tidy(1.0199999809265137), 1.02);
         assert_eq!(tidy(500000.00000000006), 500000.0);
         assert_eq!(tidy(7.947632670402526e-8), 7.94763e-8);

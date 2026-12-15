@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use crate::screen::{MATH_CHANNEL, Trace};
+use crate::screen::{MATH_CHANNEL, Peaks, Trace};
 
 /// A signal no larger than this, in divisions around its mean, is taken for
 /// the noise of the input: two steps of a sample.
@@ -155,6 +155,13 @@ pub fn math(op: MathOp, traces: [(&Trace, Volts); 2]) -> Option<Math> {
             curve_step: ch1.curve_step,
             whole: combine(&ch1.whole, &ch2.whole),
             clipped: ch1.clipped || ch2.clipped,
+            peaks: match (ch1.peaks, ch2.peaks) {
+                (Some(one), Some(two)) => Some(Peaks {
+                    band: one.band || two.band,
+                    ..one
+                }),
+                _ => None,
+            },
         },
         per_div,
         unit: op.unit(),
@@ -645,6 +652,7 @@ mod tests {
             curve: Vec::new(),
             curve_step: 0,
             clipped: false,
+            peaks: None,
         }
     }
 

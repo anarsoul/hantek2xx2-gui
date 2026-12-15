@@ -30,6 +30,7 @@ impl ScopeApp {
         let known = self.test_signal_applied.is_some();
         let max = AwgType::Square.max_frequency();
         let signal = &mut self.test_signal;
+        let has_rate_limit = self.settings.can.sample_rate_limit;
         let rate_limit = &mut self.settings.rate_limit;
         let (mcp, remote) = (&mut self.mcp, &self.remote);
         egui::Window::new("Settings")
@@ -55,7 +56,7 @@ impl ScopeApp {
                             None => ui.weak("Not connected"),
                         };
                         ui.end_row();
-                        if device.is_some() {
+                        if device.is_some() && has_rate_limit {
                             ui.label("Max sample rate").on_hover_text(RATE_HINT);
                             egui::ComboBox::from_id_salt("max_sample_rate")
                                 .selected_text(rate_label(*rate_limit))
