@@ -69,9 +69,9 @@ What is to come:
    hold, relative and the statistics of the multimeter, the bandwidth
    limit as the device tells it for a model. Not `WAV:MEAS?`: it
    measures the same points the GUI has, and no more than the GUI does.
-4. With an oscilloscope: the menu next to `Connect` and `--connect`
-   with a serial port. They were run on the virtual device and on
-   `hantek2xx2_sim` only.
+4. The menu next to `Connect` with two oscilloscopes, with one that
+   has no serial number, and on Windows and macOS: it was run on Linux
+   with one 2C72, on the virtual device and on `hantek2xx2_sim`.
 
 ## Layout
 
@@ -160,8 +160,8 @@ address than `127.0.0.1:5025`, `--verbose` to see what goes over.
 - `device.rs`: the worker thread. It alone owns the device, an
   `Instrument<Port>`; the UI sends it `Command`s and gets `Event`s over
   channels, and never blocks on the device. `Target` is what it connects
-  to: a serial port, the virtual device of the library, which its tests
-  use, or an address, for `hantek2xx2_sim`. While there is no device it
+  to: a serial port, the device of a serial number, the virtual device
+  of the library, which its tests use, or an address, for `hantek2xx2_sim`. While there is no device it
   looks every second for the serial ports that are devices and tells the
   UI when they are others.
 - `cfg.rs`: what the controls let choose, as enums with the names that
@@ -213,6 +213,11 @@ answers. What matters most for this program:
 - The device is a CDC ACM serial port, `1209:0001` (a test number of
   pid.codes, which will change before a release of the firmware: keep it in
   one place). No driver is needed, and the baud rate does not matter.
+- The USB device descriptor has the model as the product string,
+  `Hantek 2C72`, and the serial number of the device as its serial
+  number string, none if the device has none: `serial::ports` tells
+  both without opening a port. Windows gives the name of its driver for
+  the product string.
 - A line ends with LF, has 128 characters at the most, and `;` between its
   commands, each written in full. The replies of a line come in one line.
 - Numbers come back in s, V and Hz, as `1.0e-03`. A query that fails
@@ -281,7 +286,7 @@ rely on those. `WAV:MEAS?` and `MEAS:ITEM?` of the firmware are not in
 the virtual device: this program measures the samples itself. Its
 `WAV:RAW?` answers what `WAV:DATA?` does: it has no corrections to leave
 out. It was last
-compared with the firmware at its commit `488cc5e`.
+compared with the firmware at its commit `3fd150a`.
 
 `comments.md` and `responses.md`, where they lie in the repository, are
 letters between the session of this program and the one of the firmware:

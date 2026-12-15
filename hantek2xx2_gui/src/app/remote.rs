@@ -230,7 +230,7 @@ impl ScopeApp {
                 let map = object(
                     arguments,
                     "connect",
-                    &["virtual", "port", "address", "timeout_s"],
+                    &["virtual", "port", "serial_number", "address", "timeout_s"],
                 )?;
                 let target = connect_target(map)?;
                 if self.link != Link::Disconnected {
@@ -706,7 +706,13 @@ impl ScopeApp {
             let ports: Vec<Value> = self
                 .ports
                 .iter()
-                .map(|port| json!({"port": port.path, "serial_number": port.serial_number}))
+                .map(|port| {
+                    json!({
+                        "port": port.path,
+                        "serial_number": port.serial_number,
+                        "model": port.model,
+                    })
+                })
                 .collect();
             state["ports"] = json!(ports);
             return state;
@@ -1051,16 +1057,19 @@ fn connect_target(map: &Map<String, Value>) -> Result<Target, String> {
         Some(Value::String(text)) if !text.trim().is_empty() => Ok(Some(text.trim().to_owned())),
         Some(_) => Err(format!("{key} must be a string that is not empty.")),
     };
-    let (port, address) = (text("port")?, text("address")?);
-    match (virtual_device, port, address) {
-        (false, None, None) => Ok(Target::Serial(None)),
-        (true, None, None) => Ok(Target::Virtual),
-        (false, Some(port), None) => Ok(Target::Serial(Some(port))),
-        (false, None, Some(address)) if is_address(&address) => Ok(Target::Network(address)),
-        (false, None, Some(_)) => {
+    let (port, number, address) = (text("port")?, text("serial_number")?, text("address")?);
+    match (virtual_device, port, number, address) {
+        (false, None, None, None) => Ok(Target::Serial(None)),
+        (true, None, None, None) => Ok(Target::Virtual),
+        (false, Some(port), None, None) => Ok(Target::Serial(Some(port))),
+        (false, None, Some(number), None) => Ok(Target::Device(number)),
+        (false, None, None, Some(address)) if is_address(&address) => Ok(Target::Network(address)),
+        (false, None, None, Some(_)) => {
             Err("address must be host:port, for example 127.0.0.1:5025.".to_owned())
         }
-        _ => Err("Give at most one of `virtual`, `port` and `address`.".to_owned()),
+        _ => {
+            Err("Give at most one of `virtual`, `port`, `serial_number` and `address`.".to_owned())
+        }
     }
 }
 
@@ -1301,16 +1310,17 @@ fn tools() -> Value {
                 function, whether it is capturing and the number of captures so far, all \
                 scope settings by name, the multimeter reading, the virtual device's signals, \
                 and the last error. While no device is connected, `ports` lists the serial \
-                ports of the oscilloscopes found over USB.",
+                ports of the oscilloscopes found over USB, with the serial number and the \
+                model where the port reports them.",
             "inputSchema": nothing,
         },
         {
             "name": "connect",
-            "description": "Connects to the first oscilloscope found over USB. With `port`, \
-                connects to the oscilloscope at that serial port; with `address`, to an \
-                oscilloscope or `hantek2xx2_sim` at a network address; with `virtual`, to a \
-                simulated 2D72 whose input signals are set with `set`. Give at most one of \
-                the three. The settings are read from the device. Returns the state once \
+            "description": "Connects to the first oscilloscope found over USB. With \
+                `serial_number`, connects to the oscilloscope with that serial number; with \
+                `port`, to the one at that serial port; with `address`, to an oscilloscope \
+                or `hantek2xx2_sim` at a network address; with `virtual`, to a simulated \
+                2D72 whose input signals are set with `set`. Give at most one of the four. The settings are read from the device. Returns the state once \
                 connected.",
             "inputSchema": {
                 "type": "object",
@@ -1318,6 +1328,9 @@ fn tools() -> Value {
                     "virtual": {"type": "boolean"},
                     "port": {"type": "string", "description": "A serial port from \
                         `ports` of `get_state`: `/dev/ttyACM0`, `COM3`."},
+                    "serial_number": {"type": "string", "description": "A serial number \
+                        from `ports` of `get_state`. It stays the same when the serial \
+                        port changes."},
                     "address": {"type": "string", "description": "`host:port`, for \
                         example `127.0.0.1:5025`."},
                     "timeout_s": timeout,

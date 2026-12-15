@@ -102,6 +102,8 @@ pub enum Target {
     /// The device at the serial port of this path, or without one the
     /// first that is found.
     Serial(Option<String>),
+    /// The device of this serial number, at whichever serial port it is.
+    Device(String),
     /// The device made in the program.
     Virtual,
     /// What answers SCPI at this address, `host:port`: `hantek2xx2_sim`,
@@ -111,12 +113,15 @@ pub enum Target {
 
 impl Target {
     /// The target as it is written, in the command line and in what is
-    /// remembered: `virtual`, `host:port`, or else the path of a serial
-    /// port.
+    /// remembered: `virtual`, `host:port`, `serial:` and a serial number,
+    /// or else the path of a serial port.
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         if text.is_empty() {
             None
+        } else if let Some(number) = text.strip_prefix(SERIAL_NUMBER) {
+            let number = number.trim();
+            (!number.is_empty()).then(|| Self::Device(number.to_owned()))
         } else if text.eq_ignore_ascii_case("virtual") {
             Some(Self::Virtual)
         } else if is_address(text) {
@@ -127,15 +132,40 @@ impl Target {
     }
 
     /// What [`Target::parse`] reads; nothing for the first device found.
-    pub fn text(&self) -> &str {
+    pub fn text(&self) -> String {
         match self {
-            Self::Serial(None) => "",
-            Self::Serial(Some(path)) => path,
-            Self::Virtual => "virtual",
-            Self::Network(address) => address,
+            Self::Serial(None) => String::new(),
+            Self::Serial(Some(path)) => path.clone(),
+            Self::Device(number) => format!("{SERIAL_NUMBER}{number}"),
+            Self::Virtual => "virtual".to_owned(),
+            Self::Network(address) => address.clone(),
+        }
+    }
+
+    /// The target that a port is chosen by: its serial number, which
+    /// stays when the port is another, or its path if it tells none.
+    pub fn of_port(port: &PortInfo) -> Self {
+        match &port.serial_number {
+            Some(number) => Self::Device(number.clone()),
+            None => Self::Serial(Some(port.path.clone())),
+        }
+    }
+
+    /// The port among `ports` that this target is, if it is one of them.
+    pub fn port<'a>(&self, ports: &'a [PortInfo]) -> Option<&'a PortInfo> {
+        match self {
+            Self::Serial(None) => ports.first(),
+            Self::Serial(Some(path)) => ports.iter().find(|port| &port.path == path),
+            Self::Device(number) => ports
+                .iter()
+                .find(|port| port.serial_number.as_ref() == Some(number)),
+            Self::Virtual | Self::Network(_) => None,
         }
     }
 }
+
+/// What a serial number is written after, where a target is text.
+const SERIAL_NUMBER: &str = "serial:";
 
 /// Whether `text` is `host:port`, and no path of a serial port: those
 /// have no colon before a number, `/dev/ttyACM0` and `COM3`.
@@ -705,18 +735,23 @@ impl Worker {
                 }
                 ("Virtual", String::new(), device)
             }
-            Target::Serial(path) => {
-                // The first that is found, named: the window tells which
-                // port it is.
-                let path = match path {
-                    Some(path) => path,
-                    None => match serial::ports()?.into_iter().next() {
-                        Some(port) => port.path,
-                        None => return Err(SerialError::NotFound.into()),
-                    },
-                };
+            Target::Serial(Some(path)) => {
                 let device = Device::open_any(Some(&path))?;
                 ("Hantek", path, device)
+            }
+            // The first that is found, or the one of a serial number: by
+            // the path it has now, which the window tells.
+            Target::Serial(None) | Target::Device(_) => {
+                let ports = serial::ports()?;
+                let Some(port) = target.port(&ports) else {
+                    return Err(match target {
+                        Target::Device(serial_number) => SerialError::NoDevice { serial_number },
+                        _ => SerialError::NotFound,
+                    }
+                    .into());
+                };
+                let device = Device::open_any(Some(&port.path))?;
+                ("Hantek", port.path.clone(), device)
             }
             Target::Network(address) => {
                 let device = Device::connect_any(&address)?;
@@ -1018,7 +1053,17 @@ mod tests {
         );
         assert_eq!(Target::parse("host:port"), serial("host:port"));
         assert_eq!(Target::parse(" "), None);
-        for text in ["virtual", "127.0.0.1:5025", "/dev/ttyACM0"] {
+        assert_eq!(
+            Target::parse("serial:CN22040082065948-70"),
+            Some(Target::Device("CN22040082065948-70".to_owned()))
+        );
+        // No address, though a number follows the colon.
+        assert_eq!(
+            Target::parse("serial:70"),
+            Some(Target::Device("70".to_owned()))
+        );
+        assert_eq!(Target::parse("serial:"), None);
+        for text in ["virtual", "127.0.0.1:5025", "/dev/ttyACM0", "serial:CN1-40"] {
             assert_eq!(Target::parse(text).unwrap().text(), text);
         }
     }
@@ -1041,6 +1086,36 @@ mod tests {
             !events
                 .iter()
                 .any(|event| matches!(event, Event::Connected(..)))
+        );
+    }
+
+    #[test]
+    fn ports_of_targets() {
+        let port = |path: &str, number: Option<&str>| PortInfo {
+            path: path.to_owned(),
+            serial_number: number.map(str::to_owned),
+            model: None,
+        };
+        let ports = [
+            port("/dev/ttyACM0", None),
+            port("/dev/ttyACM1", Some("CN1-70")),
+        ];
+        let path = |target: Target| target.port(&ports).map(|port| port.path.as_str());
+        assert_eq!(path(Target::Serial(None)), Some("/dev/ttyACM0"));
+        assert_eq!(
+            path(Target::Device("CN1-70".to_owned())),
+            Some("/dev/ttyACM1")
+        );
+        assert_eq!(path(Target::Device("CN2-70".to_owned())), None);
+        assert_eq!(path(Target::Serial(Some("/dev/ttyACM2".to_owned()))), None);
+        assert_eq!(path(Target::Virtual), None);
+        assert_eq!(
+            Target::of_port(&ports[1]),
+            Target::Device("CN1-70".to_owned())
+        );
+        assert_eq!(
+            Target::of_port(&ports[0]),
+            Target::Serial(Some("/dev/ttyACM0".to_owned()))
         );
     }
 

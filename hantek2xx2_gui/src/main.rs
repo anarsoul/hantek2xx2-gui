@@ -22,10 +22,10 @@ const USAGE: &str = "Usage: hantek2xx2_gui [--connect [TARGET] | --run [TARGET]]
                     [--renderer wgpu|glow] [--fallback-adapter]
 
   --connect [TARGET]  connect to a device at startup. TARGET is a serial
-                      port (/dev/ttyACM0, COM3), a network address as
-                      HOST:PORT (127.0.0.1:5025), or `virtual`. Without
-                      TARGET, connect to the first oscilloscope found
-                      over USB
+                      port (/dev/ttyACM0, COM3), a serial number as
+                      serial:NUMBER, a network address as HOST:PORT
+                      (127.0.0.1:5025), or `virtual`. Without TARGET,
+                      connect to the first oscilloscope found over USB
   --run [TARGET]      connect as --connect does and start capturing
   --virtual           connect to a simulated device with generated
                       signals: no hardware is needed. The same as

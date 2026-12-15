@@ -3,6 +3,8 @@
 use eframe::egui;
 use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 
+use hantek2xx2_lib::serial::PortInfo;
+
 use crate::device::{Target, is_address};
 
 use super::{IDLE_COLOR, ScopeApp};
@@ -11,12 +13,26 @@ use super::{IDLE_COLOR, ScopeApp};
 /// `hantek2xx2_sim` listens.
 pub const NETWORK_ADDRESS: &str = "127.0.0.1:5025";
 
+/// An oscilloscope as it is told: what is known of its model and its
+/// serial number, then `before` and its serial port.
+fn port_name(port: &PortInfo, before: &str) -> String {
+    let mut name = String::new();
+    for part in [&port.model, &port.serial_number].into_iter().flatten() {
+        name += part;
+        name += " ";
+    }
+    format!("{}{before}{}", name.trim_end(), port.path)
+        .trim_start()
+        .to_owned()
+}
+
 impl ScopeApp {
     /// What `Connect` connects to: what was chosen last, or the first
-    /// oscilloscope found if that was a serial port that is not there now.
+    /// oscilloscope found if that was an oscilloscope that is not there
+    /// now.
     pub(super) fn connect_target(&self) -> Target {
         match &self.preferred {
-            Target::Serial(Some(path)) if !self.ports.iter().any(|port| &port.path == path) => {
+            Target::Serial(_) | Target::Device(_) if self.preferred.port(&self.ports).is_none() => {
                 Target::Serial(None)
             }
             target => target.clone(),
@@ -27,9 +43,8 @@ impl ScopeApp {
     pub(super) fn connect_controls(&mut self, ui: &mut egui::Ui) {
         let target = self.connect_target();
         let hint = match &target {
-            Target::Serial(Some(path)) => format!("Connect to the oscilloscope at {path}."),
-            Target::Serial(None) => match self.ports.first() {
-                Some(port) => format!("Connect to the oscilloscope at {}.", port.path),
+            Target::Serial(_) | Target::Device(_) => match target.port(&self.ports) {
+                Some(port) => format!("Connect to the oscilloscope {}.", port_name(port, " at ")),
                 None => "Connect to the oscilloscope over USB.".to_owned(),
             },
             Target::Virtual => "Connect to the virtual device.".to_owned(),
@@ -72,16 +87,12 @@ impl ScopeApp {
             ui.weak("Connect it with the USB cable and turn it on.");
         }
         for port in &self.ports {
-            let text = match &port.serial_number {
-                Some(number) => format!("{number}    {}", port.path),
-                None => port.path.clone(),
-            };
             if ui
-                .button(text)
+                .button(port_name(port, "    "))
                 .on_hover_text("Connect to this oscilloscope over USB.")
                 .clicked()
             {
-                chosen = Some(Target::Serial(Some(port.path.clone())));
+                chosen = Some(Target::of_port(port));
             }
         }
         ui.separator();

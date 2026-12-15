@@ -21,8 +21,10 @@ and Windows, built with [egui](https://github.com/emilk/egui).
     hantek2xx2_gui --connect     connect to the first oscilloscope found on startup
     hantek2xx2_gui --connect TARGET
                                connect to a serial port (/dev/ttyACM0, COM3),
-                               to a network address (127.0.0.1:5025), or to
-                               the virtual device (virtual)
+                               to the oscilloscope with a serial number
+                               (serial:CN22040082065948-70), to a network
+                               address (127.0.0.1:5025), or to the virtual
+                               device (virtual)
     hantek2xx2_gui --run         connect and start capturing; takes a TARGET too
     hantek2xx2_gui --virtual     the same as --connect virtual
     hantek2xx2_gui --log FILE    write the log to FILE
@@ -49,16 +51,21 @@ function. The controls then take over the device's current settings.
 The arrow next to `Connect` opens a menu of what the program can connect
 to:
 
-- The oscilloscopes found over USB, each with its serial number and its
-  serial port. The list is updated while the menu is open.
+- The oscilloscopes found over USB, each with its model, its serial number
+  and its serial port: `2C72 CN22040082065948-70 /dev/ttyACM0`. The list is
+  updated while the menu is open. Windows does not report the model, and
+  firmware older than `bf38dc2` reports neither the model nor the serial
+  number: the serial port is shown alone then.
 - `Virtual device`: see below.
 - `Network`: an oscilloscope or the simulator `hantek2xx2_sim` at a network
   address, entered as `host:port`. A serial port that another computer
   shares over TCP, with `ser2net` for example, works the same way.
 
 `Connect` itself connects to the last choice made in the menu, also after
-the program is restarted. If that was an oscilloscope that is no longer at
-its serial port, `Connect` takes the first oscilloscope found. The tooltip
+the program is restarted. An oscilloscope is remembered by its serial
+number, so it is found again at another serial port; one that reports no
+serial number is remembered by its serial port. If that oscilloscope is
+not plugged in, `Connect` takes the first oscilloscope found. The tooltip
 of `Connect` shows what it will connect to, and the tooltip of the device
 name shows the serial port or the address of the connection.
  `Scope`,
@@ -511,7 +518,7 @@ window answers nothing.
 | Tool | Description |
 | --- | --- |
 | `get_state` | The device, its function, whether it is capturing, the settings by name, the last error; without a device, the serial ports of the oscilloscopes found |
-| `connect`, `disconnect` | Connect to the first oscilloscope found, with `port` to the one at a serial port, with `address` to a network address, or with `virtual` to the virtual device; disconnect |
+| `connect`, `disconnect` | Connect to the first oscilloscope found, with `serial_number` or `port` to a certain one, with `address` to a network address, or with `virtual` to the virtual device; disconnect |
 | `set` | The function, scope settings by their preset names, the multimeter mode, the generator or the test signal, the signals of the virtual device |
 | `acquire` | `run`, `stop`, `single`, or `auto` like the device's Auto key |
 | `wait_for_capture` | Returns once a capture taken with the current settings has arrived |

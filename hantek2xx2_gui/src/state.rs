@@ -188,8 +188,9 @@ impl State {
         }
         text += &format!("mcp={}\n", self.mcp);
         // Nothing for the first oscilloscope found.
-        if !self.target.text().contains('\n') {
-            text += &format!("target={}\n", self.target.text());
+        let target = self.target.text();
+        if !target.contains('\n') {
+            text += &format!("target={target}\n");
         }
         if !self.network_address.contains('\n') {
             text += &format!("network_address={}\n", self.network_address);
@@ -528,7 +529,11 @@ mod tests {
             State::from_text(&State::default().to_text()),
             State::default()
         );
-        for target in [Target::Virtual, Target::Serial(Some("COM3".to_owned()))] {
+        for target in [
+            Target::Virtual,
+            Target::Serial(Some("COM3".to_owned())),
+            Target::Device("CN22040082065948-70".to_owned()),
+        ] {
             let state = State {
                 target,
                 ..State::default()

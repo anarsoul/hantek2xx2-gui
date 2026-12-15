@@ -27,15 +27,19 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   skips some codes. `sample_rate_limit` in the MCP server. Needs firmware
   with `ACQ:SRAT:LIM`. Run on a 2C72.
 - The arrow next to `Connect` opens a menu of what to connect to: the
-  oscilloscopes found over USB, with their serial numbers and serial
-  ports, `Virtual device`, which replaces the `Virtual` button, and
+  oscilloscopes found over USB, with their models, serial numbers and
+  serial ports, `Virtual device`, which replaces the `Virtual` button, and
   `Network`, an oscilloscope or `hantek2xx2_sim` at an address given as
-  `host:port`. `Connect` connects to the last choice, which is remembered.
-  `--connect` and `--run` take a target: a serial port, `host:port` or
-  `virtual`. In the MCP server, `connect` takes `port` and `address`, and
-  `get_state` lists the serial ports found. Run on the virtual device and
-  on `hantek2xx2_sim`, not with an oscilloscope.
-- Lib: `Instrument::connect_any`, a TCP connection as a `Port`.
+  `host:port`. `Connect` connects to the last choice, which is remembered,
+  an oscilloscope by its serial number. `--connect` and `--run` take a
+  target: a serial port, `serial:` with a serial number, `host:port` or
+  `virtual`. In the MCP server, `connect` takes `port`, `serial_number`
+  and `address`, and `get_state` lists the oscilloscopes found. The model
+  and the serial number need firmware from `bf38dc2` on; Windows does not
+  report the model. Run on a 2C72, on the virtual device and on
+  `hantek2xx2_sim`.
+- Lib: `Instrument::connect_any`, a TCP connection as a `Port`, and
+  `serial::PortInfo::model`.
 - Lib: `Instrument::set_sample_rate_limit` and
   `ScopeSettings::sample_rate_limit`, and `ACQ:SRAT:LIM` and `WAV:RAW?` in
   the virtual device.
