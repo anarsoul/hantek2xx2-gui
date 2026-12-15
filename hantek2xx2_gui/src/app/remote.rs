@@ -1036,8 +1036,8 @@ const SHAPES: [(AwgType, &str); 4] = [
     (AwgType::Trap, "trapezoid"),
 ];
 
-/// The generator as it is set, and whether its output is on if that is
-/// known: the device does not tell.
+/// The generator as it is set, and whether its output is on if the device
+/// has told.
 fn generator_json(awg: &AwgSettings, output: Option<bool>) -> Value {
     json!({
         "waveform": name_of(&awg.waveform, &SHAPES),
@@ -1316,9 +1316,8 @@ fn tools() -> Value {
                         "description": "The AWG of a 2D42 or 2D72. Needs the function \
                             `generator`: set it first, in a separate call. Values not given \
                             stay unchanged. Amplitude plus offset must stay within ±2.5 V; \
-                            the amplitude is measured from the offset to the peak. The \
-                            device does not report whether the output is on: use `output` \
-                            to turn it on or off.",
+                            the amplitude is measured from the offset to the peak. \
+                            `output` turns the output on or off.",
                         "properties": {
                             "waveform": {"enum": ["square", "ramp", "sine", "trapezoid"]},
                             "frequency_hz": {"type": "integer", "description": "From 1 Hz \

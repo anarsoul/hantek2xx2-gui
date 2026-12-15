@@ -45,9 +45,6 @@ impl ScopeApp {
                     }
                 });
             });
-            if connected && self.awg_output.is_none() {
-                ui.weak("The device does not report whether the output is on.");
-            }
         });
 
         let awg = &mut self.awg;

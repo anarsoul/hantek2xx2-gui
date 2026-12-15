@@ -439,8 +439,8 @@ and changes are sent to the device as they are made, within the limits the
 device's own keys allow. The amplitude is the peak value: 1 V means a
 signal from -1 V to 1 V. The picture shows the waveform the settings
 produce, computed the way the device computes it: it is not a measurement.
-The device does not report whether its output is on, so that is known only
-after it has been turned `On` or `Off` here.
+`Output` shows whether the device's output is on, and turns it `On` or
+`Off`.
 
 ![The Generator tab, without a device](screenshots/generator.png)
 

@@ -585,14 +585,22 @@ impl AwgSettings {
             let frequency = f64::from(self.frequency_hz);
             actions.push(Box::new(move |d| d.set_frequency(frequency)));
         }
+        // The device refuses an amplitude that does not fit to the offset
+        // it has, and the other way round: the amplitude first if it gets
+        // smaller, so that each fits to what the device has by then.
+        let amplitude = f64::from(self.amplitude_v);
+        let offset = f64::from(self.offset_v);
+        let mut levels: Vec<Action> = Vec::new();
         if changed(|s| s.amplitude_v as f64) {
-            let amplitude = f64::from(self.amplitude_v);
-            actions.push(Box::new(move |d| d.set_amplitude(amplitude)));
+            levels.push(Box::new(move |d| d.set_amplitude(amplitude)));
         }
         if changed(|s| s.offset_v as f64) {
-            let offset = f64::from(self.offset_v);
-            actions.push(Box::new(move |d| d.set_generator_offset(offset)));
+            levels.push(Box::new(move |d| d.set_generator_offset(offset)));
         }
+        if applied.is_some_and(|a| a.amplitude_v < self.amplitude_v) {
+            levels.reverse();
+        }
+        actions.extend(levels);
         if changed(|s| s.duty_square as f64) {
             let duty = f64::from(self.duty_square);
             actions.push(Box::new(move |d| d.set_duty_cycle(duty)));
@@ -764,6 +772,33 @@ mod tests {
         other.trap_fall = 10;
         other.frequency_hz = 50;
         assert_eq!(other.diff(Some(&awg)).len(), 2);
+    }
+
+    /// The device takes every step from one pair of amplitude and offset
+    /// to another, whichever of them makes room for the other.
+    #[test]
+    fn awg_levels_in_order() {
+        let mut device = Device::virtual_any();
+        let mut applied = AwgSettings::default();
+        for action in applied.diff(None) {
+            action(&mut device).unwrap();
+        }
+        for (amplitude_v, offset_v) in [(0.5, 2.0), (2.0, 0.0), (0.5, -2.0), (1.0, 0.5)] {
+            let next = AwgSettings {
+                amplitude_v,
+                offset_v,
+                ..applied.clone()
+            };
+            for action in next.diff(Some(&applied)) {
+                action(&mut device).unwrap();
+            }
+            let read = device.generator_settings().unwrap();
+            assert_eq!(
+                (read.amplitude as f32, read.offset as f32),
+                (amplitude_v, offset_v)
+            );
+            applied = next;
+        }
     }
 
     #[test]

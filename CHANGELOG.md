@@ -49,6 +49,12 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Stop` no longer puts it back to stopped if it was before `Run`: the
   scope itself keeps running. `Run` and `Single` still start a scope that
   is stopped.
+- The `Generator` tab and the MCP server show whether the generator's
+  output is on as the device reports it, not only after it was turned
+  `On` or `Off` in the program.
+- A change of the generator's amplitude and offset together is no longer
+  refused where the new amplitude did not fit the old offset. Run on the
+  virtual device only.
 
 ### Removed
 

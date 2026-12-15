@@ -53,6 +53,10 @@ of the protocol of Hantek's firmware is left in the library.
   capture, the multimeter, the frequency of the test signal, and the
   device left as it was found. Not tried on a device: the generator,
   which a 2C72 has not, two channels, `Auto`.
+- The `Generator` tab was run on the virtual device, a 2D72, through the
+  MCP server: each setting set and read back the same, amplitude and
+  offset changed together both ways, the state of the output as the
+  device tells it, and the signal captured on CH2 of the scope.
 - `hantek2xx2_gui/README.md` still describes the program as it was, under a
   note that says so: the sections on connecting, on the device's keys and
   on `Auto` are of Hantek's firmware.
@@ -62,8 +66,9 @@ What is to come:
 1. On a device with a generator: the `Generator` tab.
 2. The README of the GUI, with its screenshots.
 3. What the firmware has and the GUI does not use: the single sweep,
-   hold, relative and the statistics of the multimeter, `WAV:MEAS?`, the
-   bandwidth limit as the device tells it for a model.
+   hold, relative and the statistics of the multimeter, the bandwidth
+   limit as the device tells it for a model. Not `WAV:MEAS?`: it
+   measures the same points the GUI has, and no more than the GUI does.
 4. `--connect` to a serial port by name, and to `hantek2xx2_sim`:
    `Port` has the TCP connection, the GUI does not offer it.
 

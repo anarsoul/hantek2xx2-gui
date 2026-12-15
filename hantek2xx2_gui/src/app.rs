@@ -160,8 +160,8 @@ pub struct ScopeApp {
     /// What the device has been told so far, once it has told what it is set
     /// to: nothing is sent before.
     awg_applied: Option<AwgSettings>,
-    /// Whether the generator was turned on or off here. The device does not
-    /// tell.
+    /// Whether the output of the generator is on, as the device told or as
+    /// it was turned on or off here. Not known until the device has told.
     awg_output: Option<bool>,
     /// Whether the device has a generator, if it tells. One that has none
     /// puts out a square instead, the test signal.
@@ -621,11 +621,13 @@ impl ScopeApp {
                     (Some(read), None) => {
                         self.awg = AwgSettings::from_readback(&read);
                         self.awg_applied = Some(self.awg.clone());
+                        self.awg_output = Some(read.output);
                     }
                     // Not while a change made here is still on its way.
                     (Some(read), Some(_)) if self.device.is_current(applied) => {
                         self.awg.follow(&read);
                         self.awg_applied = Some(self.awg.clone());
+                        self.awg_output = Some(read.output);
                     }
                     // The device does not tell: make it match what is shown.
                     (None, None) => {
