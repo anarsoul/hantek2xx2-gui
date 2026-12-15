@@ -1,4 +1,6 @@
 /target
+# Programs of others that are built here for trying things.
+/3rdparty
 .idea
 # Firmware images and backups, should one be put here: they hold the
 # unit's own calibration.
