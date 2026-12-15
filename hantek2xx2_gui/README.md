@@ -9,9 +9,6 @@ The program is derived from
 [hanteker](https://github.com/hkoosha/hanteker), which controls a scope
 with Hantek's own firmware. This one needs the open firmware.
 
-> The pictures of the PDM stream below were taken with hanteker: some
-> controls have other names and places now.
-
     cargo run --release -p hantek2xx2_gui
 
 ![The scope: a PDM stream with the traces of past captures retained, measurements and cursors](screenshots/time.png)
@@ -324,17 +321,20 @@ every multiple.
 At 2 µs/div, the spectrum picture further down, the device samples at
 50 MSa/s. The Nyquist frequency, 25 MHz, is above the 20 MHz bandwidth
 limit, which is on: nothing can alias, and everything is where it belongs.
-The noise peaks around 2 MHz and again around 6, 10, 14, 18 and 22 MHz,
-with nulls between them at 4, 8, 12, 16 and 20 MHz.
+The noise is strongest below 2 MHz and rises again around 6, 10, 14, 18 and
+22 MHz, with nulls between them at 4, 8, 12, 16 and 20 MHz. The stream also
+has narrow lines: one at 2 MHz, the marked peak, where the pattern 1010
+repeats often, with its images at 6 MHz and up, and one in each null, the
+small amount of clock in the stream.
 
 At 5 µs/div the device samples at 20 MSa/s, and the spectrum ends at
 10 MHz. The content between 10 and 20 MHz is folded over the range below
 10 MHz: the noise around 18 and 22 MHz lands around 2 MHz, the noise around
 14 MHz lands around 6 MHz, and the nulls at 12 and 16 MHz land on those at
 8 and 4 MHz, which stay nulls. The picture looks like the stream's true
-spectrum, which is why no warning is shown. In each of the two nulls there
-is a thin line, the small amount of clock in the stream. It is visible
-here because each spectrum bin is narrower and holds less noise.
+spectrum, which is why no warning is shown. The clock lines in the two
+nulls stand out more than at 2 µs/div, because each spectrum bin is narrower
+and holds less noise.
 
 ![The spectrum at 5 µs per division: aliased, but without a warning](screenshots/spectrum-5us.png)
 
@@ -342,8 +342,9 @@ At 10 µs/div the device samples at 10 MSa/s, and the spectrum ends at
 5 MHz. The noise around 6 and 14 MHz is 4 MHz away from 10 and 20 MHz, so
 it lands on the null at 4 MHz, which disappears. The noise around 18 and
 22 MHz lands around 2 MHz again, and the clock lines at 8 and 12 MHz, both
-2 MHz from 10 MHz, show up there too, where the stream has no line: that is
-the marked peak. All the noise from 5 to 20 MHz is folded onto the 5 MHz
+2 MHz from 10 MHz, land on the stream's own line at 2 MHz, the marked peak.
+The lines at 6 and 14 MHz land on the clock line at 4 MHz, which is
+higher than at 5 µs/div for that reason. All the noise from 5 to 20 MHz is folded onto the 5 MHz
 shown, mirrored, straight and mirrored again: the display is the sum of
 four bands, and which part belongs to the first band cannot be told.
 

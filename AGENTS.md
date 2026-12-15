@@ -68,23 +68,18 @@ of the protocol of Hantek's firmware is left in the library.
 - `hantek2xx2_gui/README.md` describes the program as it is. Of its
   pictures, those of the multimeter and of the generator are of the
   virtual device. The five of the PDM stream (`time.png`, `graded.png`,
-  `spectrum.png`, `spectrum-5us.png`, `spectrum-10us.png`) are still of
-  hanteker, under a note that says so.
+  `spectrum.png`, `spectrum-5us.png`, `spectrum-10us.png`) are of a 2C72
+  with a stream of 4 Mbit/s on CH1, in a window of 1280 by 830: CH1 at
+  2 V/div, x10, DC, `Limit` on, trigger on CH1, rising, 1.2 V, `Auto`,
+  the horizontal position at -4 div. `time.png`: 500 ns/div, `Retain`
+  5 s, `Time cursors` on a bit, 500 ns apart. `graded.png`: the same with
+  `Graded`. `spectrum.png`: `Spectrum`, 2 us/div, `Average` 16.
+  `spectrum-5us.png`, `spectrum-10us.png`: the same at 5 and 10 us/div.
 
 What is to come:
 
-1. The five pictures of the PDM stream in the README of the GUI, taken
-   anew on a device with the stream of 4 Mbit/s on CH1, in a window of
-   1280 by 830, and the note on them taken out. As they were: CH1 at
-   2 V/div, x10, DC, `Limit` on, trigger on CH1, rising, 1.2 V, `Auto`,
-   the horizontal position at -4 div. `time.png`: 500 ns/div, `Retain`
-   5 s, `Time cursors` on a bit, 500 ns apart. `graded.png`: the same
-   with `Graded`. `spectrum.png`: `Spectrum`, 2 us/div, `Average` 16.
-   `spectrum-5us.png`, `spectrum-10us.png`: the same at 5 and 10 us/div.
-   What the README says of the stream at each time base is to be read
-   against the new pictures.
-2. On a device: `Hold`, `Relative` and the statistics of the multimeter.
-3. The menu next to `Connect` with two oscilloscopes, with one that
+1. On a device: `Hold`, `Relative` and the statistics of the multimeter.
+2. The menu next to `Connect` with two oscilloscopes, with one that
    has no serial number, and on Windows and macOS: it was run on Linux
    with one 2C72, on the virtual device and on `hantek2xx2_sim`.
 
