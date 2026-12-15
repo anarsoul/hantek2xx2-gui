@@ -29,23 +29,31 @@ layer that is to go:
 - `hantek2xx2_lib::instrument::Instrument` is the device over SCPI, in
   volts, seconds and hertz, on a serial port, on `VirtualScpi` or on a TCP
   connection to `hantek2xx2_sim`.
-- `Hantek2xx2` (`models/hantek2xx2.rs`), which the GUI uses, is a layer
-  over `Instrument` with the methods and types the GUI had for Hantek's
-  firmware: settings as steps (`device/cfg.rs`) and as places on the
-  screen (`RawScopeSettings`). A capture it gives as the `Frame` of
-  `Instrument`, when the device has another one. What Hantek's
-  firmware had and this one has not is there as something that does
-  nothing: `read_keys`, `reset_capture_state`. `set_remote_control` is the remote mode. It is
-  there to keep the GUI running while the GUI is moved to `Instrument`,
-  not to build on.
+- `Hantek2xx2` (`models/hantek2xx2.rs`), which the worker of the GUI
+  owns, is a layer over `Instrument` with what the GUI had for Hantek's
+  firmware and still uses for the function of the device, the multimeter
+  and the generator: `DmmReading` as digits, `AwgReadback` in parts of a
+  period, the enums of `device/cfg.rs`. The scope goes past it, through
+  `Hantek2xx2::instrument`: `settings.rs` takes `ScopeSettings` and sends
+  volts and seconds, and frames come as `Frame`. What Hantek's firmware
+  had and this one has not is there as something that does nothing:
+  `read_keys`, `reset_capture_state`. `set_remote_control` is the remote
+  mode. It is there to keep the GUI running while the GUI is moved to
+  `Instrument`, not to build on.
+- The GUI keeps positions and the trigger level in divisions, as the
+  device does, 25 steps to a division, and V/div and the time base as
+  steps (`Scale`, `TimeScale` of `device/cfg.rs`). `Settings::apply` and
+  `Settings::diff` turn them into volts and seconds and back. A position
+  that the device reports is taken over only if it is another step than
+  the one known: else it would be sent back, rounded, over and over.
 - With it the GUI was run on a 2C72: the test signal at 200 us/div, 56
   captures a second, and the device left as it was found.
 - The worker sends frames as they come, the parts of a capture at
   100 ms/div and slower too, and `screen::decode` places them by their
-  preambles and the time base and position the GUI has. The GUI cannot
-  set the roll mode yet: it shows it when the device is in it.
+  preambles and the time base and position the GUI has.
 - The single sweep of the device is not used: the GUI takes one capture
-  and stops.
+  and stops, with the device in the normal sweep. What the device reports
+  as normal stays `Single` in the GUI if it was.
 - The worker still does what Hantek's firmware needed and may not be
   needed now: it asks for the settings every second while it captures,
   and starts and stops the scope around its captures. To be looked at
@@ -55,10 +63,8 @@ layer that is to go:
 
 What is to come, each a change of its own:
 
-1. `settings.rs` and the worker (`device.rs`) on `Instrument` and its
-   types: what `Hantek2xx2` works out of steps and places goes to
-   `settings.rs`, which knows V/div without asking. The steps of V/div
-   and of the time base stay lists, in the GUI. The roll mode.
+1. The worker (`device.rs`) on `Instrument` itself, and the enums of the
+   controls the GUI's own or those of `instrument`.
 2. The multimeter and the generator on `dmm_reading` and
    `generator_settings`.
 3. `Hantek2xx2`, `device/cfg.rs` and `device/usb.rs` go. The README of

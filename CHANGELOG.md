@@ -33,7 +33,8 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The `Settings` window shows the version of the device's firmware.
 - At 100 ms/div and slower the trace is drawn while the device captures
   it, in place of a count of the seconds until the capture is complete.
-  Roll mode, turned on with the device's keys, is shown as such.
+  `Roll mode`, under `Horizontal`, turns the roll mode of the device on
+  and off, and a preset keeps it.
 - A capture has all 3072 samples of the device's memory, and the
   spectrum is computed from all of them.
 

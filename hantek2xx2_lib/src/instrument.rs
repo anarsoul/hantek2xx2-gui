@@ -52,6 +52,17 @@ pub enum InstrumentError {
     NoChannel(u8),
 }
 
+impl InstrumentError {
+    /// The code of the error that the device reported, as `-221`, if
+    /// that is what this is.
+    pub fn code(&self) -> Option<i32> {
+        match self {
+            Self::Scpi(ScpiError::Device(error)) => Some(error.code),
+            _ => None,
+        }
+    }
+}
+
 type Result<V> = std::result::Result<V, InstrumentError>;
 
 /// What `*IDN?` tells.

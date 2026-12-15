@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use hantek2xx2_lib::device::cfg::DeviceFunction;
-use hantek2xx2_lib::instrument::DEPTH;
+use hantek2xx2_lib::instrument::{DEPTH, ScopeSettings, TriggerState};
 use hantek2xx2_lib::models::hantek2xx2::{
-    AwgReadback, DmmDigit, DmmReading, Hantek2xx2, Hantek2xx2Error, RawScopeSettings, model_name,
+    AwgReadback, DmmDigit, DmmReading, Hantek2xx2, Hantek2xx2Error, model_name,
 };
 use hantek2xx2_lib::models::{VirtualSignal, VirtualWaveform};
 use hantek2xx2_lib::scpi::Frame;
@@ -111,13 +111,13 @@ pub type Applied = u64;
 pub enum Event {
     /// Device name, its current scope settings if they could be read, and
     /// whether it has a generator if it tells.
-    Connected(String, Option<RawScopeSettings>, Option<bool>),
+    Connected(String, Option<ScopeSettings>, Option<bool>),
     Disconnected,
     /// The version of the firmware of the device, sent after `Connected`.
     Firmware(String),
     /// Settings read back after changing some: the device adjusts related
     /// ones on its own.
-    Settings(RawScopeSettings, Applied),
+    Settings(ScopeSettings, Applied),
     /// The function the device is in, read along with the settings.
     Function(DeviceFunction, Applied),
     /// The generator settings, read while the device is switched to the
@@ -549,8 +549,9 @@ impl Worker {
         // If the device does not say, take it to have been running: leaving
         // it running by mistake is the lesser surprise.
         let running = device
-            .read_scope_settings()
-            .map_or(true, |settings| settings.running);
+            .instrument()
+            .scope_settings()
+            .map_or(true, |settings| settings.state != TriggerState::Stopped);
         self.was_running = running;
         if !running {
             device.start()?;
@@ -579,10 +580,7 @@ impl Worker {
         restored
     }
 
-    fn connect(
-        &mut self,
-        virtual_device: bool,
-    ) -> Result<(String, Option<RawScopeSettings>), String> {
+    fn connect(&mut self, virtual_device: bool) -> Result<(String, Option<ScopeSettings>), String> {
         let mut device = if virtual_device {
             let mut device = Hantek2xx2::open_virtual(USB_TIMEOUT);
             for (channel, signal) in self.signals.into_iter().enumerate() {
@@ -611,8 +609,9 @@ impl Worker {
         // The steps below start the scope, the device does that after every
         // capture. Find out first whether it was stopped, to stop it again.
         let was_running = device
-            .read_scope_settings()
-            .map_or(true, |settings| settings.running);
+            .instrument()
+            .scope_settings()
+            .map_or(true, |settings| settings.state != TriggerState::Stopped);
 
         // An earlier program may have left a capture half read.
         device.reset_capture_state().map_err(|e| e.to_string())?;
@@ -622,7 +621,7 @@ impl Worker {
         if !was_running {
             device.stop().map_err(|e| e.to_string())?;
         }
-        let settings = match device.read_scope_settings() {
+        let settings = match device.instrument().scope_settings() {
             Ok(settings) => Some(settings),
             Err(error) => {
                 warn!("can not read the device settings: {}", error);
@@ -673,14 +672,14 @@ impl Worker {
             Ok(DeviceFunction::AWG) => Some(device.read_awg_settings()),
             _ => None,
         };
-        match device.read_scope_settings() {
+        match device.instrument().scope_settings() {
             Ok(settings) => {
                 if let Ok(function) = function {
                     self.emit(Event::Function(function, self.applied));
                 }
                 self.emit(Event::Settings(settings, self.applied));
             }
-            Err(error) => return self.fail(error),
+            Err(error) => return self.fail(error.into()),
         }
         match awg {
             Some(Ok(awg)) => self.emit(Event::Awg(Some(awg), self.applied)),
@@ -914,7 +913,7 @@ mod tests {
             panic!("not connected");
         };
         assert_eq!(name, "Virtual 2D72");
-        assert!(settings.running && settings.channels[0].enabled);
+        assert!(settings.state != TriggerState::Stopped && settings.channels[0].on);
         assert!(matches!(&events[1], Event::Firmware(version) if !version.is_empty()));
     }
 
@@ -939,7 +938,7 @@ mod tests {
         // What is changed is read back, and takes effect on the captures.
         let applied = handle.applies() + 1;
         handle.send(Command::Apply(vec![Box::new(|device| {
-            device.set_channel_scale(1, hantek2xx2_lib::device::cfg::Scale::v2)
+            Ok(device.instrument().set_scale(1, 2.0)?)
         })]));
         let events = events_until(
             &handle,
@@ -948,8 +947,8 @@ mod tests {
         let Some(Event::Settings(settings, _)) = events.last() else {
             unreachable!();
         };
-        assert_eq!(settings.channels[0].scale, 7);
-        assert!(settings.running);
+        assert_eq!(settings.channels[0].scale, 2.0);
+        assert!(settings.state != TriggerState::Stopped);
     }
 
     #[test]
@@ -963,7 +962,7 @@ mod tests {
             },
         ));
         handle.send(Command::Apply(vec![Box::new(|device| {
-            device.set_time_scale(hantek2xx2_lib::device::cfg::TimeScale::ms100)
+            Ok(device.instrument().set_time_scale(0.1)?)
         })]));
         handle.send(acquire(AcquireMode::Single));
         let events = events_within(&handle, 15, |event| matches!(event, Event::AcquireStopped));
@@ -1016,7 +1015,7 @@ mod tests {
         let Some(Event::Settings(settings, _)) = events.last() else {
             unreachable!();
         };
-        assert!(!settings.running);
+        assert_eq!(settings.state, TriggerState::Stopped);
     }
 
     #[test]

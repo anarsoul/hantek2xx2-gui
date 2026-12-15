@@ -12,10 +12,8 @@ use std::time::Duration;
 use thiserror::Error;
 
 use crate::device::DeviceInfo;
-use crate::device::cfg::{
-    AwgType, Coupling, DeviceFunction, DmmMode, Probe, Scale, TimeScale, TriggerMode, TriggerSlope,
-};
-use crate::instrument::{self, DmmFunction, Instrument, InstrumentError, Mode, TimeMode, Waveform};
+use crate::device::cfg::{AwgType, DeviceFunction, DmmMode};
+use crate::instrument::{DmmFunction, Instrument, InstrumentError, Mode, Waveform};
 use crate::models::VirtualSignal;
 use crate::scpi::{Frame, ScpiError, VirtualScpi};
 use crate::serial::{SerialPort, USB_PRODUCT_ID, USB_VENDOR_ID};
@@ -26,12 +24,6 @@ const NUM_CHANNELS: usize = 2;
 /// zero: amplitude and offset together have to stay within.
 pub const AWG_MAX_LEVEL: f32 = 2.5;
 
-/// Sample values, and positions on the screen, per vertical division.
-const UNITS_PER_DIV: f64 = 25.0;
-/// The middle of the screen as a position of a channel or of the trigger
-/// level, and as one of the trigger in time.
-const MIDDLE: f64 = 100.0;
-const TIME_MIDDLE: f64 = 150.0;
 /// The errors of the firmware this layer knows what to do with.
 const NO_DATA: i32 = -230;
 const HARDWARE_MISSING: i32 = -241;
@@ -71,51 +63,12 @@ impl Hantek2xx2Error {
     }
 
     /// The code of the error the device reported, if that is what this is.
-    fn code(&self) -> Option<i32> {
+    pub fn code(&self) -> Option<i32> {
         match self {
-            Self::Instrument(InstrumentError::Scpi(ScpiError::Device(error))) => Some(error.code),
+            Self::Instrument(error) => error.code(),
             _ => None,
         }
     }
-}
-
-/// Scope settings as reported by the device, in device units.
-///
-/// Enumerated values use the same numbering as the corresponding commands,
-/// which is also the order of the variants of the enums in
-/// [`crate::device::cfg`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RawChannelSettings {
-    /// While the scope runs, whether the channel is on. While it is stopped,
-    /// whether the channel is in the capture it holds: turning a channel on
-    /// or off then shows only once the scope is started.
-    pub enabled: bool,
-    pub coupling: u8,
-    pub probe: u8,
-    pub bandwidth_limit: bool,
-    pub scale: u8,
-    /// 0 to 200, 100 is the middle of the screen, 25 units per division.
-    pub offset: u8,
-}
-
-/// See [`RawChannelSettings`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RawScopeSettings {
-    pub channels: [RawChannelSettings; NUM_CHANNELS],
-    pub running: bool,
-    pub time_scale: u8,
-    /// Where the trigger point is, from the left edge of the screen, 25
-    /// units per division: 150 is its middle. Less than zero and more than
-    /// 300 are beyond its edges.
-    pub time_offset: i16,
-    /// 0 for channel 1.
-    pub trigger_source: u8,
-    pub trigger_slope: u8,
-    pub trigger_mode: u8,
-    pub trigger_level: u8,
-    /// The roll mode: the newest sample is at the right edge of the
-    /// screen, whatever the place of the trigger.
-    pub roll: bool,
 }
 
 /// The generator settings, as read from the device. Whether its output is
@@ -280,7 +233,7 @@ impl std::fmt::Display for DmmReading {
 }
 
 /// What the device is talked to through.
-enum Link {
+pub enum Link {
     Serial(SerialPort),
     Virtual(Box<VirtualScpi>),
 }
@@ -319,29 +272,6 @@ pub struct Hantek2xx2 {
 }
 
 type Result<V> = std::result::Result<V, Hantek2xx2Error>;
-
-fn index_of<V: PartialEq>(all: impl Iterator<Item = V>, value: &V) -> usize {
-    all.into_iter().position(|v| v == *value).unwrap_or(0)
-}
-
-/// V/div of a 1X probe, in volts.
-fn scale_volts(scale: &Scale) -> f64 {
-    const VOLTS: [f64; 10] = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0];
-    VOLTS[index_of(Scale::my_iter(), scale).min(VOLTS.len() - 1)]
-}
-
-fn probe_ratio(probe: &Probe) -> u32 {
-    10u32.pow(index_of(Probe::my_iter(), probe) as u32)
-}
-
-/// Which of the steps of `values` is nearest to `value`, as a ratio.
-fn nearest_step(values: impl Iterator<Item = f64>, value: f64) -> u8 {
-    let distance = |step: f64| (step / value).ln().abs();
-    values
-        .enumerate()
-        .min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)))
-        .map_or(0, |(index, _)| index as u8)
-}
 
 fn dmm_function(mode: DmmMode) -> DmmFunction {
     match mode {
@@ -449,6 +379,11 @@ impl Hantek2xx2 {
         }
     }
 
+    /// The device itself, for what this layer has no part in: the scope.
+    pub fn instrument(&mut self) -> &mut Instrument<Link> {
+        &mut self.instrument
+    }
+
     /// Lets the device go, as the drop does.
     pub fn close(self) -> Result<()> {
         Ok(())
@@ -548,75 +483,6 @@ impl Hantek2xx2 {
         Ok(self.instrument.identity().model.clone())
     }
 
-    // ================================================================ CHANNEL
-
-    pub fn enable_channel(&mut self, channel_no: usize) -> Result<()> {
-        Self::check_channel_no(channel_no)?;
-        Ok(self.instrument.set_channel_on(channel_no as u8, true)?)
-    }
-
-    pub fn disable_channel(&mut self, channel_no: usize) -> Result<()> {
-        Self::check_channel_no(channel_no)?;
-        match self
-            .instrument
-            .set_channel_on(channel_no as u8, false)
-            .map_err(Hantek2xx2Error::from)
-        {
-            // The only channel that is on stays on.
-            Err(error) if error.code() == Some(-221) => Ok(()),
-            other => other,
-        }
-    }
-
-    pub fn set_channel_coupling(&mut self, channel_no: usize, coupling: Coupling) -> Result<()> {
-        Self::check_channel_no(channel_no)?;
-        let coupling = match coupling {
-            Coupling::AC => instrument::Coupling::Ac,
-            Coupling::DC => instrument::Coupling::Dc,
-            Coupling::GND => instrument::Coupling::Ground,
-        };
-        Ok(self.instrument.set_coupling(channel_no as u8, coupling)?)
-    }
-
-    /// Sets the attenuation of the probe. V/div stays the step it is: at
-    /// the tip of the probe it is another voltage.
-    pub fn set_channel_probe(&mut self, channel_no: usize, probe: Probe) -> Result<()> {
-        Self::check_channel_no(channel_no)?;
-        Ok(self
-            .instrument
-            .set_probe(channel_no as u8, probe_ratio(&probe))?)
-    }
-
-    pub fn set_channel_scale(&mut self, channel_no: usize, scale: Scale) -> Result<()> {
-        Self::check_channel_no(channel_no)?;
-        let probe = self.instrument.scope_settings()?.channels[channel_no - 1].probe;
-        let volts = scale_volts(&scale) * f64::from(probe);
-        Ok(self.instrument.set_scale(channel_no as u8, volts)?)
-    }
-
-    /// Sets where 0 V of the channel is on the screen: 0 to 200, 100 is the
-    /// middle, 25 to a division.
-    pub fn set_channel_offset(&mut self, channel_no: usize, offset: u8) -> Result<()> {
-        Self::check_channel_no(channel_no)?;
-        let scale = self.instrument.scope_settings()?.channels[channel_no - 1].scale;
-        let volts = (f64::from(offset) - MIDDLE) / UNITS_PER_DIV * scale;
-        Ok(self.instrument.set_offset(channel_no as u8, volts)?)
-    }
-
-    pub fn channel_enable_bandwidth_limit(&mut self, channel_no: usize) -> Result<()> {
-        Self::check_channel_no(channel_no)?;
-        Ok(self
-            .instrument
-            .set_bandwidth_limit(channel_no as u8, true)?)
-    }
-
-    pub fn channel_disable_bandwidth_limit(&mut self, channel_no: usize) -> Result<()> {
-        Self::check_channel_no(channel_no)?;
-        Ok(self
-            .instrument
-            .set_bandwidth_limit(channel_no as u8, false)?)
-    }
-
     // ================================================================ CAPTURE
 
     /// A capture that was not read yet, or what there is of one: see
@@ -647,104 +513,6 @@ impl Hantek2xx2 {
     /// Nothing to do: a capture is read whole or not at all.
     pub fn reset_capture_state(&mut self) -> Result<()> {
         Ok(())
-    }
-
-    pub fn read_scope_settings(&mut self) -> Result<RawScopeSettings> {
-        let settings = self.instrument.scope_settings()?;
-        let position = |volts: f64, scale: f64| MIDDLE + (volts * UNITS_PER_DIV / scale).round();
-        let channel = |channel: &instrument::ChannelSettings| RawChannelSettings {
-            enabled: channel.on,
-            coupling: index_of(
-                Coupling::my_iter(),
-                &match channel.coupling {
-                    instrument::Coupling::Ac => Coupling::AC,
-                    instrument::Coupling::Dc => Coupling::DC,
-                    instrument::Coupling::Ground => Coupling::GND,
-                },
-            ) as u8,
-            probe: f64::from(channel.probe.max(1)).log10().round() as u8,
-            bandwidth_limit: channel.bandwidth_limit,
-            scale: nearest_step(
-                Scale::my_iter().map(|scale| scale_volts(&scale)),
-                channel.scale / f64::from(channel.probe.max(1)),
-            ),
-            offset: position(channel.offset, channel.scale).clamp(0.0, 200.0) as u8,
-        };
-        let source = &settings.channels[usize::from(settings.trigger.source).clamp(1, 2) - 1];
-        // The level is a place on the screen: that of its voltage on the
-        // channel it is of.
-        let level = position(settings.trigger.level + source.offset, source.scale);
-        Ok(RawScopeSettings {
-            channels: [
-                channel(&settings.channels[0]),
-                channel(&settings.channels[1]),
-            ],
-            running: settings.state != instrument::TriggerState::Stopped,
-            time_scale: nearest_step(
-                TimeScale::my_iter().map(|scale| scale.secs_per_div()),
-                settings.time_scale,
-            ),
-            time_offset: (TIME_MIDDLE
-                - (settings.time_offset * UNITS_PER_DIV / settings.time_scale).round())
-                as i16,
-            trigger_source: settings.trigger.source.saturating_sub(1),
-            trigger_slope: match settings.trigger.slope {
-                instrument::Slope::Rising => 0,
-                instrument::Slope::Falling => 1,
-                instrument::Slope::Either => 2,
-            },
-            trigger_mode: match settings.trigger.sweep {
-                instrument::Sweep::Auto => 0,
-                instrument::Sweep::Normal => 1,
-                instrument::Sweep::Single => 2,
-            },
-            trigger_level: level.clamp(0.0, 200.0) as u8,
-            roll: settings.time_mode == TimeMode::Roll,
-        })
-    }
-
-    pub fn set_time_scale(&mut self, time_scale: TimeScale) -> Result<()> {
-        Ok(self.instrument.set_time_scale(time_scale.secs_per_div())?)
-    }
-
-    /// Sets where the trigger is on the screen, from its left edge, 25 to
-    /// a division: 150 is the middle.
-    pub fn set_time_offset(&mut self, time_offset: u32) -> Result<()> {
-        let scale = self.instrument.scope_settings()?.time_scale;
-        let seconds = (TIME_MIDDLE - f64::from(time_offset)) / UNITS_PER_DIV * scale;
-        Ok(self.instrument.set_time_offset(seconds)?)
-    }
-
-    pub fn set_trigger_source(&mut self, channel_no: usize) -> Result<()> {
-        Self::check_channel_no(channel_no)?;
-        Ok(self.instrument.set_trigger_source(channel_no as u8)?)
-    }
-
-    pub fn set_trigger_slope(&mut self, trigger_slope: TriggerSlope) -> Result<()> {
-        Ok(self.instrument.set_trigger_slope(match trigger_slope {
-            TriggerSlope::Rising => instrument::Slope::Rising,
-            TriggerSlope::Falling => instrument::Slope::Falling,
-            TriggerSlope::Both => instrument::Slope::Either,
-        })?)
-    }
-
-    /// The single sweep is not set on the device: the GUI takes one
-    /// capture and stops by itself, and the device would stop under it.
-    pub fn set_trigger_mode(&mut self, trigger_mode: TriggerMode) -> Result<()> {
-        Ok(self.instrument.set_sweep(match trigger_mode {
-            TriggerMode::Auto => instrument::Sweep::Auto,
-            TriggerMode::Normal | TriggerMode::Single => instrument::Sweep::Normal,
-        })?)
-    }
-
-    /// Sets where the trigger level is on the screen: 0 to 200, 100 is the
-    /// middle, 25 to a division.
-    pub fn set_trigger_level(&mut self, trigger_level: u8) -> Result<()> {
-        let settings = self.instrument.scope_settings()?;
-        let source = &settings.channels[usize::from(settings.trigger.source).clamp(1, 2) - 1];
-        let volts =
-            (f64::from(trigger_level) - MIDDLE) / UNITS_PER_DIV * source.scale - source.offset;
-        Ok(self.instrument.set_trigger_level(volts)?)
     }
 
     // =================================================================== DMM

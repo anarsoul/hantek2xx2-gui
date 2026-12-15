@@ -571,7 +571,7 @@ impl ScopeApp {
                     // Connecting switches the device to the scope.
                     self.settings.function = DeviceFunction::Scope;
                     self.applied = raw.map(|raw| {
-                        self.settings.apply_raw(&raw);
+                        self.settings.apply(&raw);
                         self.settings.clone()
                     });
                     self.traces.clear();
@@ -676,7 +676,7 @@ impl ScopeApp {
                     // moving a channel moves its trigger level along. Not
                     // while a change made here is still on its way, though.
                     if self.device.is_current(applied) {
-                        self.settings.follow_raw(&raw);
+                        self.settings.follow(&raw);
                         self.applied = Some(self.settings.clone());
                     }
                 }

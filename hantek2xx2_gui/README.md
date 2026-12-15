@@ -91,8 +91,12 @@ way it cannot handle, the device stays locked: connecting again unlocks it.
 At 100 ms/div and slower a capture takes seconds. The trace is drawn
 from the left while the device captures it, four times per second.
 Measurements, `Retain` and `Histogram` use a slow capture only when it is
-complete. In roll mode, which is turned on with the device's keys, the
-newest sample is at the right edge of the screen.
+complete.
+
+`Roll mode`, under `Horizontal`, shows the signal continuously, moving
+from right to left, without waiting for a trigger: the newest sample is at
+the right edge of the screen. It is available at 100 ms/div and slower. A
+faster time base turns it off.
 
 ### Auto
 

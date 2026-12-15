@@ -9,9 +9,12 @@ use crate::analysis::MathOp;
 use crate::device::WAVEFORMS;
 use crate::format::{format_scale, format_volts, parse_volts, pretty_unit};
 use crate::screen::{self, CHANNEL_COLORS};
-use crate::settings::{H_DIVS, NUM_CHANNELS, UNITS_PER_DIV, V_DIVS, probe_factor};
+use crate::settings::{H_DIVS, NUM_CHANNELS, ROLL_FROM_SECS, UNITS_PER_DIV, V_DIVS, probe_factor};
 
 use super::{ScopeApp, frequency_control, grid, section, stepper};
+
+const ROLL_HINT: &str = "Show the signal continuously, moving from right to left, without \
+     waiting for a trigger. Available at 100 ms/div and slower.";
 
 /// The fastest a signal of the virtual device is: what the inputs of the
 /// device it stands for let through.
@@ -207,6 +210,16 @@ impl ScopeApp {
                         .fixed_decimals(2)
                         .suffix(" div"),
                 );
+                ui.end_row();
+
+                // The device has it at the slow time bases only, and ends
+                // it at a faster one.
+                let can_roll = settings.time_scale.secs_per_div() >= ROLL_FROM_SECS;
+                settings.roll &= can_roll;
+                ui.label("Roll mode");
+                ui.add_enabled(can_roll, egui::Checkbox::new(&mut settings.roll, "On"))
+                    .on_hover_text(ROLL_HINT)
+                    .on_disabled_hover_text(ROLL_HINT);
                 ui.end_row();
             });
         });
