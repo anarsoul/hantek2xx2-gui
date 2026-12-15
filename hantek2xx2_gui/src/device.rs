@@ -61,8 +61,9 @@ const PORTS_POLL: Duration = Duration::from_secs(1);
 /// Pause between multimeter readings; the meter itself updates a few times
 /// per second.
 const DMM_POLL: Duration = Duration::from_millis(200);
-/// How often to ask the device what was changed on it while it is talked to
-/// anyway. It has no way to tell by itself.
+/// How often to ask the device what was changed on it while its
+/// multimeter is read: its keys work then, and it has no way to tell by
+/// itself.
 const IDLE_POLL: Duration = Duration::from_millis(1000);
 
 /// How many events may wait for the window before those that are only good
@@ -563,12 +564,10 @@ impl Worker {
                 Some(command) => self.handle(command),
                 // Once per burst of changes, not once per change.
                 None if self.readback_pending => self.readback(),
-                None if self.acquiring() => {
-                    self.capture();
-                    // Nothing changes on the device while it is locked, but
-                    // the queue of its keys wants emptying.
-                    self.readback_pending = self.acquiring() && Instant::now() >= self.next_poll;
-                }
+                // Nothing is read back meanwhile: the keys of the device
+                // are locked while it captures for a program, so nothing
+                // changes on it that was not changed from here.
+                None if self.acquiring() => self.capture(),
                 None => {
                     self.read_dmm();
                     if Instant::now() >= self.next_poll {
@@ -1167,6 +1166,42 @@ mod tests {
         };
         assert_eq!(settings.channels[0].scale, 2.0);
         assert!(settings.state != TriggerState::Stopped);
+    }
+
+    /// While it captures the device is asked for its settings only when
+    /// they were changed from here: its keys are locked.
+    #[test]
+    fn settings_are_not_asked_for_while_it_runs() {
+        let (handle, _) = virtual_scope();
+        handle.send(acquire(AcquireMode::Run));
+        let since = Instant::now();
+        let (mut captures, mut settings) = (0, 0);
+        // Longer than the settings were asked for apart.
+        while since.elapsed() < IDLE_POLL * 3 / 2 {
+            for event in handle.poll() {
+                match event {
+                    Event::Capture(_) => captures += 1,
+                    Event::Settings(..) => settings += 1,
+                    _ => {}
+                }
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(captures > 0);
+        assert_eq!(settings, 0);
+
+        let applied = handle.applies() + 1;
+        handle.send(Command::Apply(vec![Box::new(|device| {
+            device.set_scale(1, 2.0)
+        })]));
+        let events = events_until(
+            &handle,
+            |event| matches!(event, Event::Settings(_, at) if *at == applied),
+        );
+        let Some(Event::Settings(settings, _)) = events.last() else {
+            unreachable!();
+        };
+        assert_eq!(settings.channels[0].scale, 2.0);
     }
 
     #[test]

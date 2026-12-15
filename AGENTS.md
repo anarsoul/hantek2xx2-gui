@@ -44,8 +44,10 @@ of the protocol of Hantek's firmware is left in the library.
 - The worker does not stop the scope, after a single capture neither,
   and does not put back whether it ran: it starts a scope that is
   stopped when the GUI begins to capture, and that is all.
-- The worker still does what Hantek's firmware needed and may not be
-  needed now: it asks for the settings every second while it captures.
+- While it captures the worker asks for the settings only after a
+  change made from the program, and when the window gets the focus or
+  the pointer: the keys of the device are locked then. While the
+  multimeter is read it asks every second, for there the keys work.
 - The GUI was run on a 2C72, without a display, through the MCP server:
   55 to 59 captures a second at 1 us/div, settings set and read back the
   same, the trigger where it was put, a capture at 100 ms/div drawn in
