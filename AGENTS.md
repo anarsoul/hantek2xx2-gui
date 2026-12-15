@@ -63,6 +63,8 @@ of the protocol of Hantek's firmware is left in the library.
   MCP server: each setting set and read back the same, amplitude and
   offset changed together both ways, the state of the output as the
   device tells it, and the signal captured on CH2 of the scope.
+  The user has no 2D42 or 2D72: whether it works on one is to be learned
+  from reports of those who have.
 - `hantek2xx2_gui/README.md` describes the program as it is. Of its
   pictures, those of the multimeter and of the generator are of the
   virtual device. The five of the PDM stream (`time.png`, `graded.png`,
@@ -71,8 +73,7 @@ of the protocol of Hantek's firmware is left in the library.
 
 What is to come:
 
-1. On a device with a generator: the `Generator` tab.
-2. The five pictures of the PDM stream in the README of the GUI, taken
+1. The five pictures of the PDM stream in the README of the GUI, taken
    anew on a device with the stream of 4 Mbit/s on CH1, in a window of
    1280 by 830, and the note on them taken out. As they were: CH1 at
    2 V/div, x10, DC, `Limit` on, trigger on CH1, rising, 1.2 V, `Auto`,
@@ -82,8 +83,8 @@ What is to come:
    `spectrum-5us.png`, `spectrum-10us.png`: the same at 5 and 10 us/div.
    What the README says of the stream at each time base is to be read
    against the new pictures.
-3. On a device: `Hold`, `Relative` and the statistics of the multimeter.
-4. The menu next to `Connect` with two oscilloscopes, with one that
+2. On a device: `Hold`, `Relative` and the statistics of the multimeter.
+3. The menu next to `Connect` with two oscilloscopes, with one that
    has no serial number, and on Windows and macOS: it was run on Linux
    with one 2C72, on the virtual device and on `hantek2xx2_sim`.
 

@@ -506,6 +506,10 @@ and the offset together cannot exceed it. The output keeps its state when
 the device is switched to another function, so the scope can measure the
 generator's signal.
 
+The `Generator` tab has been tested with the virtual device only, not with
+a 2D42 or 2D72. If you have one of these models, please report whether it
+works.
+
 ![The Generator tab with the virtual device: a trapezoid of 25 kHz](screenshots/generator.png)
 
 ## Saved settings and presets
