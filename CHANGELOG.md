@@ -72,6 +72,12 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A change of the generator's trapezoid no longer sets `Rise`, `High` and
   `Fall` to 0 % on the way: the output keeps a shape between the old one
   and the new one. Run on the virtual device only.
+- The histogram no longer keeps a channel that was turned off: it took
+  the capture on the screen, which still had that channel, when it started
+  anew.
+- With the multimeter, the status bar no longer says that the device's
+  keys and screen are locked, which they are not there, and shows no
+  capture rate.
 
 ### Removed
 

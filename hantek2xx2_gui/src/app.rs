@@ -710,7 +710,11 @@ impl ScopeApp {
                     );
                     // Of a capture that is still taken its parts come, each
                     // with what the one before had: only the whole counts.
-                    let whole = self.settings.roll || device::complete(&capture.frame);
+                    // Nor does one of other channels than are on: the
+                    // first after a channel was turned on or off may be of
+                    // before that, and would stay in what is gathered.
+                    let whole = (self.settings.roll || device::complete(&capture.frame))
+                        && self.traces_of_enabled();
                     self.captures += 1;
                     self.aliased_lately = if self
                         .traces
@@ -1093,6 +1097,13 @@ impl ScopeApp {
             && !self.saving
     }
 
+    /// Whether the capture shown has the channels that are on, and no
+    /// others.
+    fn traces_of_enabled(&self) -> bool {
+        let channels: Vec<usize> = self.traces.iter().map(|trace| trace.channel).collect();
+        channels == self.settings.enabled_channels()
+    }
+
     /// Whether the capture shown was taken at another time base, scale or
     /// probe than the settings are now.
     fn traces_stale(&self) -> bool {
@@ -1298,7 +1309,9 @@ impl ScopeApp {
             // what is under the pointer. The screen that is drawn after
             // this tells it anew.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.mode == AcquireMode::Run {
+                // The multimeter has no captures.
+                if self.mode == AcquireMode::Run && self.settings.function == DeviceFunction::Scope
+                {
                     ui.label(format!("{:.1} captures/s", self.rate));
                     if !self.pointed.is_empty() {
                         ui.separator();
@@ -1320,23 +1333,26 @@ impl ScopeApp {
             );
             return;
         }
-        let run = match self.settings.function {
-            DeviceFunction::Scope => "capture",
-            DeviceFunction::DMM => "take multimeter readings",
-            DeviceFunction::AWG => {
-                ui.weak("Ready");
-                return;
-            }
-        };
-        if self.mode == AcquireMode::Stop {
+        let stopped = self.mode == AcquireMode::Stop;
+        if stopped && self.settings.function != DeviceFunction::AWG {
             ui.label(RichText::new("Stopped.").strong().color(WARN_COLOR));
-            ui.weak(format!(
-                "The device's own keys work. Press Run to {run} here; this locks the \
-                 device's keys and screen until Stop."
-            ));
-        } else {
-            ui.weak("Running. The device's keys and screen are locked until Stop.");
         }
+        ui.weak(match (&self.settings.function, stopped) {
+            (DeviceFunction::Scope, true) => {
+                "The device's own keys work. Press Run to capture here; this locks the \
+                 device's keys and screen until Stop."
+            }
+            (DeviceFunction::Scope, false) => {
+                "Running. The device's keys and screen are locked until Stop."
+            }
+            // The device is locked for the scope alone: its message would
+            // be over the reading.
+            (DeviceFunction::DMM, true) => {
+                "The device's own keys work. Press Run to take multimeter readings here."
+            }
+            (DeviceFunction::DMM, false) => "Reading the multimeter. The device's own keys work.",
+            (DeviceFunction::AWG, _) => "Ready",
+        });
     }
 
     /// Asks the user where to save `contents` and saves them there.
@@ -1590,8 +1606,14 @@ impl ScopeApp {
         self.keep_retained();
         // A histogram started anew while nothing comes in has what is
         // shown in it.
+        // Not if a channel was turned on or off since it was taken: the
+        // histogram would keep a channel that is off.
         self.keep_histogram();
-        if self.gathers() && self.histogram.captures() == 0 && !self.traces.is_empty() {
+        if self.gathers()
+            && self.histogram.captures() == 0
+            && !self.traces.is_empty()
+            && self.traces_of_enabled()
+        {
             self.add_to_histogram();
         }
         let retained = if self.view == View::Time {
