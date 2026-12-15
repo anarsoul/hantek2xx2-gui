@@ -18,6 +18,10 @@
 //! - The device answers when the command is done, not before: after
 //!   `CAL:ZERO` that is 20 s. The time a reply is waited for is that of
 //!   [`Scpi::set_timeout`], or the one given to [`Scpi::query_within`].
+//!
+//! OpenOSC, whose commands the firmware took, differs in the first of
+//! these, and [`Replies::Separate`] is for it: what is built on this writes
+//! its lines and reads the replies the same for both.
 
 mod frame;
 mod syntax;
@@ -25,6 +29,7 @@ mod virtual_device;
 mod virtual_measure;
 mod virtual_scope;
 
+use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::time::{Duration, Instant};
 
@@ -108,9 +113,51 @@ impl ScpiError {
     }
 }
 
+/// How a device answers a line with several queries.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Replies {
+    /// In one line, with `;` between the replies: hantek2xx2-fw.
+    #[default]
+    Joined,
+    /// In a line for each query: OpenOSC. There a header after a `;` also
+    /// goes on from the one before it, as IEEE 488.2 has it: `SYST:ERR?`
+    /// after `TIM:SCAL 1` is `TIM:SYST:ERR?`, unless it begins with `:`.
+    Separate,
+}
+
+impl Replies {
+    /// A line as the device is to get it: each header from the root.
+    fn line(self, line: &str) -> Cow<'_, str> {
+        if self == Self::Joined || !line.contains(';') {
+            return Cow::Borrowed(line);
+        }
+        let units: Vec<String> = line
+            .split(';')
+            .map(|unit| match unit.trim_start() {
+                unit if unit.is_empty() || unit.starts_with([':', '*']) => unit.to_string(),
+                unit => format!(":{unit}"),
+            })
+            .collect();
+        Cow::Owned(units.join(";"))
+    }
+
+    /// How many lines the replies to a line are.
+    fn lines(self, line: &str) -> usize {
+        let query = |unit: &&str| {
+            let header = unit.split_whitespace().next();
+            header.is_some_and(|header| header.ends_with('?'))
+        };
+        match self {
+            Self::Joined => 1,
+            Self::Separate => line.split(';').filter(query).count().max(1),
+        }
+    }
+}
+
 /// The device as lines and replies.
 pub struct Scpi<T> {
     port: T,
+    replies: Replies,
     /// What was received and is not taken yet.
     received: Vec<u8>,
     timeout: Duration,
@@ -123,6 +170,7 @@ impl<T: Read + Write> Scpi<T> {
     pub fn new(port: T, timeout: Duration) -> Self {
         Self {
             port,
+            replies: Replies::default(),
             received: Vec::new(),
             timeout,
         }
@@ -134,6 +182,11 @@ impl<T: Read + Write> Scpi<T> {
 
     pub fn set_timeout(&mut self, timeout: Duration) {
         self.timeout = timeout;
+    }
+
+    /// How the device answers a line with several queries.
+    pub fn set_replies(&mut self, replies: Replies) {
+        self.replies = replies;
     }
 
     /// What the lines go through.
@@ -159,6 +212,7 @@ impl<T: Read + Write> Scpi<T> {
         if line.len() > LINE_MAX {
             return Err(ScpiError::LineTooLong);
         }
+        let line = self.replies.line(line);
         trace!("> {line}");
         self.port.write_all(line.as_bytes())?;
         self.port.write_all(b"\n")?;
@@ -196,7 +250,8 @@ impl<T: Read + Write> Scpi<T> {
     /// As [`Self::query`], for a reply that takes longer than the others.
     pub fn query_within(&mut self, line: &str, timeout: Duration) -> Result<String, ScpiError> {
         self.send(line)?;
-        let reply = self.read_line(Instant::now() + timeout)?;
+        let deadline = Instant::now() + timeout;
+        let reply = self.read_rest(self.replies.lines(line), deadline)?;
         trace!("< {reply}");
         Ok(reply)
     }
@@ -286,9 +341,10 @@ impl<T: Read + Write> Scpi<T> {
     ) -> Result<(Option<Vec<u8>>, String), ScpiError> {
         self.send(line)?;
         let deadline = Instant::now() + timeout;
+        let lines = self.replies.lines(line);
         self.fill(2, deadline)?;
         if self.received[0] != b'#' {
-            return Ok((None, self.read_line(deadline)?));
+            return Ok((None, self.read_rest(lines, deadline)?));
         }
         let unexpected = |text: &[u8]| ScpiError::Unexpected {
             reply: String::from_utf8_lossy(text).into_owned(),
@@ -307,7 +363,18 @@ impl<T: Read + Write> Scpi<T> {
         let block = self.received[2 + digits..2 + digits + len].to_vec();
         self.received.drain(..2 + digits + len);
         trace!("< block of {len} bytes");
-        Ok((Some(block), self.read_line(deadline)?))
+        Ok((Some(block), self.read_rest(lines, deadline)?))
+    }
+
+    /// The rest of the replies to a line, `lines` lines of them, with `;`
+    /// between.
+    fn read_rest(&mut self, lines: usize, deadline: Instant) -> Result<String, ScpiError> {
+        let mut rest = self.read_line(deadline)?;
+        for _ in 1..lines {
+            rest.push(';');
+            rest.push_str(&self.read_line(deadline)?);
+        }
+        Ok(rest)
     }
 
     /// Reads and removes the oldest error of the device's queue; `None`
@@ -522,6 +589,34 @@ mod tests {
             scpi.query_block("WAV:DATA?"),
             Err(ScpiError::Unexpected { .. })
         ));
+    }
+
+    #[test]
+    fn replies_in_a_line_each() {
+        let mut scpi = Script::new(&[
+            b"1e-3\nCHAN1\n",
+            b"0,\"No error\"\n",
+            b"#9000000038\n12,1\nCHAN1,0,0,2,1,1e-6,0,0,1,0,128\nab\n-230,\"Data corrupt or stale\"\n",
+            b"NAN\n-230,\"Data corrupt or stale\"\n",
+            b"1\n",
+        ]);
+        scpi.set_replies(Replies::Separate);
+        assert_eq!(
+            scpi.query("TIM:SCAL?;TRIG:EDGE:SOUR?").unwrap(),
+            "1e-3;CHAN1"
+        );
+        scpi.command("*CLS;TIM:SCAL 1;*WAI").unwrap();
+        // A header after a `;` is from the root.
+        let sent = ":TIM:SCAL?;:TRIG:EDGE:SOUR?\n*CLS;:TIM:SCAL 1;*WAI;:SYST:ERR?\n";
+        assert_eq!(scpi.port().sent, sent.as_bytes());
+        // The error after a block, and after none, is of the same line.
+        for _ in 0..2 {
+            assert!(matches!(
+                scpi.query_frame_within(Duration::from_millis(50)),
+                Err(ScpiError::Device(DeviceError { code: -230, .. }))
+            ));
+        }
+        assert!(scpi.query_bool("CHAN1:DISP?").unwrap());
     }
 
     #[test]

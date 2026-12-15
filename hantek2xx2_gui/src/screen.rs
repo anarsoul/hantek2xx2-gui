@@ -258,6 +258,7 @@ pub fn test_frame(channels: &[(u8, Vec<u8>)], per_div: f64) -> Frame {
                     y_reference: 128.0,
                 },
                 points: points.clone(),
+                highs: Vec::new(),
             })
             .collect(),
     }
@@ -1374,6 +1375,7 @@ mod tests {
                     y_reference: 128.0,
                 },
                 points: vec![153; points],
+                highs: Vec::new(),
             }],
         };
         let whole = frame(3072, -3.068e-3);

@@ -62,7 +62,13 @@ pub struct FrameChannel {
     /// 1 or 2.
     pub channel: u8,
     pub preamble: Preamble,
+    /// The samples, or, where `highs` is not empty, the lowest sample of
+    /// each of the stretches that the points are then.
     pub points: Vec<u8>,
+    /// The highest sample of each stretch, as many as there are points:
+    /// OpenOSC sends more samples than were asked for so. Empty if the
+    /// points are the samples.
+    pub highs: Vec<u8>,
 }
 
 /// One capture.
@@ -119,6 +125,7 @@ impl Frame {
             return Err(FrameError("the channel count is not 1 or 2"));
         }
         let mut channels = Vec::with_capacity(count);
+        let mut paired = Vec::with_capacity(count);
         for _ in 0..count {
             let (name, preamble) = line(&mut rest)?
                 .split_once(',')
@@ -128,23 +135,38 @@ impl Frame {
                 "CHAN2" => 2,
                 _ => return Err(FrameError("the channel name is unknown")),
             };
+            // The second field is the type. Only 1 is not one byte a point:
+            // the lowest and the highest sample of each stretch.
+            let pairs = preamble.split(',').nth(1).map(str::trim) == Some("1");
             let preamble =
                 Preamble::parse(preamble).ok_or(FrameError("a preamble is not valid"))?;
             channels.push(FrameChannel {
                 channel,
                 preamble,
                 points: Vec::new(),
+                highs: Vec::new(),
             });
+            paired.push(pairs);
         }
-        let total: usize = channels.iter().map(|c| c.preamble.points).sum();
+        let total: usize = channels
+            .iter()
+            .zip(&paired)
+            .map(|(c, &pairs)| c.preamble.points * if pairs { 2 } else { 1 })
+            .sum();
         if rest.len() != total {
             return Err(FrameError(
                 "the number of points does not match the preambles",
             ));
         }
-        for channel in &mut channels {
-            let (points, after) = rest.split_at(channel.preamble.points);
-            channel.points = points.to_vec();
+        for (channel, pairs) in channels.iter_mut().zip(paired) {
+            let count = channel.preamble.points;
+            let (points, after) = rest.split_at(if pairs { 2 * count } else { count });
+            if pairs {
+                channel.points = points.iter().step_by(2).copied().collect();
+                channel.highs = points.iter().skip(1).step_by(2).copied().collect();
+            } else {
+                channel.points = points.to_vec();
+            }
             rest = after;
         }
         Ok(Self { sequence, channels })
@@ -179,6 +201,18 @@ mod tests {
         assert_eq!(second.points, [103, 10, 10, 78]);
         assert_eq!(second.preamble.volts(103), 0.0);
         assert_eq!(second.preamble.volts(78), -1.0);
+    }
+
+    #[test]
+    fn lowest_and_highest_of_stretches() {
+        let frame = Frame::parse(
+            b"7,2\nCHAN1,0,1,2,1,1e-5,0,0,1,0,128\nCHAN2,0,0,3,1,1e-5,0,0,1,0,128\n\x01\x09\x02\x08abc",
+        )
+        .unwrap();
+        assert_eq!(frame.channels[0].points, [1, 2]);
+        assert_eq!(frame.channels[0].highs, [9, 8]);
+        assert_eq!(frame.channels[1].points, *b"abc");
+        assert!(frame.channels[1].highs.is_empty());
     }
 
     #[test]
