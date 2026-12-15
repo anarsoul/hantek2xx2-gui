@@ -107,6 +107,9 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The minimum, maximum and average of the multimeter are the statistics
   that the device keeps. The program counted some readings twice, and one
   that was held again and again. `Reset` restarts them on the device.
+- The spectrum's `Average` no longer starts anew when two captures arrive
+  between two updates of the window, as they do at 50 captures a second and
+  more. Run on a 2C72.
 - With the multimeter, the status bar no longer says that the device's
   keys and screen are locked, which they are not there, and shows no
   capture rate.

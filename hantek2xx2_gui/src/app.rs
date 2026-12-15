@@ -1685,6 +1685,9 @@ impl ScopeApp {
         size.y = (size.y - readout_height).max(100.0);
 
         self.screen_rect = Some(egui::Rect::from_min_size(ui.cursor().min, size));
+        if self.view != View::Spectrum {
+            self.spectrum_averaged = None;
+        }
         match self.view {
             View::Xy => self.xy_view(ui, size, &state, state_color),
             View::Spectrum => {
@@ -2339,6 +2342,9 @@ impl eframe::App for ScopeApp {
             DeviceFunction::AWG => self.awg_view(ui),
             DeviceFunction::Scope => self.scope(ui),
         });
+        if self.settings.function != DeviceFunction::Scope {
+            self.spectrum_averaged = None;
+        }
 
         self.sync();
         self.send_signals();

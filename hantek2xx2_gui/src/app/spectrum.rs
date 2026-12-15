@@ -125,15 +125,16 @@ impl ScopeApp {
             })
         } else if let Some(source) = source {
             // Each capture goes into the mean once, however often it is
-            // drawn. The mean is of one thing and of captures that followed
-            // each other: not of what was before another view was shown.
+            // drawn: one that came together with the next is not drawn and
+            // left out. The mean is of one thing, and not of what was before
+            // another view was shown: that forgets `spectrum_averaged`.
             let made_of = (source.0.channel, source.1.to_bits(), self.math);
             let (last, last_made_of) = averaged.unzip();
             let new = last != Some(self.captures);
             // Nor of what another window made.
             let other = last_made_of != Some(made_of)
                 || (average.count() > 0 && average.window() != self.spectrum_window);
-            if other || (new && last.is_none_or(|last| self.captures != last + 1)) {
+            if other {
                 average.clear();
             }
             if (new || other)
