@@ -5,12 +5,12 @@ An oscilloscope program for the Hantek 2xx2 handheld oscilloscopes (2C42,
 [hantek2xx2-fw](https://github.com/anarsoul/hantek2xx2-fw), on Linux, macOS
 and Windows, built with [egui](https://github.com/emilk/egui).
 
-> **Work in progress.** The program connects to a scope with the open
-> firmware, found by its USB IDs as a serial port, and shows its signals.
-> This document still describes the program that this one is derived from,
-> [hanteker](https://github.com/hkoosha/hanteker), which controls a scope
-> with Hantek's own firmware. The sections on connecting, on the device's
-> keys will change.
+The program is derived from
+[hanteker](https://github.com/hkoosha/hanteker), which controls a scope
+with Hantek's own firmware. This one needs the open firmware.
+
+> The pictures of the PDM stream below were taken with hanteker: some
+> controls have other names and places now.
 
     cargo run --release -p hantek2xx2_gui
 
@@ -68,14 +68,18 @@ serial number is remembered by its serial port. If that oscilloscope is
 not plugged in, `Connect` takes the first oscilloscope found. The tooltip
 of `Connect` shows what it will connect to, and the tooltip of the device
 name shows the serial port or the address of the connection.
- `Scope`,
-`Multimeter` and `Generator` in the toolbar switch the device's function.
 
-If settings are changed with the device's own keys afterwards, the program
-picks them up when its window gets the focus or the pointer. The device
-does not report such changes by itself: it has to be asked. It also
-ignores the first key pressed after each question, so asking all the time
-would make its keys unusable.
+`Scope`, `Multimeter` and `Generator` in the toolbar switch the device's
+function.
+
+**The USB port is not isolated from the inputs** of the oscilloscope and
+of the multimeter. Do not measure a circuit that has another ground
+potential than the computer while the USB cable is connected.
+
+The device's own keys work while the program is connected, except while
+it captures, see [Capturing](#capturing). The device does not report a
+setting changed with its keys by itself: the program asks for the settings
+when its window gets the focus or the pointer, and shows them then.
 
 When there is no device, after `Disconnect`, or when the device is
 unplugged, the last capture stays on the screen with dimmed traces, to
@@ -99,9 +103,10 @@ signals.
 function, `Run` reads the multimeter instead, see
 [Multimeter](#multimeter).
 
-While running, the device is locked: its keys and screen are off. It then
-does nothing but answer the program, and sends captures about a hundred
-times faster. `Stop` unlocks the device. The scope itself keeps
+While running, the device is in its remote mode: its keys are locked,
+except the power key, and its screen shows `Remote control is active.` in
+place of the traces. The device then sends captures faster, up to about
+60 per second. `Stop` ends the remote mode. The scope itself keeps
 running, and its screen shows the signal again. An error that stops the
 capture does the same.
 
@@ -114,9 +119,10 @@ the same when the trigger mode is `Single`. While running, `Single` stops
 after the next capture. While a single capture is pending, `Stop` cancels
 it.
 
-The device is unlocked when the program exits, also when it is ended by a
-signal, by Ctrl-C or by closing its terminal. If the program is killed in a
-way it cannot handle, the device stays locked: connecting again unlocks it.
+The remote mode ends when the program exits, also when it is ended by a
+signal, by Ctrl-C or by closing its terminal: the device leaves it when
+the serial port is closed. If the device still shows `Remote control is
+active.` with no program connected, press any key on it.
 
 ### Slow time bases
 
@@ -132,18 +138,26 @@ faster time base turns it off.
 
 ### Auto
 
-`Auto` lets the device find settings that show the signal, like the Auto
-key on the device. The device takes about 15 seconds for this and does not
-respond in the meantime. `Auto` is available only while the scope is
-stopped.
+`Auto` lets the device find the V/div, the position, the time base and the
+trigger for the signals at its inputs, like the `Auto` key on the device.
+The device takes up to 4 seconds for this and does not respond in the
+meantime. A channel without a signal keeps its settings, and if no
+enabled channel has a signal, nothing changes. `Auto` is available only
+while capturing is stopped.
 
 ## Multimeter
 
-![The multimeter: a reading with minimum, maximum and average](screenshots/multimeter.png)
+![The multimeter of the virtual device: a reading with minimum, maximum and average](screenshots/multimeter.png)
 
-With the device in the `Multimeter` function, `Run` reads the multimeter.
-The reading is shown with its minimum, maximum and average; `Reset`
-restarts these statistics.
+With the device in the `Multimeter` function, the row at the top chooses
+what it measures: `AC A`, `DC A`, `AC mA`, `DC mA`, `DC mV`, `DC V`,
+`AC V`, `Capacitance`, `Resistance`, `Continuity` or `Diode`. `Run` reads
+the multimeter. The reading is shown as the device's screen shows it, four
+digits with the unit, with its minimum, maximum and average below;
+`Reset` restarts these statistics.
+
+The device's keys and screen are not locked while the multimeter is read.
+A measurement chosen with the device's keys is taken over here.
 
 ## Keyboard shortcuts
 
@@ -201,10 +215,14 @@ voltages of both channels; in `Spectrum`, the frequency and the level.
 
 ### Samples and interpolation
 
-Below 500 ns/div the device does not sample any faster: one sample every
-4 ns (250 MSa/s). The faster the time base, the fewer samples on the
-screen, down to fifteen at 5 ns/div. Each sample is marked with a dot when
-they are far enough apart.
+A capture has 3072 samples for each channel. At 1 µs/div and slower,
+1200 of them are on the screen, 100 per division, and the rest lie beyond
+its edges. At 500 ns/div the device samples at 200 MSa/s, and below that
+it does not sample any faster than one sample every 4 ns (250 MSa/s). The
+faster the time base, the fewer samples on the screen, down to fifteen at
+5 ns/div. With both channels enabled, each channel has half the rate at
+500 ns/div and faster. Each sample is marked with a dot when they are far
+enough apart.
 
 With `Smooth` on, the curve between the samples is drawn with sin(x)/x
 interpolation, which reconstructs the signal exactly if it had no content
@@ -380,7 +398,8 @@ capture:
 The spectrum shows the levels of the frequencies in a capture of the trace
 chosen with `Source`, up to the Nyquist frequency (half the sample rate), in
 dBV (dB relative to 1 V RMS; plain dB for the math product). It is
-computed from all 1200 samples of the capture. The highest peak is marked
+computed from all 3072 samples of the capture, those beyond the edges of
+the screen included. The highest peak is marked
 and shown in the corner of the graph, updated three times a second as an
 average, like the measurements.
 
@@ -401,7 +420,7 @@ the whole spectrum.
   as a burst.
 
 There are no other windows: what they improve is below what a capture of
-eight bits and 1200 samples can show.
+eight bits and 3072 samples can show.
 
 The vertical scale is 5, 10 or 20 dB/div. A finer scale would show nothing more,
 since a capture has eight bits: from its largest sine down to one step is
@@ -470,7 +489,13 @@ produce, computed the way the device computes it: it is not a measurement.
 `Output` shows whether the device's output is on, and turns it `On` or
 `Off`.
 
-![The Generator tab, without a device](screenshots/generator.png)
+The waveforms are `Square`, `Ramp`, `Sine` and `Trapezoid`, up to 10 MHz,
+1 MHz, 25 MHz and 5 MHz. The output stays within ±2.5 V: the amplitude
+and the offset together cannot exceed it. The output keeps its state when
+the device is switched to another function, so the scope can measure the
+generator's signal.
+
+![The Generator tab with the virtual device: a trapezoid of 25 kHz](screenshots/generator.png)
 
 ## Saved settings and presets
 

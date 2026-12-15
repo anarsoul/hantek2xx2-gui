@@ -59,14 +59,25 @@ of the protocol of Hantek's firmware is left in the library.
   MCP server: each setting set and read back the same, amplitude and
   offset changed together both ways, the state of the output as the
   device tells it, and the signal captured on CH2 of the scope.
-- `hantek2xx2_gui/README.md` still describes the program as it was, under a
-  note that says so: the sections on connecting, on the device's keys and
-  on `Auto` are of Hantek's firmware.
+- `hantek2xx2_gui/README.md` describes the program as it is. Of its
+  pictures, those of the multimeter and of the generator are of the
+  virtual device. The five of the PDM stream (`time.png`, `graded.png`,
+  `spectrum.png`, `spectrum-5us.png`, `spectrum-10us.png`) are still of
+  hanteker, under a note that says so.
 
 What is to come:
 
 1. On a device with a generator: the `Generator` tab.
-2. The README of the GUI, with its screenshots.
+2. The five pictures of the PDM stream in the README of the GUI, taken
+   anew on a device with the stream of 4 Mbit/s on CH1, in a window of
+   1280 by 830, and the note on them taken out. As they were: CH1 at
+   2 V/div, x10, DC, `Limit` on, trigger on CH1, rising, 1.2 V, `Auto`,
+   the horizontal position at -4 div. `time.png`: 500 ns/div, `Retain`
+   5 s, `Time cursors` on a bit, 500 ns apart. `graded.png`: the same
+   with `Graded`. `spectrum.png`: `Spectrum`, 2 us/div, `Average` 16.
+   `spectrum-5us.png`, `spectrum-10us.png`: the same at 5 and 10 us/div.
+   What the README says of the stream at each time base is to be read
+   against the new pictures.
 3. What the firmware has and the GUI does not use: the single sweep,
    hold, relative and the statistics of the multimeter, the bandwidth
    limit as the device tells it for a model. Not `WAV:MEAS?`: it
