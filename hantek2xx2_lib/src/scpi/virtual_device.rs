@@ -31,7 +31,7 @@ use crate::models::VirtualSignal;
 
 /// What `*IDN?` says of the firmware.
 const FIRMWARE_VERSION: &str = "0.1.0";
-const SERIAL: &str = "VIRTUAL0000000000";
+const SERIAL: &str = "VIRTUAL000000000-70";
 /// The longest `SYST:KEY` holds a key, in ms.
 const KEY_HOLD_MS: i64 = 10_000;
 /// What SCPI has for a reading that is more than the range holds.
@@ -99,6 +99,16 @@ impl Function {
             Self::AcA => "CURR:AC",
             Self::DcMa => "MCUR:DC",
             Self::AcMa => "MCUR:AC",
+        }
+    }
+
+    /// The unit of the reading, as `SYST:DMM:READ?` names it.
+    fn unit(self) -> &'static str {
+        match self {
+            Self::DcV | Self::AcV | Self::DcMv | Self::Diode => "V",
+            Self::Resistance | Self::Continuity => "Ohm",
+            Self::Capacitance => "F",
+            Self::DcA | Self::AcA | Self::DcMa | Self::AcMa => "A",
         }
     }
 
@@ -269,6 +279,10 @@ enum Cmd {
     Scale,
     Offset,
     Probe,
+    Limit,
+    TriggerForce,
+    Shown,
+    RemoteMode,
     TimeScale,
     TimeOffset,
     SampleRate,
@@ -321,7 +335,7 @@ enum Cmd {
 /// The headers, in the order of the firmware: the first that fits is
 /// taken. The capitals are the short form; `#` is where the number of a
 /// channel goes.
-const COMMANDS: [(&str, Cmd); 93] = [
+const COMMANDS: [(&str, Cmd); 98] = [
     ("*IDN", Cmd::Idn),
     ("*RST", Cmd::Rst),
     ("*CLS", Cmd::Cls),
@@ -341,6 +355,11 @@ const COMMANDS: [(&str, Cmd); 93] = [
     ("CHANnel#:SCALe", Cmd::Scale),
     ("CHANnel#:OFFSet", Cmd::Offset),
     ("CHANnel#:PROBe", Cmd::Probe),
+    ("CHANnel#:BWLimit", Cmd::Limit),
+    ("TFORce", Cmd::TriggerForce),
+    ("TRIGger:FORCe", Cmd::TriggerForce),
+    ("SYSTem:DMM:READing", Cmd::Shown),
+    ("SYSTem:REMote", Cmd::RemoteMode),
     ("TIMebase:SCALe", Cmd::TimeScale),
     ("TIMebase:MAIN:SCALe", Cmd::TimeScale),
     ("TIMebase:OFFSet", Cmd::TimeOffset),
@@ -448,8 +467,11 @@ type Reply = Result<Option<Vec<u8>>, i16>;
 /// What a command waits for before the next one is executed.
 enum Wait {
     Until(Instant),
-    /// A single sweep to be over.
-    Sweep,
+    /// A single sweep to be over, or with `heard`, something to be
+    /// sent meanwhile.
+    Sweep {
+        heard: bool,
+    },
     /// The next reading of the multimeter, or the time to be up.
     Reading {
         frames: u32,
@@ -620,6 +642,8 @@ impl VirtualScpi {
         self.waiting = None;
         self.replies.clear();
         self.replied = false;
+        // Closing the port ends the remote mode.
+        self.scope.remote = false;
     }
 
     /// Seconds of the signals at `now`.
@@ -947,8 +971,22 @@ impl VirtualScpi {
         self.advance(now);
         let settings = self.scope.settings;
         match (cmd, query) {
-            (Cmd::Idn, true) => text(format!("hantek2xx2-fw,2xx2,{SERIAL},{FIRMWARE_VERSION}")),
+            // The model: D with a generator, and 4 or 7 for 40 MHz or
+            // 70 MHz, which only the end of the serial number tells,
+            // `-40` or `-70`; `x` if there is none.
+            (Cmd::Idn, true) => {
+                let letter = if self.has_generator { 'D' } else { 'C' };
+                let digit = match SERIAL.rsplit_once('-') {
+                    Some((_, "40")) => '4',
+                    Some((_, "70")) => '7',
+                    _ => 'x',
+                };
+                text(format!(
+                    "hantek2xx2-fw,2{letter}{digit}2,{SERIAL},{FIRMWARE_VERSION}"
+                ))
+            }
             (Cmd::Rst, false) => {
+                self.scope.remote = false;
                 self.wave_source = 0;
                 self.wave_start = 1;
                 self.wave_stop = DEPTH;
@@ -979,11 +1017,15 @@ impl VirtualScpi {
                 text((errors | events).to_string())
             }
             (Cmd::Opc, _) => {
-                self.wait(Wait::Sweep, Then::OperationComplete, query);
+                // Something the program sends meanwhile ends the wait of
+                // `*OPC?`, whose reply it waits for: the way out if no
+                // trigger comes. What follows `*OPC` is what it holds
+                // back.
+                self.wait(Wait::Sweep { heard: query }, Then::OperationComplete, query);
                 Ok(None)
             }
             (Cmd::Wai, false) => {
-                self.wait(Wait::Sweep, Then::Nothing, query);
+                self.wait(Wait::Sweep { heard: false }, Then::Nothing, query);
                 Ok(None)
             }
             (Cmd::Error, true) => {
@@ -1105,6 +1147,69 @@ impl VirtualScpi {
                 .map(|()| None)
             }
             (Cmd::Probe, true) => text(settings.channels[channel(n)?].probe().to_string()),
+            // As a Rigol DS1000Z has it, `20M` and `OFF`, and `ON` too.
+            (Cmd::Limit, false) => {
+                let arg = value()?;
+                let on = arg.eq_ignore_ascii_case("20M") || on_off(arg)?;
+                let channel = channel(n)?;
+                self.set_scope(now, None, |new| {
+                    new.channels[channel].limit = on;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::Limit, true) => word(if settings.channels[channel(n)?].limit {
+                "20M"
+            } else {
+                "OFF"
+            }),
+            (Cmd::TriggerForce, false) => {
+                self.advance(now);
+                let secs = self.secs(now);
+                if self.suspended() || !self.scope.force(secs) {
+                    return Err(CONFLICT);
+                }
+                Ok(None)
+            }
+            (Cmd::RemoteMode, false) => {
+                self.advance(now);
+                self.scope.remote = on_off(value()?)?;
+                Ok(None)
+            }
+            (Cmd::RemoteMode, true) => flag(self.scope.remote),
+            // The digits, how many of them are after the decimal point,
+            // the power of ten of the prefix, the unit and what else the
+            // screen shows, with spaces between.
+            (Cmd::Shown, true) => {
+                if self.meter.reading(now).is_none() {
+                    return Err(NO_DATA);
+                }
+                let function = self.meter.function;
+                let shown = function.display();
+                let digits = match shown.digits {
+                    Some(_) if self.meter.relative => "0".to_string(),
+                    Some(digits) => digits.to_string(),
+                    None => "OL".to_string(),
+                };
+                let flags = [
+                    (shown.current == Some((0, 2)), "DC"),
+                    (shown.current == Some((0, 3)), "AC"),
+                    (true, "AUTO"),
+                    (self.meter.hold, "HOLD"),
+                    (self.meter.relative, "REL"),
+                    (function == Function::Diode, "DIOD"),
+                    (function == Function::Continuity, "CONT"),
+                ];
+                let flags: Vec<&str> = flags.iter().filter(|f| f.0).map(|f| f.1).collect();
+                text(format!(
+                    "{},{},{},{},{}",
+                    digits,
+                    shown.decimals,
+                    shown.prefix,
+                    function.unit(),
+                    flags.join(" ")
+                ))
+            }
             (Cmd::TimeScale, false) => {
                 let ps = number(value()?, &TIME, -12)?;
                 if ps <= 0 {
@@ -1602,13 +1707,24 @@ impl VirtualScpi {
 
     /// Whether what a command waits for is there, and if not, when to
     /// look again at the latest.
+    /// No single sweep is being taken.
+    fn swept(&self) -> bool {
+        let single = self.scope.settings.trigger.sweep == Sweep::Single;
+        !(self.scope.running && single) || self.suspended()
+    }
+
+    /// Something was sent after the line that is being executed.
+    fn heard(&self) -> bool {
+        let line_ends = self.units.iter().position(Option::is_none);
+        !self.line.is_empty() || line_ends.is_some_and(|at| at + 1 < self.units.len())
+    }
+
     fn waited(&mut self, wait: &Wait, now: Instant) -> Result<(), Instant> {
         match *wait {
             Wait::Until(until) if now >= until => Ok(()),
             Wait::Until(until) => Err(until),
-            Wait::Sweep => {
-                let single = self.scope.settings.trigger.sweep == Sweep::Single;
-                if !(self.scope.running && single) || self.suspended() {
+            Wait::Sweep { heard } => {
+                if self.swept() || heard && self.heard() {
                     return Ok(());
                 }
                 // When the capture is complete, if it has its trigger.
@@ -1672,8 +1788,13 @@ impl VirtualScpi {
                 match then {
                     Then::Nothing => {}
                     Then::Finish(result) => self.finish(result, query),
-                    Then::OperationComplete if query => self.answer(b"1"),
-                    Then::OperationComplete => self.esr |= ESR_OPERATION_COMPLETE,
+                    Then::OperationComplete if query => {
+                        self.answer(if self.swept() { b"1" } else { b"0" });
+                    }
+                    Then::OperationComplete if self.swept() => {
+                        self.esr |= ESR_OPERATION_COMPLETE;
+                    }
+                    Then::OperationComplete => {}
                     Then::Fresh { than, frame } => {
                         let result = match self.fresh(now, than) {
                             Some(Ok(())) if frame => self.frame(now),

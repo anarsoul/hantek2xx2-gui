@@ -90,7 +90,7 @@ fn tells_what_it_is() {
     let mut scpi = scope();
     assert_eq!(
         scpi.query("*IDN?").unwrap(),
-        "hantek2xx2-fw,2xx2,VIRTUAL0000000000,0.1.0"
+        "hantek2xx2-fw,2D72,VIRTUAL000000000-70,0.1.0"
     );
     assert!(scpi.query_bool("SYST:AWG:PRES?").unwrap());
     assert_eq!(scpi.query("SYST:MODE?").unwrap(), "SCOP");
@@ -389,15 +389,33 @@ fn waits_for_a_trigger() {
     assert_eq!(scpi.query("TRIG:STAT?").unwrap(), "WAIT");
     assert_eq!(code(scpi.query_block("WAV:DATA?")), -230);
 
-    // `*OPC?` does not time out by itself: the port is opened anew.
+    // `*OPC?` does not time out by itself. A line that is sent meanwhile
+    // ends it, and is executed then.
     scpi.command("SING").unwrap();
     scpi.set_timeout(Duration::from_millis(100));
     assert!(matches!(scpi.query("*OPC?"), Err(ScpiError::Timeout)));
+    scpi.set_timeout(TIMEOUT);
+    assert_eq!(scpi.query("STOP;TRIG:STAT?").unwrap(), "0");
+    assert_eq!(scpi.query("").unwrap(), "STOP");
+    // `*WAI` holds back what follows: the port is opened anew.
+    scpi.command("SING").unwrap();
+    scpi.send("*WAI").unwrap();
+    scpi.set_timeout(Duration::from_millis(100));
+    assert!(matches!(scpi.query("TRIG:STAT?"), Err(ScpiError::Timeout)));
     scpi.port_mut().reopen();
     scpi.discard_input(Duration::from_millis(10)).unwrap();
     scpi.set_timeout(TIMEOUT);
     scpi.command("STOP").unwrap();
     assert_eq!(scpi.query("TRIG:STAT?").unwrap(), "STOP");
+
+    // A capture without a trigger, when asked for: not while stopped.
+    assert_eq!(code(scpi.command("TFOR")), -221);
+    scpi.command("TRIG:SWE NORM;RUN").unwrap();
+    scpi.command("TFOR").unwrap();
+    assert_eq!(scpi.query_frame_within(TIMEOUT).unwrap().channels.len(), 1);
+    assert_eq!(scpi.query("TRIG:STAT?").unwrap(), "AUTO");
+    scpi.command("SING;TRIG:FORC").unwrap();
+    assert_eq!(scpi.query("*OPC?").unwrap(), "1");
 
     // An auto sweep captures without a trigger, and says so: not at
     // once, on a device `WAIT` was seen after 0.5 s and `AUTO` after 1 s.
@@ -888,4 +906,48 @@ fn frames() {
     // Stopped, the capture of before is still held.
     scpi.command("STOP").unwrap();
     assert_eq!(scpi.query_frame_within(TIMEOUT).unwrap(), before);
+}
+
+#[test]
+fn what_came_later() {
+    let mut scpi = scope();
+    // The bandwidth limit, as a Rigol names it.
+    assert_eq!(scpi.query("CHAN1:BWL?").unwrap(), "OFF");
+    scpi.command("CHAN1:BWL 20M").unwrap();
+    assert_eq!(scpi.query("CHAN1:BWL?;CHAN2:BWL?").unwrap(), "20M;OFF");
+    scpi.command("CHAN1:BWL OFF;CHAN2:BWL ON").unwrap();
+    assert_eq!(scpi.query("CHAN1:BWL?;CHAN2:BWL?").unwrap(), "OFF;20M");
+    assert_eq!(code(scpi.command("CHAN1:BWL 10M")), -224);
+
+    // The remote mode ends with `*RST` and with the port.
+    assert_eq!(scpi.query("SYST:REM?").unwrap(), "0");
+    scpi.command("SYST:REM ON").unwrap();
+    assert_eq!(scpi.query("SYST:REM?").unwrap(), "1");
+    scpi.port_mut().reopen();
+    assert_eq!(scpi.query("SYST:REM?").unwrap(), "0");
+    scpi.command("SYST:REM ON;*RST").unwrap();
+    assert_eq!(scpi.query("SYST:REM?;CHAN2:BWL?").unwrap(), "0;OFF");
+
+    // The reading of the multimeter as its screen has it.
+    assert_eq!(scpi.query("*IDN?").unwrap().split(',').nth(1), Some("2D72"));
+    assert_eq!(code(scpi.query_text("SYST:DMM:READ?")), -230);
+    scpi.command("CONF:MVOL:DC;SYST:MODE DMM").unwrap();
+    assert_eq!(scpi.query("READ?").unwrap(), "1.25e-01");
+    assert_eq!(scpi.query("SYST:DMM:READ?").unwrap(), "1250,1,-3,V,DC AUTO");
+    scpi.command("SYST:DMM:HOLD ON").unwrap();
+    assert_eq!(
+        scpi.query("SYST:DMM:READ?").unwrap(),
+        "1250,1,-3,V,DC AUTO HOLD"
+    );
+    scpi.command("SYST:DMM:HOLD OFF;CONF:CONT").unwrap();
+    scpi.query("READ?").unwrap();
+    assert_eq!(
+        scpi.query("SYST:DMM:READ?").unwrap(),
+        "OL,1,0,Ohm,AUTO CONT"
+    );
+    let mut without = connect(VirtualScpi::without_generator());
+    assert_eq!(
+        without.query("*IDN?").unwrap().split(',').nth(1),
+        Some("2C72")
+    );
 }

@@ -40,10 +40,15 @@ pub(crate) const PROBES: [i32; 4] = [1, 10, 100, 1000];
 
 /// Up to where the inputs let a signal through.
 const BANDWIDTH_HZ: f64 = 70e6;
+/// And with the bandwidth limit of a channel on.
+const LIMITED_HZ: f64 = 20e6;
 /// How long the scope takes to start again after a capture. The firmware
 /// shows one every 33 ms at the most.
 const RESTART_SECS: f64 = 0.01;
 const SHOWN_EVERY_SECS: f64 = 0.033;
+/// In the remote mode it draws no traces: seen on a device, 45 frames a
+/// second at 100 us/div and faster.
+const REMOTE_RESTART_SECS: f64 = 0.02;
 /// How long an auto sweep waits for a trigger before it captures without
 /// one. The FPGA decides that, and the firmware has no number for it.
 /// Seen on a device at 1 ms/div: `TRIG:STAT?` answers `WAIT` 0.5 s after
@@ -138,6 +143,8 @@ pub(crate) struct Input {
     pub position: i8,
     /// The attenuation of the probe, as an index of `PROBES`.
     pub probe: u8,
+    /// The bandwidth limit of 20 MHz.
+    pub limit: bool,
 }
 
 impl Input {
@@ -216,6 +223,7 @@ impl Settings {
                 scale: 5,
                 position: 0,
                 probe: 0,
+                limit: false,
             },
             Input {
                 on: false,
@@ -223,6 +231,7 @@ impl Settings {
                 scale: 5,
                 position: 0,
                 probe: 0,
+                limit: false,
             },
         ],
         timebase: timebase::START,
@@ -547,6 +556,8 @@ struct Acquisition {
     /// is taken: the scan and the roll. And which of its reads that was.
     shown: Option<Capture>,
     part: u64,
+    /// Since when it is to be taken without a trigger: `TFOR`.
+    forced: Option<f64>,
 }
 
 pub(crate) struct Scope {
@@ -566,6 +577,9 @@ pub(crate) struct Scope {
     last: f64,
     /// The last capture was taken without a trigger.
     untriggered: bool,
+    /// The remote mode: the traces are not drawn, and a capture is read
+    /// as soon as it is complete.
+    pub remote: bool,
     /// For the noise.
     random: u64,
 }
@@ -584,12 +598,14 @@ impl Scope {
                 triggered: None,
                 shown: None,
                 part: 0,
+                forced: None,
             },
             held: None,
             state: State::Waiting,
             sequence: 0,
             last: now,
             untriggered: false,
+            remote: false,
             random: 0x9e37_79b9_7f4a_7c15,
         }
     }
@@ -612,7 +628,17 @@ impl Scope {
             triggered: None,
             shown: None,
             part: 0,
+            forced: None,
         };
+    }
+
+    /// Has the acquisition that runs take its capture without a trigger.
+    /// False while the scope is stopped.
+    pub(crate) fn force(&mut self, now: f64) -> bool {
+        if self.running && self.acquisition.forced.is_none() {
+            self.acquisition.forced = Some(now);
+        }
+        self.running
     }
 
     pub(crate) fn run(&mut self, now: f64) {
@@ -681,7 +707,12 @@ impl Scope {
                 } else {
                     (-1.0, phase - 0.5)
                 };
-                let left = (-TAU * BANDWIDTH_HZ * since / signal.frequency.max(1e-9)).exp();
+                let bandwidth = if settings.channels[channel].limit {
+                    LIMITED_HZ
+                } else {
+                    BANDWIDTH_HZ
+                };
+                let left = (-TAU * bandwidth * since / signal.frequency.max(1e-9)).exp();
                 offset + signal.amplitude / 2.0 * level * (1.0 - 2.0 * left)
             }
             VirtualWaveform::Generator => output.at(secs) - if ac { output.mean() } else { 0.0 },
@@ -823,8 +854,11 @@ impl Scope {
                 let give_up = armed + patience;
                 let from = self.acquisition.searched.max(armed);
                 let to = if auto { now.min(give_up) } else { now };
+                let forced = self.acquisition.forced.map(|at| at.max(armed));
+                let to = forced.map_or(to, |at| to.min(at));
                 let found = match self.crossing(&settings, from, to, output) {
                     Some(at) => Some((at, true)),
+                    None if forced.is_some_and(|at| now >= at) => forced.map(|at| (at, false)),
                     None if auto && now >= give_up => Some((give_up, false)),
                     None => None,
                 };
@@ -857,8 +891,11 @@ impl Scope {
                         self.running = false;
                         self.state = State::Stopped;
                     } else {
-                        let next = (complete + RESTART_SECS)
-                            .max(self.acquisition.began + SHOWN_EVERY_SECS);
+                        let next = if self.remote {
+                            complete + REMOTE_RESTART_SECS
+                        } else {
+                            (complete + RESTART_SECS).max(self.acquisition.began + SHOWN_EVERY_SECS)
+                        };
                         self.restart(now.max(next).min(now + SHOWN_EVERY_SECS));
                     }
                 } else if settings.timebase >= timebase::SCAN_FROM {
