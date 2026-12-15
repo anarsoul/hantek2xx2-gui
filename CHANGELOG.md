@@ -31,6 +31,11 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The virtual device is a scope with the open firmware: 500 mV/div and a
   trigger level of 1 V after it is connected.
 - The `Settings` window shows the version of the device's firmware.
+- At 100 ms/div and slower the trace is drawn while the device captures
+  it, in place of a count of the seconds until the capture is complete.
+  Roll mode, turned on with the device's keys, is shown as such.
+- A capture has all 3072 samples of the device's memory, and the
+  spectrum is computed from all of them.
 
 ### Removed
 

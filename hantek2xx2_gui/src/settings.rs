@@ -18,14 +18,6 @@ pub const NUM_CHANNELS: usize = 2;
 pub const V_DIVS: f32 = 8.0;
 /// Horizontal divisions on the screen of the device.
 pub const H_DIVS: f32 = 12.0;
-/// Captured samples per horizontal division, down to the time base at which
-/// the device samples as fast as it can: see [`samples_per_div`].
-pub const SAMPLES_PER_DIV: usize = 100;
-/// The time between two samples at the time bases too fast for
-/// [`SAMPLES_PER_DIV`], in seconds: 250 million samples per second.
-const FASTEST_SAMPLE_SECS: f64 = 4e-9;
-/// The slowest of these time bases is below this many seconds per division.
-const FASTEST_SAMPLED_SECS: f64 = 500e-9;
 /// Device units per division, for offsets and trigger level.
 pub const UNITS_PER_DIV: f32 = 25.0;
 
@@ -55,6 +47,8 @@ pub struct Settings {
     pub trigger_mode: TriggerMode,
     /// Trigger level, in divisions from screen centre.
     pub trigger_level_div: f32,
+    /// The roll mode, as the device tells it: not set from here.
+    pub roll: bool,
 }
 
 impl Default for Settings {
@@ -76,6 +70,7 @@ impl Default for Settings {
             trigger_slope: TriggerSlope::Rising,
             trigger_mode: TriggerMode::Auto,
             trigger_level_div: 0.0,
+            roll: false,
         }
     }
 }
@@ -154,6 +149,7 @@ impl Settings {
             self.trigger_mode = v;
         }
         take_units(&mut self.trigger_level_div, raw.trigger_level, V_DIVS / 2.0);
+        self.roll = raw.roll;
     }
 
     pub fn enabled_channels(&self) -> Vec<usize> {
@@ -560,35 +556,6 @@ pub fn probe_factor(probe: &Probe) -> f32 {
     }
 }
 
-/// Captured samples per horizontal division at a time base.
-///
-/// Below 500 ns per division the device can not sample any faster. It still
-/// sends as many samples, around the centre of the screen, of which fewer and
-/// fewer are on the screen: one and a quarter per division at 5 ns.
-pub fn samples_per_div(scale: &TimeScale) -> f32 {
-    let secs = scale.secs_per_div();
-    if secs < FASTEST_SAMPLED_SECS {
-        (secs / FASTEST_SAMPLE_SECS) as f32
-    } else {
-        SAMPLES_PER_DIV as f32
-    }
-}
-
-/// Samples the device takes for a capture: more than the screen shows.
-const MEMORY_SAMPLES: f64 = 3072.0;
-
-/// What a capture takes the device on top of the sampling.
-const CAPTURE_OVERHEAD_SECS: f64 = 0.25;
-
-/// How long the device takes for a capture at a time base, as measured from
-/// 1 ms to 500 ms per division. It fills all of its memory before it hands
-/// out anything, two and a half screens of it, and nothing of a capture can
-/// be had before it is complete.
-pub fn capture_secs(scale: &TimeScale) -> f64 {
-    let secs_per_sample = scale.secs_per_div() / samples_per_div(scale) as f64;
-    MEMORY_SAMPLES * secs_per_sample + CAPTURE_OVERHEAD_SECS
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -739,14 +706,6 @@ mod tests {
     }
 
     #[test]
-    fn capture_times() {
-        // Measured: 1.8 s, 3.3 s and 15.4 s.
-        assert!((capture_secs(&TimeScale::ms50) - 1.786).abs() < 1e-3);
-        assert!((capture_secs(&TimeScale::ms100) - 3.322).abs() < 1e-3);
-        assert!((capture_secs(&TimeScale::ms500) - 15.61).abs() < 1e-3);
-    }
-
-    #[test]
     fn follow_stopped() {
         let channel = RawChannelSettings {
             enabled: true,
@@ -765,6 +724,7 @@ mod tests {
             trigger_slope: 0,
             trigger_mode: 0,
             trigger_level: 100,
+            roll: false,
         };
         let mut settings = Settings::default();
         settings.apply_raw(&raw);
@@ -781,14 +741,5 @@ mod tests {
         raw.running = true;
         settings.follow_raw(&raw);
         assert!(settings.channels[1].enabled);
-    }
-
-    #[test]
-    fn sample_rates() {
-        assert_eq!(samples_per_div(&TimeScale::s1), 100.0);
-        assert_eq!(samples_per_div(&TimeScale::ns500), 100.0);
-        assert_eq!(samples_per_div(&TimeScale::ns200), 50.0);
-        assert_eq!(samples_per_div(&TimeScale::ns50), 12.5);
-        assert_eq!(samples_per_div(&TimeScale::ns5), 1.25);
     }
 }

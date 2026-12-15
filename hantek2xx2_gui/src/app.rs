@@ -13,10 +13,10 @@ use remote::Remote;
 
 use crate::analysis::{self, Math, MathOp, Spectrum, SpectrumAverage, Volts, Window};
 use crate::device::{
-    Acquire, AcquireMode, Applied, Command, DeviceHandle, Event, TestSignal, default_signals,
+    self, AcquireMode, Applied, Command, DeviceHandle, Event, TestSignal, default_signals,
 };
 use crate::export::{self, Saved};
-use crate::format::{format_math, format_scale, format_si, format_volts, format_wait, pretty_unit};
+use crate::format::{format_math, format_scale, format_si, format_volts, pretty_unit};
 use crate::histogram::Histogram;
 use crate::measure::{self, Measure};
 use crate::retain::{self, Retain, Retained};
@@ -24,8 +24,7 @@ use crate::screen::{
     self, CHANNEL_COLORS, Graph, GraphLine, MATH_CHANNEL, Marker, Over, ScreenInfo, Trace,
 };
 use crate::settings::{
-    Action, AwgSettings, H_DIVS, NUM_CHANNELS, SAMPLES_PER_DIV, Settings, UNITS_PER_DIV, V_DIVS,
-    capture_secs, probe_factor, samples_per_div,
+    Action, AwgSettings, H_DIVS, NUM_CHANNELS, Settings, UNITS_PER_DIV, V_DIVS, probe_factor,
 };
 use crate::state::State;
 
@@ -54,13 +53,6 @@ const IDLE_COLOR: Color32 = Color32::from_rgb(0x90, 0x98, 0xa0);
 /// old mode or its values for a moment. Only later a different mode means it
 /// was changed on the device, and only later readings count for statistics.
 const DMM_MODE_SETTLE: Duration = Duration::from_millis(1500);
-
-/// A capture that takes the device this long or longer gets its progress
-/// shown.
-const SLOW_CAPTURE_SECS: f64 = 1.0;
-
-/// A slow capture this much late is taken to wait for its trigger.
-const OVERDUE_SECS: f64 = 1.5;
 
 /// How long the window gets to close by itself when the program is told to
 /// end with a signal.
@@ -190,11 +182,9 @@ pub struct ScopeApp {
     auto_setting: bool,
 
     mode: AcquireMode,
-    sent_acquire: Option<Acquire>,
+    sent_acquire: Option<AcquireMode>,
     waiting: bool,
-    /// Since when the device is at the capture that comes next, and at
-    /// which time base, as far as known here: it does not tell.
-    capture_since: Instant,
+    /// The time base of the captures that were looked at for aliasing.
     capture_scale: TimeScale,
 
     traces: Vec<Trace>,
@@ -438,7 +428,6 @@ impl ScopeApp {
             mode: AcquireMode::Stop,
             sent_acquire: None,
             waiting: false,
-            capture_since: Instant::now(),
             capture_scale: TimeScale::ms1,
             traces: Vec::new(),
             measures: state.measures.clone(),
@@ -696,8 +685,15 @@ impl ScopeApp {
                         continue;
                     }
                     self.traces_applied = capture.applied;
-                    self.traces =
-                        screen::decode(&capture, samples_per_div(&self.settings.time_scale));
+                    self.traces = screen::decode(
+                        &capture.frame,
+                        self.settings.time_scale.secs_per_div(),
+                        self.settings.time_offset_div,
+                        self.settings.roll,
+                    );
+                    // Of a capture that is still taken its parts come, each
+                    // with what the one before had: only the whole counts.
+                    let whole = self.settings.roll || device::complete(&capture.frame);
                     self.captures += 1;
                     self.aliased_lately = if self
                         .traces
@@ -708,7 +704,7 @@ impl ScopeApp {
                     } else {
                         self.aliased_lately.saturating_sub(1)
                     };
-                    if self.retain != Retain::Off {
+                    if whole && self.retain != Retain::Off {
                         self.keep_retained();
                         let math = self.math_trace();
                         self.retained.add(
@@ -721,12 +717,11 @@ impl ScopeApp {
                         );
                         self.retained_changed = true;
                     }
-                    if self.gathers() {
+                    if whole && self.gathers() {
                         self.keep_histogram();
                         self.add_to_histogram();
                     }
                     self.waiting = false;
-                    self.capture_since = Instant::now();
                     self.rate_count += 1;
                 }
                 Event::Waiting => self.waiting = true,
@@ -735,7 +730,7 @@ impl ScopeApp {
                     self.mode = AcquireMode::Stop;
                     self.waiting = false;
                     if let Some(sent) = &mut self.sent_acquire {
-                        sent.mode = AcquireMode::Stop;
+                        *sent = AcquireMode::Stop;
                     }
                 }
                 Event::Error(message) => {
@@ -852,20 +847,14 @@ impl ScopeApp {
         // reading that capture starts it again: left to itself, Run would
         // go on and on. It is to end after the one capture then.
         let single = self.settings.trigger_mode == TriggerMode::Single;
-        let acquire = Acquire {
-            mode: match self.mode {
-                _ if dmm => AcquireMode::Stop,
-                AcquireMode::Run if single => AcquireMode::Single,
-                mode => mode,
-            },
-            channels: self.settings.enabled_channels(),
-            // The whole screen of the device.
-            samples: H_DIVS as usize * SAMPLES_PER_DIV,
+        let acquire = match self.mode {
+            _ if dmm => AcquireMode::Stop,
+            AcquireMode::Run if single => AcquireMode::Single,
+            mode => mode,
         };
         if self.sent_acquire.as_ref() != Some(&acquire) {
-            self.device.send(Command::Acquire(acquire.clone()));
+            self.device.send(Command::Acquire(acquire));
             self.sent_acquire = Some(acquire);
-            self.capture_since = Instant::now();
         }
     }
 
@@ -1626,24 +1615,11 @@ impl ScopeApp {
         if self.capture_scale != settings.time_scale {
             self.capture_scale = settings.time_scale.clone();
             self.aliased_lately = 0;
-            self.capture_since = Instant::now();
         }
         let (state, state_color) = match (&self.link, self.mode, self.waiting) {
             (Link::Connected(_), AcquireMode::Stop, _) => ("STOP".to_owned(), ERROR_COLOR),
             (Link::Connected(_), _, waiting) => {
-                // At the slow time bases the device has nothing to give for
-                // a long time, trigger or not: tell how far it is.
-                let takes = capture_secs(&settings.time_scale);
-                let elapsed = self.capture_since.elapsed().as_secs_f64();
-                if takes >= SLOW_CAPTURE_SECS && elapsed < takes + OVERDUE_SECS {
-                    ui.ctx().request_repaint_after(Duration::from_millis(250));
-                    let state = format!(
-                        "RUN    {} of {}",
-                        format_wait(elapsed.min(takes)),
-                        format_wait(takes)
-                    );
-                    (state, OK_COLOR)
-                } else if waiting {
+                if waiting {
                     ("WAIT".to_owned(), WARN_COLOR)
                 } else {
                     ("RUN".to_owned(), OK_COLOR)

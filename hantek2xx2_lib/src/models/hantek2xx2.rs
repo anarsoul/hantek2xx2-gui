@@ -17,7 +17,7 @@ use crate::device::cfg::{
 };
 use crate::instrument::{self, DmmFunction, Instrument, InstrumentError, Mode, TimeMode, Waveform};
 use crate::models::VirtualSignal;
-use crate::scpi::{ScpiError, VirtualScpi};
+use crate::scpi::{Frame, ScpiError, VirtualScpi};
 use crate::serial::{SerialPort, USB_PRODUCT_ID, USB_VENDOR_ID};
 
 const NUM_CHANNELS: usize = 2;
@@ -32,9 +32,6 @@ const UNITS_PER_DIV: f64 = 25.0;
 /// level, and as one of the trigger in time.
 const MIDDLE: f64 = 100.0;
 const TIME_MIDDLE: f64 = 150.0;
-/// A sample in the middle of the screen is 128 as the firmware sends it,
-/// and was 130 with Hantek's firmware, which the GUI still counts from.
-const SAMPLE_SHIFT: u8 = 2;
 /// The errors of the firmware this layer knows what to do with.
 const NO_DATA: i32 = -230;
 const HARDWARE_MISSING: i32 = -241;
@@ -116,6 +113,9 @@ pub struct RawScopeSettings {
     pub trigger_slope: u8,
     pub trigger_mode: u8,
     pub trigger_level: u8,
+    /// The roll mode: the newest sample is at the right edge of the
+    /// screen, whatever the place of the trigger.
+    pub roll: bool,
 }
 
 /// The generator settings, as read from the device. Whether its output is
@@ -619,11 +619,9 @@ impl Hantek2xx2 {
 
     // ================================================================ CAPTURE
 
-    /// The part of a new capture that the screen shows, `total` bytes: for
-    /// two channels a sample of the first, one of the second, and so on.
-    /// `None` if the device has no capture that was not read yet, or one
-    /// of other channels, or of too little of the screen yet.
-    pub fn try_capture(&mut self, total: usize) -> Result<Option<Vec<u8>>> {
+    /// A capture that was not read yet, or what there is of one: see
+    /// [`Instrument::frame`]. `None` if the device has none.
+    pub fn try_frame(&mut self) -> Result<Option<Frame>> {
         // Asked first, not waited for with the frame: that takes as long
         // as a capture does, half a minute at 1 s/div.
         let sequence = self.instrument.sequence()?;
@@ -636,45 +634,11 @@ impl Hantek2xx2 {
             Err(error) => return Err(error),
         };
         self.sequence = Some(frame.sequence);
-        let channels = frame.channels.len();
-        if channels == 0 || !total.is_multiple_of(channels) {
-            return Ok(None);
-        }
-        let samples = total / channels;
-        let preamble = frame.channels[0].preamble;
-        let points = preamble.points;
-        if preamble.x_increment <= 0.0 {
-            return Ok(None);
-        }
-        // The samples around the middle of the screen. In the roll mode
-        // the newest is at its right edge.
-        let first = if (preamble.seconds(points)).abs() < preamble.x_increment / 2.0
-            && self.instrument.scope_settings()?.time_mode == TimeMode::Roll
-        {
-            points as i64 - samples as i64
-        } else {
-            let offset = self.instrument.time_offset()?;
-            let middle = ((offset - preamble.x_origin) / preamble.x_increment).round() as i64;
-            middle - samples as i64 / 2
-        };
-        if first < 0 || first as usize + samples > points {
-            return Ok(None);
-        }
-        let first = first as usize;
-        let mut data = vec![0; total];
-        for (n, channel) in frame.channels.iter().enumerate() {
-            let Some(shown) = channel.points.get(first..first + samples) else {
-                return Ok(None);
-            };
-            for (to, &sample) in data.iter_mut().skip(n).step_by(channels).zip(shown) {
-                *to = sample.saturating_add(SAMPLE_SHIFT);
-            }
-        }
-        Ok(Some(data))
+        Ok(Some(frame))
     }
 
     /// Takes the capture that the device holds now for read: the next
-    /// that [`Self::try_capture`] gives is newer.
+    /// that [`Self::try_frame`] gives is newer.
     pub fn skip_held_capture(&mut self) -> Result<()> {
         self.sequence = Some(self.instrument.sequence()?);
         Ok(())
@@ -735,6 +699,7 @@ impl Hantek2xx2 {
                 instrument::Sweep::Single => 2,
             },
             trigger_level: level.clamp(0.0, 200.0) as u8,
+            roll: settings.time_mode == TimeMode::Roll,
         })
     }
 

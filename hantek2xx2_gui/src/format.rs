@@ -7,18 +7,6 @@ use hantek2xx2_lib::device::cfg::{Probe, Scale};
 
 use crate::settings::probe_factor;
 
-/// A time to wait, the way one says it: "15 s", "5 min 07 s", "4 h 16 min".
-pub fn format_wait(secs: f64) -> String {
-    let secs = secs.max(0.0).round() as u64;
-    if secs < 60 {
-        format!("{} s", secs)
-    } else if secs < 3600 {
-        format!("{} min {:02} s", secs / 60, secs % 60)
-    } else {
-        format!("{} h {:02} min", secs / 3600, secs % 3600 / 60)
-    }
-}
-
 /// Turns the library's identifier-like names (`mv500`, `us20`) into `500 mV`,
 /// `20 µs`.
 pub fn pretty_unit(value: &impl Display) -> String {
@@ -197,12 +185,5 @@ mod tests {
         assert_eq!(format_scale(&Scale::mv500, &Probe::X100), "50 V");
         assert_eq!(format_scale(&Scale::v1, &Probe::X1000), "1 kV");
         assert_eq!(format_scale(&Scale::v10, &Probe::X1000), "10 kV");
-    }
-
-    #[test]
-    fn waits() {
-        assert_eq!(format_wait(15.4), "15 s");
-        assert_eq!(format_wait(307.2), "5 min 07 s");
-        assert_eq!(format_wait(15360.25), "4 h 16 min");
     }
 }

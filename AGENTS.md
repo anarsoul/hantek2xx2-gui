@@ -32,18 +32,18 @@ layer that is to go:
 - `Hantek2xx2` (`models/hantek2xx2.rs`), which the GUI uses, is a layer
   over `Instrument` with the methods and types the GUI had for Hantek's
   firmware: settings as steps (`device/cfg.rs`) and as places on the
-  screen (`RawScopeSettings`), a capture as the 1200 samples around the
-  middle of the screen, a sample in the middle being 130. What Hantek's
+  screen (`RawScopeSettings`). A capture it gives as the `Frame` of
+  `Instrument`, when the device has another one. What Hantek's
   firmware had and this one has not is there as something that does
   nothing: `read_keys`, `reset_capture_state`. `set_remote_control` is the remote mode. It is
   there to keep the GUI running while the GUI is moved to `Instrument`,
   not to build on.
 - With it the GUI was run on a 2C72: the test signal at 200 us/div, 56
   captures a second, and the device left as it was found.
-- The layer shows a capture only when it is complete where the screen
-  shows it: at 100 ms/div and slower nothing is seen until then, and the
-  roll mode shows nothing until the screen is full. `Instrument::frame`
-  has the parts; the GUI is to show them.
+- The worker sends frames as they come, the parts of a capture at
+  100 ms/div and slower too, and `screen::decode` places them by their
+  preambles and the time base and position the GUI has. The GUI cannot
+  set the roll mode yet: it shows it when the device is in it.
 - The single sweep of the device is not used: the GUI takes one capture
   and stops.
 - The worker still does what Hantek's firmware needed and may not be
@@ -55,11 +55,10 @@ layer that is to go:
 
 What is to come, each a change of its own:
 
-1. `settings.rs` and the controls on the types of `instrument` and on
-   volts and seconds; the steps of V/div and of the time base stay lists,
-   in the GUI. The worker (`device.rs`) on `Instrument`, with frames as
-   they come: all 3072 points, their preambles, the parts of a slow
-   capture and of the roll.
+1. `settings.rs` and the worker (`device.rs`) on `Instrument` and its
+   types: what `Hantek2xx2` works out of steps and places goes to
+   `settings.rs`, which knows V/div without asking. The steps of V/div
+   and of the time base stay lists, in the GUI. The roll mode.
 2. The multimeter and the generator on `dmm_reading` and
    `generator_settings`.
 3. `Hantek2xx2`, `device/cfg.rs` and `device/usb.rs` go. The README of

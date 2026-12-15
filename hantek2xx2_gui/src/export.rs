@@ -133,8 +133,7 @@ pub fn save(
 mod tests {
     use super::*;
     use crate::analysis::{MathOp, Volts, math};
-    use crate::device::Capture;
-    use crate::screen::decode;
+    use crate::screen::{decode, test_frame};
     use hantek2xx2_lib::device::cfg::{Scale, TimeScale};
 
     #[test]
@@ -150,15 +149,8 @@ mod tests {
         settings.channels[1].offset_div = -1.0;
 
         // Channel 1 at the centre of the screen, channel 2 a division up.
-        let data: Vec<u8> = (0..2400)
-            .map(|i| if i % 2 == 0 { 130 } else { 155 })
-            .collect();
-        let capture = Capture {
-            channels: vec![1, 2],
-            data,
-            applied: 0,
-        };
-        let traces = decode(&capture, 100.0);
+        let frame = test_frame(&[(1, vec![128; 1200]), (2, vec![153; 1200])], 100.0);
+        let traces = decode(&frame, 1.0, 0.0, false);
         let text = csv(&traces, &settings, None);
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 1201);

@@ -9,10 +9,12 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use hantek2xx2_lib::device::cfg::DeviceFunction;
+use hantek2xx2_lib::instrument::DEPTH;
 use hantek2xx2_lib::models::hantek2xx2::{
     AwgReadback, DmmDigit, DmmReading, Hantek2xx2, Hantek2xx2Error, RawScopeSettings, model_name,
 };
 use hantek2xx2_lib::models::{VirtualSignal, VirtualWaveform};
+use hantek2xx2_lib::scpi::Frame;
 use log::{debug, warn};
 
 use crate::settings::Action;
@@ -21,6 +23,10 @@ const USB_TIMEOUT: Duration = Duration::from_millis(1000);
 /// Pause between attempts while the device has nothing captured. Short:
 /// asking whether it has is one short line and its reply.
 const WAIT_DELAY: Duration = Duration::from_millis(4);
+/// How long the device may have no capture before the window is told that
+/// it waits. More than the quarter of a second between the parts of a slow
+/// capture.
+const WAITING_AFTER: Duration = Duration::from_millis(600);
 /// Pause between multimeter readings; the meter itself updates a few times
 /// per second.
 const DMM_POLL: Duration = Duration::from_millis(200);
@@ -51,15 +57,6 @@ pub enum AcquireMode {
     Single,
 }
 
-#[derive(Clone, PartialEq, Debug)]
-pub struct Acquire {
-    pub mode: AcquireMode,
-    /// 1-based channel numbers.
-    pub channels: Vec<usize>,
-    /// Samples per channel.
-    pub samples: usize,
-}
-
 /// The square that a device without a generator puts out instead.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct TestSignal {
@@ -80,7 +77,7 @@ pub enum Command {
     Signal(usize, VirtualSignal),
     Disconnect,
     Apply(Vec<Action>),
-    Acquire(Acquire),
+    Acquire(AcquireMode),
     /// Keep reading the multimeter, with the device locked, or stop that.
     Dmm(bool),
     /// Read the function and the settings back from the device.
@@ -90,12 +87,21 @@ pub enum Command {
 }
 
 pub struct Capture {
-    /// 1-based channel numbers the data was captured for.
-    pub channels: Vec<usize>,
-    /// Raw bytes, as returned by the device.
-    pub data: Vec<u8>,
+    /// The channels that were on, each with its points and what turns
+    /// them into volts and seconds. At 100 ms/div and slower, and in the
+    /// roll mode, it is what there is of the capture so far.
+    pub frame: Frame,
     /// The changes carried out before it was asked for.
     pub applied: Applied,
+}
+
+/// Whether a frame is a capture and not a part of one that is still
+/// taken: it has all the points.
+pub fn complete(frame: &Frame) -> bool {
+    frame
+        .channels
+        .iter()
+        .all(|channel| channel.points.len() >= DEPTH)
 }
 
 /// How many [`Command::Apply`] the worker had carried out when it read
@@ -259,11 +265,13 @@ struct Worker {
     done: Arc<AtomicBool>,
     ctx: egui::Context,
     device: Option<Hantek2xx2>,
-    acquire: Acquire,
+    acquire: AcquireMode,
     /// Settings were changed and not read back yet.
     readback_pending: bool,
     /// [`Event::Waiting`] was sent, and no capture since.
     told_waiting: bool,
+    /// When the last capture came, or when it was begun to wait for one.
+    capture_at: Instant,
     /// [`Command::Apply`] carried out so far, one for each sent.
     applied: Applied,
     /// When to read the function and the settings back if nothing else does.
@@ -347,13 +355,10 @@ impl Worker {
             done,
             ctx,
             device: None,
-            acquire: Acquire {
-                mode: AcquireMode::Stop,
-                channels: Vec::new(),
-                samples: 0,
-            },
+            acquire: AcquireMode::Stop,
             readback_pending: false,
             told_waiting: false,
+            capture_at: Instant::now(),
             applied: 0,
             next_poll: Instant::now(),
             locked: false,
@@ -387,13 +392,16 @@ impl Worker {
     /// Tells the window that the device has no capture for it yet: once,
     /// not every time it is asked, for each event has the window drawn anew.
     fn tell_waiting(&mut self) {
-        if !self.told_waiting && self.emit_news(Event::Waiting) {
+        if !self.told_waiting
+            && self.capture_at.elapsed() >= WAITING_AFTER
+            && self.emit_news(Event::Waiting)
+        {
             self.told_waiting = true;
         }
     }
 
     fn acquiring(&self) -> bool {
-        self.device.is_some() && self.acquire.mode != AcquireMode::Stop
+        self.device.is_some() && self.acquire != AcquireMode::Stop
     }
 
     fn run(mut self) {
@@ -513,9 +521,10 @@ impl Worker {
             Command::Acquire(acquire) => {
                 debug!("acquire: {:?}", acquire);
                 self.told_waiting = false;
-                let was = self.acquire.mode;
+                self.capture_at = Instant::now();
+                let was = self.acquire;
                 self.acquire = acquire;
-                let result = match (was, self.acquire.mode) {
+                let result = match (was, self.acquire) {
                     (AcquireMode::Stop, AcquireMode::Run | AcquireMode::Single) => {
                         self.begin_acquiring()
                     }
@@ -731,12 +740,12 @@ impl Worker {
         self.dmm = false;
         self.has_generator = None;
         self.readback_pending = false;
-        if self.acquire.mode != AcquireMode::Stop
+        if self.acquire != AcquireMode::Stop
             && let Err(error) = self.end_acquiring()
         {
             debug!("can not restore the scope: {}", error);
         }
-        self.acquire.mode = AcquireMode::Stop;
+        self.acquire = AcquireMode::Stop;
         self.firmware.clear();
         if let Some(mut device) = self.device.take() {
             // Give the device its keys and its screen back. Even if it was
@@ -775,7 +784,7 @@ impl Worker {
     fn fail(&mut self, error: Hantek2xx2Error) {
         let was_acquiring = self.acquiring();
         let gone = error.is_device_gone();
-        self.acquire.mode = AcquireMode::Stop;
+        self.acquire = AcquireMode::Stop;
         self.emit(Event::Error(error.to_string()));
         // The device stays locked until it is told otherwise. An I/O error is taken for an unplugged
         // device, but it may still be there: if it is gone, this fails at
@@ -802,43 +811,37 @@ impl Worker {
             return;
         };
 
-        let total = self.acquire.channels.len() * self.acquire.samples;
-        if total == 0 {
-            self.acquire.mode = AcquireMode::Stop;
-            self.emit(Event::Error(
-                "no channel is enabled: enable at least one".to_string(),
-            ));
-
-            self.emit(Event::AcquireStopped);
-            if let Err(error) = self.end_acquiring() {
-                self.fail(error);
-            }
-            return;
-        }
-
         let started = Instant::now();
-        let result = device.try_capture(total);
-        debug!("capture of {} bytes took {:?}", total, started.elapsed());
+        let result = device.try_frame();
+        debug!("reading a frame took {:?}", started.elapsed());
         match result {
             Ok(None) => {
                 self.tell_waiting();
                 thread::sleep(WAIT_DELAY);
             }
-            Ok(Some(data)) => {
+            // Nothing of it yet.
+            Ok(Some(frame)) if frame.channels.iter().all(|it| it.points.is_empty()) => {
+                self.tell_waiting();
+                thread::sleep(WAIT_DELAY);
+            }
+            Ok(Some(frame)) => {
+                // A single capture is over when it is complete: until then
+                // its parts are shown as they come.
+                let last = self.acquire == AcquireMode::Single && complete(&frame);
                 let capture = Event::Capture(Capture {
-                    channels: self.acquire.channels.clone(),
-                    data,
+                    frame,
                     applied: self.applied,
                 });
                 // The one capture that was asked for is not to be lost.
-                if self.acquire.mode == AcquireMode::Single {
+                if last {
                     self.emit(capture);
                 } else {
                     self.emit_news(capture);
                 }
                 self.told_waiting = false;
-                if self.acquire.mode == AcquireMode::Single {
-                    self.acquire.mode = AcquireMode::Stop;
+                self.capture_at = Instant::now();
+                if last {
+                    self.acquire = AcquireMode::Stop;
                     self.emit(Event::AcquireStopped);
                     // A single capture is one to look at: the scope is not
                     // to go on by itself, whatever it did before.
@@ -870,9 +873,17 @@ mod tests {
 
     /// The events of the worker up to the first that is `last`.
     fn events_until(handle: &DeviceHandle, last: impl Fn(&Event) -> bool) -> Vec<Event> {
+        events_within(handle, 5, last)
+    }
+
+    fn events_within(
+        handle: &DeviceHandle,
+        secs: u64,
+        last: impl Fn(&Event) -> bool,
+    ) -> Vec<Event> {
         let since = Instant::now();
         let mut events = Vec::new();
-        while since.elapsed() < Duration::from_secs(5) {
+        while since.elapsed() < Duration::from_secs(secs) {
             for event in handle.poll() {
                 let done = last(&event);
                 events.push(event);
@@ -882,15 +893,18 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(2));
         }
-        panic!("the worker did not send what was waited for");
+        let captures = events
+            .iter()
+            .filter(|event| matches!(event, Event::Capture(_)))
+            .count();
+        panic!(
+            "the worker did not send what was waited for, but {} events, {captures} captures",
+            events.len()
+        );
     }
 
     fn acquire(mode: AcquireMode) -> Command {
-        Command::Acquire(Acquire {
-            mode,
-            channels: vec![1],
-            samples: 1200,
-        })
+        Command::Acquire(mode)
     }
 
     #[test]
@@ -913,13 +927,13 @@ mod tests {
             let Some(Event::Capture(capture)) = events.last() else {
                 unreachable!();
             };
-            assert_eq!(
-                (capture.channels.as_slice(), capture.data.len()),
-                (&[1][..], 1200)
-            );
+            let [channel] = capture.frame.channels.as_slice() else {
+                panic!("not one channel");
+            };
+            assert_eq!((channel.channel, channel.points.len()), (1, 3072));
             // The sine of channel 1, 1 V at 500 mV/div: two divisions.
-            let highest = capture.data.iter().max().unwrap();
-            assert!(highest.abs_diff(180) <= 3, "{highest}");
+            let highest = channel.points.iter().max().unwrap();
+            assert!(highest.abs_diff(178) <= 3, "{highest}");
         }
         handle.send(acquire(AcquireMode::Stop));
         // What is changed is read back, and takes effect on the captures.
@@ -936,6 +950,37 @@ mod tests {
         };
         assert_eq!(settings.channels[0].scale, 7);
         assert!(settings.running);
+    }
+
+    #[test]
+    fn slow_capture_comes_in_parts() {
+        let (handle, _) = virtual_scope();
+        handle.send(Command::Signal(
+            0,
+            VirtualSignal {
+                frequency: 2.0,
+                ..VirtualSignal::default_of(1)
+            },
+        ));
+        handle.send(Command::Apply(vec![Box::new(|device| {
+            device.set_time_scale(hantek2xx2_lib::device::cfg::TimeScale::ms100)
+        })]));
+        handle.send(acquire(AcquireMode::Single));
+        let events = events_within(&handle, 15, |event| matches!(event, Event::AcquireStopped));
+        let points: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Capture(capture) => Some(capture.frame.channels[0].points.len()),
+                _ => None,
+            })
+            .collect();
+        // Parts of it, each longer than the one before, then all of it.
+        assert!(points.len() > 2, "{points:?}");
+        assert!(
+            points.windows(2).all(|pair| pair[0] <= pair[1]),
+            "{points:?}"
+        );
+        assert!(points[0] < 3072 && points.ends_with(&[3072]), "{points:?}");
     }
 
     #[test]
@@ -959,7 +1004,12 @@ mod tests {
             .collect();
         assert_eq!(captures.len(), 1);
         // Nothing on the channel but noise.
-        assert!(captures[0].data.iter().all(|it| it.abs_diff(130) <= 3));
+        assert!(
+            captures[0].frame.channels[0]
+                .points
+                .iter()
+                .all(|it| it.abs_diff(128) <= 3)
+        );
         // The scope is left stopped after the one capture.
         handle.send(Command::Sync);
         let events = events_until(&handle, |event| matches!(event, Event::Settings(..)));

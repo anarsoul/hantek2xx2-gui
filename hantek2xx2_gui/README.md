@@ -7,7 +7,6 @@ and Windows, built with [egui](https://github.com/emilk/egui).
 
 > **Work in progress.** The program connects to a scope with the open
 > firmware, found by its USB IDs as a serial port, and shows its signals.
-> At 100 ms/div and slower a capture is shown only when it is complete.
 > This document still describes the program that this one is derived from,
 > [hanteker](https://github.com/hkoosha/hanteker), which controls a scope
 > with Hantek's own firmware. The sections on connecting, on the device's
@@ -89,10 +88,11 @@ way it cannot handle, the device stays locked: connecting again unlocks it.
 
 ### Slow time bases
 
-At slow time bases a capture takes a long time: the device first fills its
-whole memory, two and a half screens, and sends nothing until it is done.
-That is 15 seconds at 500 ms/div and half a minute at 1 s/div. The screen
-shows the progress of the capture.
+At 100 ms/div and slower a capture takes seconds. The trace is drawn
+from the left while the device captures it, four times per second.
+Measurements, `Retain` and `Histogram` use a slow capture only when it is
+complete. In roll mode, which is turned on with the device's keys, the
+newest sample is at the right edge of the screen.
 
 ### Auto
 
