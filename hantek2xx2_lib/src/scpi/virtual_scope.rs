@@ -78,6 +78,10 @@ pub(crate) mod timebase {
     /// Below 1 us/div one channel that is on alone is sampled twice as
     /// fast.
     pub(crate) const INTERLEAVED_BELOW: u8 = 7;
+    /// The first of the time bases whose clock is not the fastest:
+    /// 500 ns/div. With the limit of the sample rate the faster ones have
+    /// its clock.
+    pub(crate) const FAST_BELOW: u8 = 6;
 
     fn index(index: u8) -> usize {
         (index as usize).min(COUNT - 1)
@@ -204,6 +208,9 @@ pub(crate) struct Settings {
     /// Time base, as `timebase` counts them: 16 is 1 ms/div.
     pub timebase: u8,
     pub roll: bool,
+    /// The sample rate is limited to 200 MSa/s with one channel on and
+    /// to 100 MSa/s with two, where it is 250 MSa/s and 125 MSa/s.
+    pub rate_limit: bool,
     pub xy: bool,
     pub trigger: Trigger,
     /// Where the trigger is on the screen, in columns right of the
@@ -236,6 +243,7 @@ impl Settings {
         ],
         timebase: timebase::START,
         roll: false,
+        rate_limit: false,
         xy: false,
         trigger: Trigger {
             source: 0,
@@ -269,7 +277,13 @@ impl Settings {
 
     /// Time from one sample of a channel to the next in ps.
     pub(crate) fn sample_period(&self) -> u64 {
-        timebase::sample_period(self.timebase, self.interleaved())
+        // The time base whose clock the ADC has.
+        let clock = if self.rate_limit {
+            self.timebase.max(timebase::FAST_BELOW)
+        } else {
+            self.timebase
+        };
+        timebase::sample_period(clock, self.interleaved())
     }
 
     fn sample_secs(&self) -> f64 {

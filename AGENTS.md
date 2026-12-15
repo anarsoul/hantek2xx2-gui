@@ -265,8 +265,10 @@ read from the firmware is a guess and marked so in its comments: how long
 an auto sweep waits for a trigger, which capture is held before a scan
 has its trigger, what `AUT` chooses. Do not make the client or the GUI
 rely on those. `WAV:MEAS?` and `MEAS:ITEM?` of the firmware are not in
-the virtual device: this program measures the samples itself. It was last
-compared with the firmware at its commit `93536d1`.
+the virtual device: this program measures the samples itself. Its
+`WAV:RAW?` answers what `WAV:DATA?` does: it has no corrections to leave
+out. It was last
+compared with the firmware at its commit `488cc5e`.
 
 `comments.md` and `responses.md`, where they lie in the repository, are
 letters between the session of this program and the one of the firmware:

@@ -310,3 +310,28 @@ fn generator() {
     assert_eq!(code(without.set_waveform(Waveform::Sine)), -241);
     assert!(without.errors().unwrap().is_empty());
 }
+
+#[test]
+fn limit_of_the_sample_rate() {
+    let mut scope = device(true);
+    scope.set_time_scale(50e-9).unwrap();
+    let fast = scope.scope_settings().unwrap();
+    assert!(!fast.sample_rate_limit);
+    assert_eq!(fast.sample_rate, 250e6);
+    scope.set_sample_rate_limit(true).unwrap();
+    let limited = scope.scope_settings().unwrap();
+    assert!(limited.sample_rate_limit);
+    assert_eq!(limited.sample_rate, 200e6);
+    // The points of a frame are as far apart.
+    let frame = scope.frame().unwrap();
+    assert_eq!(frame.channels[0].preamble.x_increment, 5e-9);
+    // Two channels share the ADC.
+    scope.set_channel_on(2, true).unwrap();
+    assert_eq!(scope.scope_settings().unwrap().sample_rate, 100e6);
+    scope.set_sample_rate_limit(false).unwrap();
+    assert_eq!(scope.scope_settings().unwrap().sample_rate, 125e6);
+    // A time base that is not as fast is as it was.
+    scope.set_sample_rate_limit(true).unwrap();
+    scope.set_time_scale(1e-6).unwrap();
+    assert_eq!(scope.scope_settings().unwrap().sample_rate, 100e6);
+}

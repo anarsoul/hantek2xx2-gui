@@ -287,6 +287,8 @@ enum Cmd {
     TimeOffset,
     SampleRate,
     Depth,
+    RateLimit,
+    RawData,
     Roll,
     TimeMode,
     Sweep,
@@ -335,7 +337,7 @@ enum Cmd {
 /// The headers, in the order of the firmware: the first that fits is
 /// taken. The capitals are the short form; `#` is where the number of a
 /// channel goes.
-const COMMANDS: [(&str, Cmd); 98] = [
+const COMMANDS: [(&str, Cmd); 100] = [
     ("*IDN", Cmd::Idn),
     ("*RST", Cmd::Rst),
     ("*CLS", Cmd::Cls),
@@ -365,6 +367,7 @@ const COMMANDS: [(&str, Cmd); 98] = [
     ("TIMebase:OFFSet", Cmd::TimeOffset),
     ("TIMebase:MAIN:OFFSet", Cmd::TimeOffset),
     ("ACQuire:SRATe", Cmd::SampleRate),
+    ("ACQuire:SRATe:LIMit", Cmd::RateLimit),
     ("ACQuire:MDEPth", Cmd::Depth),
     ("ACQuire:ROLL", Cmd::Roll),
     ("TIMebase:MODE", Cmd::TimeMode),
@@ -379,6 +382,7 @@ const COMMANDS: [(&str, Cmd); 98] = [
     ("WAVeform:STOP", Cmd::WaveStop),
     ("WAVeform:PREamble", Cmd::Preamble),
     ("WAVeform:DATA", Cmd::Data),
+    ("WAVeform:RAW", Cmd::RawData),
     ("WAVeform:FRAMe", Cmd::Frame),
     ("WAVeform:SEQuence", Cmd::Sequence),
     ("WAVeform:SNAPshot", Cmd::Snap),
@@ -1260,6 +1264,15 @@ impl VirtualScpi {
                 text(Sci(1_000_000_000_000_000_000 / period, -6).to_string())
             }
             (Cmd::Depth, true) => text(DEPTH.to_string()),
+            (Cmd::RateLimit, false) => {
+                let on = on_off(value()?)?;
+                self.set_scope(now, None, |new| {
+                    new.rate_limit = on;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::RateLimit, true) => flag(settings.rate_limit),
             (Cmd::Roll, false) => {
                 let on = on_off(value()?)?;
                 self.set_scope(now, None, |new| set_roll(new, on))
@@ -1413,7 +1426,9 @@ impl VirtualScpi {
                 let (capture, range) = self.waveform(now, self.wave_source)?;
                 text(Self::preamble(&capture, &range, self.wave_source))
             }
-            (Cmd::Data, true) => {
+            // `WAV:RAW?` of the firmware has the bytes without its
+            // corrections. This device has none to leave out.
+            (Cmd::Data | Cmd::RawData, true) => {
                 let (capture, range) = self.waveform(now, self.wave_source)?;
                 Ok(Some(Self::block(&capture.samples[self.wave_source][range])))
             }

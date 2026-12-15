@@ -1,6 +1,7 @@
 //! The presets: the menu of them in the toolbar, and what taking, keeping
 //! and deleting one does.
 
+use crate::settings::RATE_LIMIT_KEY;
 use eframe::egui;
 
 use crate::cfg::DeviceFunction;
@@ -53,8 +54,18 @@ impl ScopeApp {
     }
 
     /// What a preset keeps: the settings of the scope, and how the capture
-    /// is shown.
+    /// is shown. Not what the device keeps for itself, whatever is
+    /// measured.
     pub(super) fn preset_text(&self) -> String {
+        self.settings_text()
+            .lines()
+            .filter(|line| !line.starts_with(RATE_LIMIT_KEY))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    }
+
+    /// The settings of the scope and how the capture is shown, as lines.
+    pub(super) fn settings_text(&self) -> String {
         let view = match self.view {
             View::Time => "time",
             View::Xy => "xy",
@@ -71,6 +82,13 @@ impl ScopeApp {
 
     /// Sets what the lines of a preset have: what they have not stays.
     pub(super) fn take_preset(&mut self, text: &str) {
+        let kept = self.settings.rate_limit;
+        self.take_settings(text);
+        self.settings.rate_limit = kept;
+    }
+
+    /// Sets what the lines have of the settings: what they have not stays.
+    pub(super) fn take_settings(&mut self, text: &str) {
         let mut settings = self.settings.clone();
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {

@@ -290,6 +290,9 @@ pub struct ScopeSettings {
     pub time_mode: TimeMode,
     /// Samples a second.
     pub sample_rate: f64,
+    /// The sample rate is limited to 200 MSa/s with one channel on and to
+    /// 100 MSa/s with two: see [`Instrument::set_sample_rate_limit`].
+    pub sample_rate_limit: bool,
     pub trigger: TriggerSettings,
     pub state: TriggerState,
 }
@@ -651,8 +654,8 @@ impl<T: Read + Write> Instrument<T> {
             });
         }
         let reply = self.query_line(
-            "TIM:SCAL?;TIM:OFFS?;TIM:MODE?;ACQ:SRAT?;TRIG:EDGE:SOUR?;TRIG:EDGE:SLOP?;\
-             TRIG:EDGE:LEV?;TRIG:SWE?;TRIG:STAT?",
+            "TIM:SCAL?;TIM:OFFS?;TIM:MODE?;ACQ:SRAT?;ACQ:SRAT:LIM?;TRIG:EDGE:SOUR?;\
+             TRIG:EDGE:SLOP?;TRIG:EDGE:LEV?;TRIG:SWE?;TRIG:STAT?",
         )?;
         let mut fields = Fields::new(&reply);
         let settings = ScopeSettings {
@@ -661,6 +664,7 @@ impl<T: Read + Write> Instrument<T> {
             time_offset: fields.number()?,
             time_mode: fields.with(TimeMode::parse)?,
             sample_rate: fields.number()?,
+            sample_rate_limit: fields.flag()?,
             trigger: TriggerSettings {
                 source: fields.with(|field| match field {
                     "CHAN1" => Some(1),
@@ -742,6 +746,20 @@ impl<T: Read + Write> Instrument<T> {
     /// on.
     pub fn set_time_mode(&mut self, mode: TimeMode) -> Result<()> {
         self.command(&format!("TIM:MODE {}", mode.word()))
+    }
+
+    /// Limits the sample rate to 200 MSa/s with one channel on and to
+    /// 100 MSa/s with two, or not. Without the limit the scope samples at
+    /// 250 MSa/s and at 125 MSa/s at 200 ns/div and faster, and its ADC
+    /// skips some codes at these rates: flat parts of a signal show
+    /// spikes of 2 or 3 counts. With it these time bases have 20 % fewer
+    /// points. The device keeps the setting when it is turned off.
+    pub fn set_sample_rate_limit(&mut self, on: bool) -> Result<()> {
+        self.command(if on {
+            "ACQ:SRAT:LIM ON"
+        } else {
+            "ACQ:SRAT:LIM OFF"
+        })
     }
 
     pub fn set_trigger_source(&mut self, channel: u8) -> Result<()> {

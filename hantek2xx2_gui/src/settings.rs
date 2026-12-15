@@ -56,6 +56,9 @@ pub struct Settings {
     /// The roll mode: the signal moves across the screen as it comes, and
     /// nothing waits for a trigger. The device has it from 100 ms/div on.
     pub roll: bool,
+    /// The sample rate is limited to 200 MSa/s, where it is 250 MSa/s
+    /// without: a setting that the device keeps, and no part of a preset.
+    pub rate_limit: bool,
 }
 
 impl Default for Settings {
@@ -78,6 +81,7 @@ impl Default for Settings {
             trigger_mode: TriggerMode::Auto,
             trigger_level_div: 0.0,
             roll: false,
+            rate_limit: false,
         }
     }
 }
@@ -96,6 +100,9 @@ fn take_units(div: &mut f32, units: f32, half_span_divs: f32) {
         *div = units / UNITS_PER_DIV - half_span_divs;
     }
 }
+
+/// The name of [`Settings::rate_limit`] among the settings as text.
+pub const RATE_LIMIT_KEY: &str = "sample_rate_limit";
 
 /// The slowest time base without the roll mode is below this.
 pub const ROLL_FROM_SECS: f64 = 0.1;
@@ -184,6 +191,7 @@ impl Settings {
             H_DIVS / 2.0,
         );
         self.roll = read.time_mode == TimeMode::Roll;
+        self.rate_limit = read.sample_rate_limit;
         let source = usize::from(read.trigger.source);
         if (1..=NUM_CHANNELS).contains(&source) {
             self.trigger_source = source;
@@ -235,6 +243,7 @@ impl Settings {
         text += &format!("time_scale={}\n", self.time_scale);
         text += &format!("time_position={}\n", self.time_offset_div);
         text += &format!("time_roll={}\n", self.roll);
+        text += &format!("{RATE_LIMIT_KEY}={}\n", self.rate_limit);
         text += &format!("trigger_source={}\n", self.trigger_source);
         text += &format!("trigger_slope={}\n", self.trigger_slope);
         text += &format!("trigger_mode={}\n", self.trigger_mode);
@@ -282,6 +291,7 @@ impl Settings {
             "time_scale" => set(&mut self.time_scale, value.parse().ok()),
             "time_position" => set(&mut self.time_offset_div, position(value, H_DIVS / 2.0)),
             "time_roll" => set(&mut self.roll, on),
+            RATE_LIMIT_KEY => set(&mut self.rate_limit, on),
             "trigger_source" => set(
                 &mut self.trigger_source,
                 value
@@ -382,6 +392,10 @@ impl Settings {
             }
         }
 
+        if changed!(rate_limit) {
+            let v = self.rate_limit;
+            actions.push(Box::new(move |d| d.set_sample_rate_limit(v)));
+        }
         let secs_per_div = self.time_scale.secs_per_div();
         if changed!(time_scale) {
             actions.push(Box::new(move |d| d.set_time_scale(secs_per_div)));
@@ -715,6 +729,8 @@ mod tests {
         }
         assert!(taken == settings);
         assert_eq!(taken.take("trigger_level", "40"), Some(true));
+        assert_eq!(taken.take(RATE_LIMIT_KEY, "true"), Some(true));
+        assert!(taken.rate_limit);
         assert_eq!(taken.trigger_level_div, V_DIVS / 2.0);
         assert_eq!(taken.take("time_position", "-40"), Some(true));
         assert_eq!(taken.time_offset_div, -H_DIVS / 2.0);
@@ -813,6 +829,7 @@ mod tests {
             time_offset: 0.0,
             time_mode: TimeMode::Main,
             sample_rate: 100e3,
+            sample_rate_limit: false,
             trigger: TriggerSettings {
                 source: 1,
                 slope: instrument::Slope::Rising,
@@ -895,9 +912,13 @@ mod tests {
         settings.apply(&read);
         assert_eq!(settings.trigger_mode, TriggerMode::Single);
         read.time_mode = TimeMode::Roll;
+        read.sample_rate_limit = true;
         read.trigger.sweep = instrument::Sweep::Auto;
         settings.apply(&read);
-        assert!(settings.roll);
+        assert!(settings.roll && settings.rate_limit);
+        let mut other = settings.clone();
+        other.rate_limit = false;
+        assert_eq!(other.diff(Some(&settings)).len(), 1);
         assert_eq!(settings.trigger_mode, TriggerMode::Auto);
     }
 }

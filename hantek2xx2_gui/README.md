@@ -412,6 +412,12 @@ chosen.
 
 `⚙` at the right of the toolbar opens the `Settings` window. `Device`
 shows the connected model and the version of its firmware.
+`Max sample rate` sets the highest sample rate of the device, `250 MSa/s`
+or `200 MSa/s`, which is used at 200 ns/div and faster. At 250 MSa/s the
+ADC skips some codes, and flat parts of a signal show spikes of 2 or 3 LSB.
+At 200 MSa/s these time bases have 20 % fewer samples. With both channels
+enabled, each channel has half the rate. The device keeps this setting when
+it is turned off, and a preset does not change it.
 `Control` turns the MCP server on or off, see [MCP server](#mcp-server).
 `Program` shows the program version; `Copy info` copies it with the
 operating system and the device, for a bug report. Esc closes the window.

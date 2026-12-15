@@ -6,6 +6,15 @@ use eframe::egui::{self, RichText};
 
 use super::{ERROR_COLOR, Link, ScopeApp, VERSION, firmware_told, frequency_control, info};
 
+const RATE_HINT: &str = "Highest sample rate of the device, used at 200 ns/div and faster. At \
+     250 MSa/s the ADC skips some codes: flat parts of a signal show spikes of 2 or 3 LSB. At \
+     200 MSa/s these time bases have 20 % fewer samples. With both channels enabled, each \
+     channel has half the rate. The device keeps this setting when it is turned off.";
+
+fn rate_label(limit: bool) -> &'static str {
+    if limit { "200 MSa/s" } else { "250 MSa/s" }
+}
+
 impl ScopeApp {
     pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
         let device = match &self.link {
@@ -17,6 +26,7 @@ impl ScopeApp {
         let known = self.test_signal_applied.is_some();
         let max = AwgType::Square.max_frequency();
         let signal = &mut self.test_signal;
+        let rate_limit = &mut self.settings.rate_limit;
         let (mcp, remote) = (&mut self.mcp, &self.remote);
         egui::Window::new("Settings")
             .open(&mut self.settings_open)
@@ -41,6 +51,19 @@ impl ScopeApp {
                             None => ui.weak("Not connected"),
                         };
                         ui.end_row();
+                        if device.is_some() {
+                            ui.label("Max sample rate").on_hover_text(RATE_HINT);
+                            egui::ComboBox::from_id_salt("max_sample_rate")
+                                .selected_text(rate_label(*rate_limit))
+                                .show_ui(ui, |ui| {
+                                    for limit in [false, true] {
+                                        ui.selectable_value(rate_limit, limit, rate_label(limit));
+                                    }
+                                })
+                                .response
+                                .on_hover_text(RATE_HINT);
+                            ui.end_row();
+                        }
                         if has_test_signal {
                             let hint = "The square wave the device outputs instead of a \
                                  generator.";

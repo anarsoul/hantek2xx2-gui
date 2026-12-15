@@ -22,6 +22,14 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   serial port, found by its USB IDs, on the simulated device, or on a TCP
   connection to `hantek2xx2_sim`.
 
+- `Max sample rate` in `Settings`: 250 MSa/s or 200 MSa/s as the highest
+  sample rate of the device, at 200 ns/div and faster. At 250 MSa/s the ADC
+  skips some codes. `sample_rate_limit` in the MCP server. Needs firmware
+  with `ACQ:SRAT:LIM`. Run on a 2C72.
+- Lib: `Instrument::set_sample_rate_limit` and
+  `ScopeSettings::sample_rate_limit`, and `ACQ:SRAT:LIM` and `WAV:RAW?` in
+  the virtual device.
+
 ### Changed
 
 - The program is for the open firmware, hantek2xx2-fw, and no longer opens
