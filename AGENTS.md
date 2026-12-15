@@ -41,9 +41,11 @@ of the protocol of Hantek's firmware is left in the library.
 - The single sweep of the device is not used: the GUI takes one capture
   and stops, with the device in the normal sweep. What the device reports
   as normal stays `Single` in the GUI if it was.
+- The worker does not stop the scope, after a single capture neither,
+  and does not put back whether it ran: it starts a scope that is
+  stopped when the GUI begins to capture, and that is all.
 - The worker still does what Hantek's firmware needed and may not be
-  needed now: it asks for the settings every second while it captures,
-  and starts and stops the scope around its captures.
+  needed now: it asks for the settings every second while it captures.
 - The GUI was run on a 2C72, without a display, through the MCP server:
   55 to 59 captures a second at 1 us/div, settings set and read back the
   same, the trigger where it was put, a capture at 100 ms/div drawn in

@@ -73,11 +73,15 @@ function, `Run` reads the multimeter instead, see
 
 While running, the device is locked: its keys and screen are off. It then
 does nothing but answer the program, and sends captures about a hundred
-times faster. `Stop` unlocks the device and leaves the scope running or
-stopped, as it was before `Run`. An error that stops the capture does the
-same.
+times faster. `Stop` unlocks the device. The scope itself keeps
+running, and its screen shows the signal again. An error that stops the
+capture does the same.
 
-`Single` takes one capture and leaves the scope stopped with it. `Run` does
+If the scope was stopped with its `Run/Stop` key, `Run` and `Single` start
+it.
+
+`Single` takes one capture and stops capturing. The program keeps the
+capture, and the scope itself keeps running. `Run` does
 the same when the trigger mode is `Single`. While running, `Single` stops
 after the next capture. While a single capture is pending, `Stop` cancels
 it.

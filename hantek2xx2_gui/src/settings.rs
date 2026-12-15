@@ -434,8 +434,7 @@ impl Settings {
         }
         if changed!(trigger_mode) {
             // The single sweep is not set on the device: one capture is
-            // taken from here and the scope stopped, and the device would
-            // stop under it.
+            // taken from here, and the device would stop under it.
             let v = match self.trigger_mode {
                 TriggerMode::Auto => instrument::Sweep::Auto,
                 TriggerMode::Normal | TriggerMode::Single => instrument::Sweep::Normal,

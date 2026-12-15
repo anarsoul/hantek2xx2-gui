@@ -1280,8 +1280,7 @@ fn tools() -> Value {
         },
         {
             "name": "disconnect",
-            "description": "Releases the device: unlocks it and leaves it running or stopped \
-                as it was.",
+            "description": "Releases the device and unlocks it. The scope itself keeps running.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"timeout_s": timeout},

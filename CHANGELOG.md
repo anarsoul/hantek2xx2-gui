@@ -45,6 +45,10 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and off, and a preset keeps it.
 - A capture has all 3072 samples of the device's memory, and the
   spectrum is computed from all of them.
+- `Stop` and the end of a single capture no longer stop the scope, and
+  `Stop` no longer puts it back to stopped if it was before `Run`: the
+  scope itself keeps running. `Run` and `Single` still start a scope that
+  is stopped.
 
 ### Removed
 

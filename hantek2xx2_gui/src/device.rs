@@ -180,8 +180,7 @@ pub struct DeviceHandle {
 }
 
 impl Drop for DeviceHandle {
-    /// Waits until the device is left in order: out of remote control, the
-    /// scope running or stopped as it was.
+    /// Waits until the device is left in order: out of remote control.
     ///
     /// Not for longer than [`QUIT_TIMEOUT`]: the device does not answer
     /// while it finds its settings, for up to half a minute, and the window
@@ -309,8 +308,6 @@ struct Worker {
     /// The device is locked while acquiring: it leaves its keys and its
     /// screen alone then, and sends captures about a hundred times as fast.
     locked: bool,
-    /// Whether the scope itself was running before acquisition began.
-    was_running: bool,
     /// Whether the device has a generator, if it tells.
     has_generator: Option<bool>,
     /// The version of the firmware of the device.
@@ -393,7 +390,6 @@ impl Worker {
             applied: 0,
             next_poll: Instant::now(),
             locked: false,
-            was_running: true,
             has_generator: None,
             firmware: String::new(),
             dmm: false,
@@ -573,19 +569,17 @@ impl Worker {
         }
     }
 
-    /// Makes sure the scope is running, remembering whether it was, and locks
-    /// the device.
+    /// Locks the device, and starts the scope if it is stopped: it has no
+    /// captures to send else, and its keys are locked from here on.
     fn begin_acquiring(&mut self) -> Result<(), InstrumentError> {
         let Some(device) = self.device.as_mut() else {
             return Ok(());
         };
-        // If the device does not say, take it to have been running: leaving
-        // it running by mistake is the lesser surprise.
-        let running = device
+        // If the device does not say, take it to be running.
+        let stopped = device
             .scope_settings()
-            .map_or(true, |settings| settings.state != TriggerState::Stopped);
-        self.was_running = running;
-        if !running {
+            .is_ok_and(|settings| settings.state == TriggerState::Stopped);
+        if stopped {
             device.run()?;
         }
         set_remote(device, true)?;
@@ -596,27 +590,14 @@ impl Worker {
         Ok(())
     }
 
-    /// Leaves the scope the way it was before acquiring, running or stopped,
-    /// or stopped in any case after a single capture, and unlocked.
+    /// Unlocks the device. The scope goes on running: it is not stopped
+    /// from here, after a single capture neither.
     fn end_acquiring(&mut self) -> Result<(), InstrumentError> {
         let Some(device) = self.device.as_mut() else {
             return Ok(());
         };
-        debug!("leaving the scope running: {}", self.was_running);
-        let restored = if self.was_running {
-            // In another function the scope stands still and is not to be
-            // started: the device refuses that. It was not stopped either.
-            match device.mode() {
-                Ok(Mode::Scope) => device.run(),
-                Ok(_) => Ok(()),
-                Err(error) => Err(error),
-            }
-        } else {
-            device.stop()
-        };
         self.locked = false;
-        device.set_remote(false)?;
-        restored
+        device.set_remote(false)
     }
 
     fn connect(
@@ -739,7 +720,7 @@ impl Worker {
         if self.acquire != AcquireMode::Stop
             && let Err(error) = self.end_acquiring()
         {
-            debug!("can not restore the scope: {}", error);
+            debug!("can not unlock the device: {}", error);
         }
         self.acquire = AcquireMode::Stop;
         self.firmware.clear();
@@ -784,7 +765,7 @@ impl Worker {
         // device, but it may still be there: if it is gone, this fails at
         // once.
         if was_acquiring && let Err(error) = self.end_acquiring() {
-            debug!("can not restore the scope: {}", error);
+            debug!("can not unlock the device: {}", error);
         }
         if gone {
             if let Some(mut device) = self.device.take()
@@ -851,9 +832,6 @@ impl Worker {
                 if last {
                     self.acquire = AcquireMode::Stop;
                     self.emit(Event::AcquireStopped);
-                    // A single capture is one to look at: the scope is not
-                    // to go on by itself, whatever it did before.
-                    self.was_running = false;
                     if let Err(error) = self.end_acquiring() {
                         self.fail(error);
                     }
@@ -992,7 +970,7 @@ mod tests {
     }
 
     #[test]
-    fn single_capture_stops() {
+    fn single_capture_ends() {
         let (handle, _) = virtual_scope();
         handle.send(Command::Signal(
             0,
@@ -1018,13 +996,39 @@ mod tests {
                 .iter()
                 .all(|it| it.abs_diff(128) <= 3)
         );
-        // The scope is left stopped after the one capture.
+        // The scope itself is not stopped after the one capture.
         handle.send(Command::Sync);
         let events = events_until(&handle, |event| matches!(event, Event::Settings(..)));
         let Some(Event::Settings(settings, _)) = events.last() else {
             unreachable!();
         };
+        assert!(settings.state != TriggerState::Stopped);
+    }
+
+    #[test]
+    fn starts_a_stopped_scope() {
+        let (handle, _) = virtual_scope();
+        let applied = handle.applies() + 1;
+        handle.send(Command::Apply(vec![Box::new(|device| device.stop())]));
+        let events = events_until(
+            &handle,
+            |event| matches!(event, Event::Settings(_, at) if *at == applied),
+        );
+        let Some(Event::Settings(settings, _)) = events.last() else {
+            unreachable!();
+        };
         assert_eq!(settings.state, TriggerState::Stopped);
+        // It has no captures to send unless it is started.
+        handle.send(acquire(AcquireMode::Run));
+        events_until(&handle, |event| matches!(event, Event::Capture(_)));
+        // And it is left running when the captures end.
+        handle.send(acquire(AcquireMode::Stop));
+        handle.send(Command::Sync);
+        let events = events_until(&handle, |event| matches!(event, Event::Settings(..)));
+        let Some(Event::Settings(settings, _)) = events.last() else {
+            unreachable!();
+        };
+        assert!(settings.state != TriggerState::Stopped);
     }
 
     #[test]
