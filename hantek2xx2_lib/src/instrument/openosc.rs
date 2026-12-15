@@ -165,6 +165,18 @@ impl Window {
         self.record.roll
     }
 
+    /// The time between two samples of the record.
+    pub fn interval(&self) -> f64 {
+        self.record.interval
+    }
+
+    /// Whether the record is as long as the screen: one that rolls is not
+    /// from the beginning.
+    pub fn fills_the_screen(&self) -> bool {
+        let screen = TIME_DIVISIONS * self.record.time_scale;
+        !self.record.roll || f64::from(self.record.samples) * self.record.interval >= 0.999 * screen
+    }
+
     /// What has the device send it.
     pub fn line(&self) -> String {
         format!(
@@ -296,11 +308,13 @@ mod tests {
         grown.roll = true;
         let window = Window::of(grown);
         assert_eq!(window.first + window.count, 5000);
+        assert!(window.fills_the_screen());
         assert_eq!(window.origin(10, 1e-3, 0.0), -1e-2);
         // Fewer than the screen is wide.
         grown.samples = 300;
         let window = Window::of(grown);
         assert_eq!((window.first, window.count), (0, 300));
+        assert!(!window.fills_the_screen());
     }
 
     #[test]

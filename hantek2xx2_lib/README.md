@@ -38,9 +38,8 @@ device:
 The scope of a ZOYI ZT703S or ZT706S with the
 [OpenOSC](https://github.com/bve/OpenOSC) firmware, version 0.23.10 or
 later, can be used through the same methods. This is experimental: it was
-tested with a firmware emulator, not with a device. Specify the serial port:
-`Instrument::open` without one finds only hantek2xx2-fw. The multimeter and
-the generator of these devices are not supported.
+tested with a firmware emulator, not with a device. The multimeter and the
+generator of these devices are not supported.
 `Instrument::capabilities()` tells which settings the connected device has.
 Where a record has more samples than are read, `FrameChannel::points` has
 the lowest and `FrameChannel::highs` the highest sample of each interval.

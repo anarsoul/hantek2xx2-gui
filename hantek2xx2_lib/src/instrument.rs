@@ -22,7 +22,7 @@ use thiserror::Error;
 
 pub use capabilities::Capabilities;
 
-use crate::scpi::{Frame, Preamble, Replies, Scpi, ScpiError, VirtualScpi};
+use crate::scpi::{Frame, FrameChannel, Preamble, Replies, Scpi, ScpiError, VirtualScpi};
 use crate::serial::{SerialError, SerialPort};
 
 /// What every reply but the slow ones comes within.
@@ -557,6 +557,9 @@ pub struct Instrument<T> {
     /// What of a record OpenOSC sends with a frame, until something is set
     /// that may have changed the record.
     window: Option<openosc::Window>,
+    /// The last frame of OpenOSC was of a record that rolls and is not as
+    /// long as the screen yet.
+    partial: bool,
 }
 
 impl Instrument<SerialPort> {
@@ -644,6 +647,7 @@ impl<T: Read + Write> Instrument<T> {
             capture_time: Duration::ZERO,
             stale: false,
             window: None,
+            partial: false,
         };
         // OpenOSC as a multimeter has no scope to ask, and is asked before
         // a frame.
@@ -888,8 +892,9 @@ impl<T: Read + Write> Instrument<T> {
     }
 
     /// Sets V/div at the tip of the probe, to the nearest step of 1, 2,
-    /// 5; OpenOSC refuses what is no step of its own. The offset and the trigger level stay where they are on the
-    /// screen: set them after this.
+    /// 5; OpenOSC refuses what is no step of its own. The offset and the
+    /// trigger level stay where they are on the screen: set them after
+    /// this.
     pub fn set_scale(&mut self, channel: u8, volts: f64) -> Result<()> {
         let n = Self::channel(channel)?;
         self.command(&format!("CHAN{n}:SCAL {}", number(volts)))
@@ -934,6 +939,14 @@ impl<T: Read + Write> Instrument<T> {
     /// Sets the time of the middle of the screen in s from the trigger,
     /// 9 divisions each way, with OpenOSC 5.
     pub fn set_time_offset(&mut self, seconds: f64) -> Result<()> {
+        // OpenOSC reads some numbers a last bit of a float too large, and
+        // refuses them at the very end: 50 ns at 10 ns/div. It has a
+        // thousand places for the trigger, and this is the same one.
+        let seconds = if self.is_openosc() {
+            seconds * (1.0 - 1e-5)
+        } else {
+            seconds
+        };
         self.command(&format!("TIM:OFFS {}", number(seconds)))
     }
 
@@ -1062,6 +1075,16 @@ impl<T: Read + Write> Instrument<T> {
         Ok(frame)
     }
 
+    /// Whether `frame`, the last that [`Self::frame`] gave, is a whole
+    /// capture and not a part of one that is still taken.
+    pub fn is_complete(&self, frame: &Frame) -> bool {
+        if self.is_openosc() {
+            return !self.partial;
+        }
+        let whole = |channel: &FrameChannel| channel.points.len() >= DEPTH;
+        frame.channels.iter().all(whole)
+    }
+
     fn openosc_frame(&mut self) -> Result<Frame> {
         let mut window = self.openosc_window()?;
         let mut read = self.openosc_read();
@@ -1072,7 +1095,9 @@ impl<T: Read + Write> Instrument<T> {
             read = self.openosc_read();
         }
         let mut frame = read?;
+        self.partial = !window.fills_the_screen();
         for channel in &mut frame.channels {
+            channel.sample_interval = window.interval();
             let preamble = &mut channel.preamble;
             let (points, increment) = (preamble.points, preamble.x_increment);
             preamble.x_origin = window.origin(points, increment, preamble.x_origin);

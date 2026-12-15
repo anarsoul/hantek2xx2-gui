@@ -15,6 +15,10 @@ pub const USB_MANUFACTURER: &str = "hantek2xx2-fw";
 /// known.
 pub const USB_VENDOR_ID: u16 = 0x1209;
 pub const USB_PRODUCT_ID: u16 = 0x0001;
+/// The same of OpenOSC, as an oscilloscope: the IDs are of
+/// STMicroelectronics.
+const OPENOSC_MANUFACTURER: &str = "OpenOSC";
+const OPENOSC_IDS: (u16, u16) = (0x0483, 0x572A);
 
 /// How long a read waits for bytes. The client reads again until its own
 /// time is up.
@@ -65,8 +69,15 @@ pub struct PortInfo {
 }
 
 /// The model in the product string of the firmware: `2C72` of
-/// `Hantek 2C72`, and nothing of another string.
+/// `Hantek 2C72`, `ZT703S` of `ZT703S Instruments`, and nothing of another
+/// string.
 fn model_of(product: &str) -> Option<String> {
+    if let Some(model) = product.strip_suffix(" Instruments")
+        && model.starts_with("ZT")
+        && model.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return Some(model.to_string());
+    }
     let model = product.strip_prefix("Hantek ")?;
     let known = model.len() == 4
         && model.starts_with('2')
@@ -79,8 +90,8 @@ fn model_of(product: &str) -> Option<String> {
 /// manufacturer string, `None` if that is not known.
 fn has_firmware(ids: (u16, u16), manufacturer: Option<&str>) -> bool {
     match manufacturer {
-        Some(manufacturer) => manufacturer == USB_MANUFACTURER,
-        None => ids == (USB_VENDOR_ID, USB_PRODUCT_ID),
+        Some(manufacturer) => [USB_MANUFACTURER, OPENOSC_MANUFACTURER].contains(&manufacturer),
+        None => [(USB_VENDOR_ID, USB_PRODUCT_ID), OPENOSC_IDS].contains(&ids),
     }
 }
 
@@ -203,12 +214,17 @@ mod tests {
         // Where the string is not known there are only the IDs.
         assert!(has_firmware(ids, None));
         assert!(!has_firmware((0x0483, 0x5740), None));
+        assert!(has_firmware(OPENOSC_IDS, Some("OpenOSC")));
+        assert!(has_firmware(OPENOSC_IDS, None));
+        assert!(!has_firmware(OPENOSC_IDS, Some("STMicroelectronics")));
     }
 
     #[test]
     fn model_of_the_product_string() {
         assert_eq!(model_of("Hantek 2C72").as_deref(), Some("2C72"));
         assert_eq!(model_of("Hantek 2Dx2").as_deref(), Some("2Dx2"));
+        assert_eq!(model_of("ZT703S Instruments").as_deref(), Some("ZT703S"));
+        assert_eq!(model_of("National Instruments"), None);
         // Of the firmware before it told the model, and of Windows.
         assert_eq!(model_of("Hantek 2xx2 oscilloscope"), None);
         assert_eq!(model_of("USB Serial Device (COM3)"), None);

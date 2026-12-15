@@ -8,6 +8,7 @@
 
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
 use hantek2xx2_lib::instrument::{
@@ -29,11 +30,17 @@ impl Emulator {
             eprintln!("skipped: OPENOSC_EMULATOR is not set");
             return None;
         };
-        // A port that is free: each test has an emulator of its own.
-        let port = TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .unwrap()
-            .port();
+        // Each test has an emulator of its own, at a port of its own: two
+        // that ask the system for a free one can be given the same. Below
+        // those that the system gives to connections.
+        static NEXT: AtomicU16 = AtomicU16::new(0);
+        let base = 20_000 + (std::process::id() % 600) as u16 * 20;
+        let port = loop {
+            let port = base + NEXT.fetch_add(1, Ordering::Relaxed);
+            if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+                break port;
+            }
+        };
         let child = Command::new(program)
             .args(["--bind", "127.0.0.1", "--control-port", "0"])
             .args(["--storage", "none", "--port", &port.to_string()])
@@ -124,11 +131,29 @@ fn takes_all_that_the_capabilities_name() {
         scope.set_scale(1, scale).unwrap();
         let set = scope.scope_settings().unwrap().channels[0].scale;
         assert!(close(set, scale), "{scale} V/div: {set}");
+        for divisions in [-4.0, 4.0, 0.0] {
+            scope.set_offset(1, divisions * scale).unwrap();
+            let set = scope.scope_settings().unwrap().channels[0].offset;
+            assert!((set / scale - divisions).abs() < 1e-3, "{set} V");
+            scope
+                .set_trigger_level((-divisions - divisions) * scale)
+                .unwrap();
+            scope.set_trigger_level(-divisions * scale).unwrap();
+        }
     }
     for &seconds in can.time_scales {
         scope.set_time_scale(seconds).unwrap();
         let set = scope.scope_settings().unwrap().time_scale;
         assert!(close(set, seconds), "{seconds} s/div: {set}");
+        // Up to both ends, as a program works them out.
+        for divisions in [-can.time_offset_divisions, can.time_offset_divisions, 0.0] {
+            let nanoseconds = (seconds * 1e9).round();
+            scope
+                .set_time_offset(divisions * (nanoseconds * 1e-9))
+                .unwrap();
+            let set = scope.scope_settings().unwrap().time_offset;
+            assert!((set / seconds - divisions).abs() < 1e-3, "{set} s");
+        }
     }
     for &coupling in can.couplings {
         scope.set_coupling(1, coupling).unwrap();
@@ -307,8 +332,13 @@ fn rolls() {
     let frame = scope.frame().unwrap();
     let (begins, ends) = span(&frame);
     assert!(ends.abs() < 1e-9 && begins < -0.3, "{begins} to {ends}");
+    // Two seconds are the screen.
+    assert!(!scope.is_complete(&frame));
     std::thread::sleep(Duration::from_secs(1));
     assert!(span(&scope.frame().unwrap()).0 < begins);
+    std::thread::sleep(Duration::from_millis(500));
+    let frame = scope.frame().unwrap();
+    assert!(scope.is_complete(&frame));
     scope.set_time_mode(TimeMode::Main).unwrap();
     assert_eq!(scope.scope_settings().unwrap().time_mode, TimeMode::Main);
 }

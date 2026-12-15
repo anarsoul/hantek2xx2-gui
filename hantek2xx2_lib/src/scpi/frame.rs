@@ -69,6 +69,9 @@ pub struct FrameChannel {
     /// OpenOSC sends more samples than were asked for so. Empty if the
     /// points are the samples.
     pub highs: Vec<u8>,
+    /// The time between two samples as they were captured, in s: less than
+    /// `x_increment` where a point is a stretch of them.
+    pub sample_interval: f64,
 }
 
 /// One capture.
@@ -142,6 +145,7 @@ impl Frame {
                 Preamble::parse(preamble).ok_or(FrameError("a preamble is not valid"))?;
             channels.push(FrameChannel {
                 channel,
+                sample_interval: preamble.x_increment,
                 preamble,
                 points: Vec::new(),
                 highs: Vec::new(),

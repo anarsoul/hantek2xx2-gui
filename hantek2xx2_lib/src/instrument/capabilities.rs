@@ -15,6 +15,9 @@ pub struct Capabilities {
     /// The counts of a point to a division. V/div is that of the settings:
     /// the volts of a count are in each preamble, as they were calibrated.
     pub counts_per_division: f64,
+    /// That is so nearly: the preambles have the gain and the zero of each
+    /// channel and V/div.
+    pub calibrated_counts: bool,
     /// The steps of a vertical position to a division.
     pub offset_steps_per_division: f64,
     /// V/div at the input, without the probe.
@@ -26,12 +29,22 @@ pub struct Capabilities {
     pub slopes: &'static [Slope],
     /// The roll mode is there from this s/div on.
     pub roll_from: f64,
+    /// The device rolls by itself from there on, with the auto sweep only,
+    /// and the roll mode is whether it may.
+    pub rolls_by_itself: bool,
+    /// The keys of the device work while a program captures: the settings
+    /// may change without it.
+    pub keys_while_capturing: bool,
     /// [`super::TimeMode::Xy`] is there.
     pub xy: bool,
     /// A channel has a bandwidth limit of 20 MHz.
     pub bandwidth_limit: bool,
     /// See [`super::Instrument::set_sample_rate_limit`].
     pub sample_rate_limit: bool,
+    /// The methods for the multimeter and for the generator are for this
+    /// device. One that has either may still be without them here.
+    pub multimeter: bool,
+    pub generator: bool,
 }
 
 impl Capabilities {
@@ -47,6 +60,7 @@ const HANTEK2XX2: Capabilities = Capabilities {
     time_divisions: 12.0,
     time_offset_divisions: 9.0,
     counts_per_division: 25.0,
+    calibrated_counts: false,
     offset_steps_per_division: 25.0,
     scales: &[0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0],
     time_scales: &[
@@ -58,15 +72,20 @@ const HANTEK2XX2: Capabilities = Capabilities {
     couplings: &[Coupling::Dc, Coupling::Ac, Coupling::Ground],
     slopes: &[Slope::Rising, Slope::Falling, Slope::Either],
     roll_from: 0.1,
+    rolls_by_itself: false,
+    keys_while_capturing: false,
     xy: true,
     bandwidth_limit: true,
     sample_rate_limit: true,
+    multimeter: true,
+    generator: true,
 };
 
 const OPENOSC: Capabilities = Capabilities {
     time_divisions: openosc::TIME_DIVISIONS,
     time_offset_divisions: 5.0,
     counts_per_division: 80.0 / 3.0,
+    calibrated_counts: true,
     offset_steps_per_division: 20.0,
     scales: &[0.02, 0.04, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 2.5, 5.0, 10.0],
     time_scales: &[
@@ -77,7 +96,11 @@ const OPENOSC: Capabilities = Capabilities {
     couplings: &[Coupling::Dc, Coupling::Ac],
     slopes: &[Slope::Rising, Slope::Falling],
     roll_from: openosc::ROLL_FROM,
+    rolls_by_itself: true,
+    keys_while_capturing: true,
     xy: false,
     bandwidth_limit: false,
     sample_rate_limit: false,
+    multimeter: false,
+    generator: false,
 };
