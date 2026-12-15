@@ -22,6 +22,7 @@
 mod frame;
 mod syntax;
 mod virtual_device;
+mod virtual_measure;
 mod virtual_scope;
 
 use std::io::{self, Read, Write};

@@ -803,6 +803,201 @@ fn multimeter_as_openosc_has_it() {
     assert!(statistics.starts_with("0,NAN,NAN,NAN,0,"), "{statistics}");
 }
 
+/// The numbers of a reply, `NAN` as `f64` reads it.
+fn numbers(reply: &str) -> Vec<f64> {
+    reply
+        .split(',')
+        .map(|field| field.parse().unwrap_or(f64::NAN))
+        .collect()
+}
+
+#[track_caller]
+fn near(value: f64, wanted: f64, part: f64) {
+    assert!((value - wanted).abs() <= wanted.abs() * part, "{value}");
+}
+
+/// The code of the error of a query that fails, which answers `NAN`.
+#[track_caller]
+fn refused(scpi: &mut Scpi<VirtualScpi>, query: &str) -> i32 {
+    assert_eq!(scpi.query(query).unwrap(), "NAN", "{query}");
+    scpi.next_error().unwrap().expect("an error").code
+}
+
+#[test]
+fn measurements() {
+    let mut scpi = scope();
+    // There is nothing to measure before the first capture.
+    assert_eq!(refused(&mut scpi, "WAV:MEAS?"), -230);
+    // A square wave of 1 kHz from 0 V to 2 V, as in the document.
+    scpi.command("SING").unwrap();
+    assert_eq!(scpi.query("*OPC?").unwrap(), "1");
+    let reply = scpi.query("WAV:MEAS?").unwrap();
+    assert_eq!(scpi.query("WAV:MEAS? SCR").unwrap(), reply);
+    assert_eq!(scpi.query("WAV:MEAS? REC").unwrap(), reply);
+    let fields = numbers(&reply);
+    assert_eq!(fields.len(), 17);
+    for (field, wanted) in [
+        (0, 1000.0),
+        (1, 2.0),
+        (2, 2f64.sqrt()),
+        (3, 1e-3),
+        (4, 1.0),
+        (6, 2.0),
+        (7, 1.0),
+        (8, 50.0),
+    ] {
+        near(fields[field], wanted, 0.03);
+    }
+    assert_eq!(fields[5], 0.0);
+    assert!((29.0..=31.0).contains(&fields[9]), "{reply}");
+    assert!(reply.ends_with(",NAN,NAN,NAN,NAN,NAN,0,EDGE"), "{reply}");
+    assert_eq!(refused(&mut scpi, "WAV:MEAS? X"), -224);
+
+    // The items are of the whole capture, whatever `WAV:STOP` is.
+    scpi.command("WAV:STOP 50").unwrap();
+    let part = scpi.query("WAV:MEAS?").unwrap();
+    assert!(
+        part.starts_with("NAN,") && part.ends_with(",NONE"),
+        "{part}"
+    );
+    for (item, wanted) in [
+        ("VMAX", 2.0),
+        ("VPP", 2.0),
+        ("VAVG", 1.0),
+        ("VRMS", 2f64.sqrt()),
+        ("FREQ", 1000.0),
+        ("PER", 1e-3),
+        ("PDUT,CHAN1", 50.0),
+    ] {
+        near(
+            scpi.query_f64(&format!("MEAS:ITEM? {item}")).unwrap(),
+            wanted,
+            0.03,
+        );
+    }
+    assert_eq!(scpi.query("MEAS:ITEM? VMIN").unwrap(), "0.0e+00");
+    // An edge between two samples: 0.8 of the 10 us between them.
+    assert_eq!(
+        scpi.query("MEASurement:ITEM? RTIM;MEAS:ITEM? FTIMe")
+            .unwrap(),
+        "8.0e-06;8.0e-06"
+    );
+    assert_eq!(refused(&mut scpi, "MEAS:ITEM? VTOP"), -224);
+    assert_eq!(refused(&mut scpi, "MEAS:ITEM?"), -109);
+    // Channel 2 was off when the capture was taken.
+    assert_eq!(refused(&mut scpi, "MEAS:ITEM? VPP,CHAN2"), -230);
+    assert_eq!(refused(&mut scpi, "MEAS:ITEM? VPP,CHAN3"), -114);
+
+    // More than the range holds.
+    scpi.command("WAV:STOP 3072;CHAN1:SCAL 0.1;SING").unwrap();
+    assert_eq!(scpi.query("*OPC?").unwrap(), "1");
+    assert!(
+        scpi.query("WAV:MEAS?").unwrap().ends_with(",1,EDGE"),
+        "not clipped"
+    );
+}
+
+/// The keys that do what a command does, and the one that chooses the
+/// channel of the cursors.
+#[test]
+fn keys() {
+    let mut scpi = scope();
+    scpi.command("STOP;CHAN2:SCAL 1").unwrap();
+    for (key, query, told) in [
+        ("Run/Stop", "TRIG:STAT?", "WAIT"),
+        ("run/stop", "TRIG:STAT?", "STOP"),
+        ("DMM", "SYST:MODE?;SYST:DMM:HOLD?", "DMM;0"),
+        ("Run/Stop", "SYST:DMM:HOLD?", "1"),
+        ("Run/Stop", "SYST:DMM:HOLD?", "0"),
+        ("AWG", "SYST:MODE?;OUTP?", "GEN;0"),
+        ("Run/Stop", "OUTP?", "1"),
+        // Not a key of this screen.
+        ("Channel", "CURS:SOUR?", "CHAN1"),
+        ("Scope", "SYST:MODE?;OUTP?", "SCOP;1"),
+        // The voltages are of the channel: 1 V/div is twice as much.
+        ("Channel", "CURS:SOUR?;CURS:YA?", "CHAN2;2.0e+00"),
+        // From the time base back to the channel, and to the other one.
+        ("Time", "CURS:SOUR?", "CHAN2"),
+        ("Channel", "CURS:SOUR?", "CHAN2"),
+        ("Channel", "CURS:SOUR?", "CHAN1"),
+        ("F3", "CURS:SOUR?", "CHAN1"),
+        ("Multi", "CURS:SOUR?", "CHAN1"),
+        ("F3", "CURS:SOUR?", "CHAN2"),
+    ] {
+        scpi.command(&format!("SYST:KEY {key}")).unwrap();
+        assert_eq!(scpi.query(query).unwrap(), told, "{key}");
+    }
+    // `Auto`: three periods of 1 kHz.
+    scpi.command("TIM:SCAL 1;SYST:KEY Auto").unwrap();
+    assert!(scpi.query_f64("TIM:SCAL?").unwrap() < 1e-3);
+
+    // The output of a model without a generator stays on.
+    let mut without = connect(VirtualScpi::without_generator());
+    without.command("SYST:KEY AWG;SYST:KEY Run/Stop").unwrap();
+    assert_eq!(without.query("SYST:MODE?;OUTP?").unwrap(), "GEN;1");
+}
+
+/// How many captures there are a second, as `docs/scpi.md` has it from a
+/// device.
+#[test]
+fn frames_a_second() {
+    for (set, wanted) in [
+        ("TIM:SCAL 1e-6", 18.0..=21.0),
+        ("TIM:SCAL 1e-3", 17.0..=20.0),
+        ("CHAN2:DISP ON;TIM:SCAL 2e-7", 15.0..=18.0),
+        ("SYST:REM ON;TIM:SCAL 1e-6", 45.0..=63.0),
+        ("SYST:REM ON;TIM:SCAL 1e-3", 20.0..=24.0),
+        ("SYST:REM ON;CHAN2:DISP ON;TIM:SCAL 2e-7", 23.0..=27.0),
+    ] {
+        let mut scpi = scope();
+        // Above 1 kHz, so that the trigger is not waited for.
+        scpi.command("CHAN1:SCAL 0.5").unwrap();
+        scpi.command(set).unwrap();
+        scpi.query_block("WAV:FRAM?").unwrap();
+        let began = Instant::now();
+        const FRAMES: u32 = 10;
+        for _ in 0..FRAMES {
+            scpi.query_block("WAV:FRAM?").unwrap();
+        }
+        let rate = f64::from(FRAMES) / began.elapsed().as_secs_f64();
+        // Slower on a computer that is busy, but not faster, but for
+        // where in a capture the time was begun to be taken.
+        assert!(
+            rate <= wanted.end() * 1.1 && rate >= wanted.start() / 2.0,
+            "{set}: {rate}, not {wanted:?}"
+        );
+    }
+}
+
+#[test]
+fn bandwidth_limit_and_the_steps_of_the_generator() {
+    let mut scpi = connect(VirtualScpi::new());
+    // The RMS, for which it does not matter where the samples are.
+    let mut rms = |limit: &str| {
+        scpi.port_mut()
+            .set_signal(1, quiet(VirtualWaveform::Sine, 10e6, 2.0, 0.0));
+        scpi.command(&format!(
+            "CHAN1:BWL {limit};TRIG:EDGE:LEV 0;TIM:SCAL 5e-8;SING"
+        ))
+        .unwrap();
+        assert_eq!(scpi.query("*OPC?").unwrap(), "1");
+        numbers(&scpi.query("WAV:MEAS?").unwrap())[7]
+    };
+    // Seen on a device: 10 MHz is 8 % smaller with the limit.
+    near(rms("20M") / rms("OFF"), 0.92, 0.01);
+
+    // 1 Hz is 0.9895 Hz, seen on a device.
+    let mut scpi = connect(VirtualScpi::without_generator());
+    scpi.port_mut()
+        .set_signal(1, quiet(VirtualWaveform::Generator, 0.0, 0.0, 0.0));
+    scpi.command("SOUR:FREQ 1;TIM:SCAL 0.1;SING").unwrap();
+    assert_eq!(scpi.query("SOUR:FREQ?").unwrap(), "1");
+    while scpi.query("TRIG:STAT?").unwrap() != "STOP" {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    near(scpi.query_f64("MEAS:ITEM? FREQ").unwrap(), 0.9895, 0.002);
+}
+
 #[test]
 fn cursors() {
     let mut scpi = scope();
@@ -838,7 +1033,7 @@ fn enable_register_and_capabilities() {
     assert_eq!(code(scpi.command("*ESE -1")), -222);
     assert_eq!(
         scpi.query("SYST:CAP?").unwrap(),
-        "MODEL=2D72,FW=0.1.0,CHAN=2,GEN=AWG,DATA=FRAM"
+        "MODEL=2D72,FW=0.1.0,CHAN=2,GEN=AWG,DATA=FRAM;MEAS"
     );
     let mut without = VirtualScpi::without_generator();
     without.set_quick(true);
@@ -847,8 +1042,8 @@ fn enable_register_and_capabilities() {
         without
             .query("SYST:CAP?;SYST:AWG:FORC ON;SYST:CAP?")
             .unwrap(),
-        "MODEL=2C72,FW=0.1.0,CHAN=2,GEN=PIN,DATA=FRAM;\
-         MODEL=2C72,FW=0.1.0,CHAN=2,GEN=AWG,DATA=FRAM"
+        "MODEL=2C72,FW=0.1.0,CHAN=2,GEN=PIN,DATA=FRAM;MEAS;\
+         MODEL=2C72,FW=0.1.0,CHAN=2,GEN=AWG,DATA=FRAM;MEAS"
     );
 }
 

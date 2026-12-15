@@ -124,6 +124,8 @@ A cargo workspace of three crates, edition 2024, all of the same version.
   captures worked out from the clock: trigger with hysteresis, the scan
   from 100 ms/div on and the roll, read four times a second, the number
   of the capture, the auto set.
+- `scpi/virtual_measure.rs`: what `WAV:MEAS?` and `MEAS:ITEM?` of the
+  virtual device tell of the samples, as the firmware measures them.
 - `serial.rs`: the serial port, `SerialPort`, and `ports`, which finds
   the devices by the manufacturer string of the firmware, and on Windows,
   which does not tell it, by their USB IDs. The only place where the `serialport`
@@ -302,13 +304,13 @@ the code where the two differ. What the virtual device does that is not
 read from the firmware is a guess and marked so in its comments: how long
 an auto sweep waits for a trigger, which capture is held before a scan
 has its trigger, what `AUT` chooses. Do not make the client or the GUI
-rely on those. `WAV:MEAS?` and `MEAS:ITEM?` of the firmware are not in
-the virtual device, nor is `MEAS` in its `SYST:CAP?`: this program
-measures the samples itself. Its
-`WAV:RAW?` answers what `WAV:DATA?` does: it has no corrections to leave
-out. It was last
-compared with the firmware at its commit `a6e07d3`, and with the change
-after it that has the limit of the sample rate on at the start.
+rely on those. `WAV:MEAS?` and `MEAS:ITEM?` are measured by
+`scpi/virtual_measure.rs`, which is `src/measure.rs` of the firmware: the
+GUI has its own measurements and does not ask for these. Of the keys,
+`SYST:KEY` does those that a command does too, and `Channel`. `WAV:RAW?`
+answers what `WAV:DATA?` does: there are no corrections to leave out. How
+many captures there are a second is as `docs/scpi.md` has it from a
+device. It was last compared with the firmware at its commit `384cded`.
 
 `comments.md` and `responses.md`, where they lie in the repository, are
 letters between the session of this program and the one of the firmware:

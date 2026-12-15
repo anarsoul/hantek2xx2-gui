@@ -40,15 +40,21 @@ pub(crate) const PROBES: [i32; 4] = [1, 10, 100, 1000];
 
 /// Up to where the inputs let a signal through.
 const BANDWIDTH_HZ: f64 = 70e6;
-/// And with the bandwidth limit of a channel on.
-const LIMITED_HZ: f64 = 20e6;
-/// How long the scope takes to start again after a capture. The firmware
-/// shows one every 33 ms at the most.
-const RESTART_SECS: f64 = 0.01;
-const SHOWN_EVERY_SECS: f64 = 0.033;
-/// In the remote mode it draws no traces: seen on a device, 45 frames a
-/// second at 100 us/div and faster.
-const REMOTE_RESTART_SECS: f64 = 0.02;
+/// And with the bandwidth limit of a channel on, which is 20 MHz by its
+/// name. Seen on a device: 10 MHz is 8 % smaller with it, which a single
+/// pole here makes of it.
+const LIMITED_HZ: f64 = 22e6;
+/// How long the scope takes from a capture to the next, with one channel
+/// on and with both: from the beginning of one to that of the next at the
+/// least, and from its end. Made so that `WAV:FRAM?` gives as many frames
+/// a second as `docs/scpi.md` has them from a device: 20 of one channel
+/// and 17 of both, and 19 of one at 1 ms/div.
+const EVERY_SECS: [f64; 2] = [0.050, 0.059];
+const RESTART_SECS: f64 = 0.022;
+/// And in the remote mode, which draws no traces: up to 62 of one channel
+/// and 26 of both, and 23 of one at 1 ms/div.
+const REMOTE_EVERY_SECS: [f64; 2] = [0.016, 0.038];
+const REMOTE_RESTART_SECS: f64 = 0.0128;
 /// How long an auto sweep waits for a trigger before it captures without
 /// one. The FPGA decides that, and the firmware has no number for it.
 /// Seen on a device at 1 ms/div: `TRIG:STAT?` answers `WAIT` 0.5 s after
@@ -473,6 +479,15 @@ impl Generator {
         }
     }
 
+    /// The frequency that comes out, in Hz: the firmware gives the FPGA
+    /// a step of the phase, of which 2^32 at 250 MHz are a period. 1 Hz
+    /// is 0.9895 Hz so, seen on a device.
+    fn real_frequency(&self) -> f64 {
+        const CLOCK_HZ: u64 = 250_000_000;
+        let step = (u64::from(self.frequency) << 32) / CLOCK_HZ;
+        step as f64 * CLOCK_HZ as f64 / (1u64 << 32) as f64
+    }
+
     /// The mean of the wave, from -1 to 1.
     fn shape_mean(&self) -> f64 {
         let part = |percent: u8| f64::from(percent) / 100.0;
@@ -517,7 +532,7 @@ impl Output {
         let Some((low, high)) = self.levels() else {
             return 0.0;
         };
-        let phase = (f64::from(self.generator.frequency) * secs).rem_euclid(1.0);
+        let phase = (self.generator.real_frequency() * secs).rem_euclid(1.0);
         let shape = self.generator.shape(phase);
         if self.real {
             (low + high) / 2.0 + (high - low) / 2.0 * shape
@@ -707,24 +722,27 @@ impl Scope {
         let signal = &self.signals[channel];
         let ac = coupling == Coupling::Ac;
         let offset = if ac { 0.0 } else { signal.offset };
+        // A single pole where the input ends.
+        let bandwidth = if settings.channels[channel].limit {
+            LIMITED_HZ
+        } else {
+            BANDWIDTH_HZ
+        };
         match signal.waveform {
             VirtualWaveform::Off => 0.0,
             VirtualWaveform::Sine => {
-                offset + signal.amplitude / 2.0 * (TAU * signal.frequency * secs).sin()
+                let ratio = signal.frequency / bandwidth;
+                let passed = signal.amplitude / (1.0 + ratio * ratio).sqrt();
+                offset + passed / 2.0 * (TAU * signal.frequency * secs - ratio.atan()).sin()
             }
             VirtualWaveform::Square => {
                 let phase = (signal.frequency * secs).rem_euclid(1.0);
-                // A single pole where the input ends: each edge goes
-                // towards its level as fast as that allows.
+                // Each edge goes towards its level as fast as the input
+                // allows.
                 let (level, since) = if phase < 0.5 {
                     (1.0, phase)
                 } else {
                     (-1.0, phase - 0.5)
-                };
-                let bandwidth = if settings.channels[channel].limit {
-                    LIMITED_HZ
-                } else {
-                    BANDWIDTH_HZ
                 };
                 let left = (-TAU * bandwidth * since / signal.frequency.max(1e-9)).exp();
                 offset + signal.amplitude / 2.0 * level * (1.0 - 2.0 * left)
@@ -905,12 +923,15 @@ impl Scope {
                         self.running = false;
                         self.state = State::Stopped;
                     } else {
-                        let next = if self.remote {
-                            complete + REMOTE_RESTART_SECS
+                        let (every, restart) = if self.remote {
+                            (REMOTE_EVERY_SECS, REMOTE_RESTART_SECS)
                         } else {
-                            (complete + RESTART_SECS).max(self.acquisition.began + SHOWN_EVERY_SECS)
+                            (EVERY_SECS, RESTART_SECS)
                         };
-                        self.restart(now.max(next).min(now + SHOWN_EVERY_SECS));
+                        let both = settings.channels.iter().all(|c| c.on);
+                        let every = every[usize::from(both)];
+                        let next = (complete + restart).max(self.acquisition.began + every);
+                        self.restart(now.max(next).min(now + every));
                     }
                 } else if settings.timebase >= timebase::SCAN_FROM {
                     self.read_part(now, output);
@@ -999,7 +1020,7 @@ impl Scope {
             VirtualWaveform::Generator => {
                 let (low, high) = output.levels()?;
                 (
-                    f64::from(output.generator.frequency),
+                    output.generator.real_frequency(),
                     high - low,
                     (low + high) / 2.0,
                 )

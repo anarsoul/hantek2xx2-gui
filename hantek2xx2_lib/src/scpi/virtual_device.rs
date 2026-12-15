@@ -7,10 +7,11 @@
 //! command; where `docs/scpi.md` says something else, the code was
 //! followed. Keep it in step with the firmware.
 //!
-//! What it is not: the screen and the keys. `SYST:KEY` takes the names of
-//! the keys and does nothing with them, and `DISP:DATA?` gives a picture of
-//! the right size with a grid on it, without the cursors that `CURS:...`
-//! sets. Nothing is saved, and the debug console says nothing with
+//! What it is not: the screen, and most of the keys. `SYST:KEY` takes the
+//! names of all, and does what there is a command for: `Run/Stop`, `Auto`,
+//! `Scope`, `DMM` and `AWG`, and `Channel`, which chooses the channel of
+//! the cursors. `DISP:DATA?` gives a picture of the right size with a grid
+//! on it, without the cursors that `CURS:...` sets. Nothing is saved, and the debug console says nothing with
 //! `SYST:LOG ON`.
 //!
 //! It runs only when it is written to or read from: it has no thread. What
@@ -23,9 +24,10 @@ use std::io::{self, Read, Write};
 use std::time::{Duration, Instant};
 
 use super::syntax::*;
+use super::virtual_measure::{Measured, measure};
 use super::virtual_scope::{
-    Capture, Coupling, DEPTH, Generator, LEVEL_LIMIT, MIDDLE, Output, POSITION_LIMIT, PROBES,
-    Parameter, SCALE_MV, SCALES, Scope, Settings, Slope, State, Sweep, TEST_PARAMETERS,
+    Capture, Coupling, DEPTH, Generator, Input, LEVEL_LIMIT, MIDDLE, Output, POSITION_LIMIT,
+    PROBES, Parameter, SCALE_MV, SCALES, Scope, Settings, Slope, State, Sweep, TEST_PARAMETERS,
     VERTICAL_LIMIT, Wave, timebase,
 };
 use crate::models::VirtualSignal;
@@ -68,9 +70,16 @@ const KEYS: [&str; 19] = [
 const PERSISTENCE: [Option<Option<i64>>; 4] =
     [None, Some(Some(1000)), Some(Some(5000)), Some(None)];
 
-/// The channel the keys act on, which the cursors of the voltage are of:
-/// only the keys change it, and they do nothing here.
-const KEYS_CHANNEL: usize = 0;
+/// What the keys of the scope act on, as far as that matters here.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    Channel,
+    /// The cursors and the measurements, after `Multi`.
+    Measure,
+    /// The time base or the trigger.
+    Other,
+}
+
 /// What the cursors can be, as `CURS:MODE` takes it: off, those of the
 /// time, those of the voltage, or all.
 const CURSOR_MODES: [&str; 4] = ["OFF", "TIME", "VOLTage", "BOTH"];
@@ -111,17 +120,16 @@ impl Cursors {
         Self::place(columns, i64::from(settings.position), Self::COLUMNS)
     }
 
-    /// The voltages of A and B in uV, at the tip of the probe.
-    fn voltages(&self, settings: &Settings) -> [i64; 2] {
-        let input = &settings.channels[KEYS_CHANNEL];
+    /// The voltages of A and B in uV, of a channel at the tip of its
+    /// probe.
+    fn voltages(&self, input: &Input) -> [i64; 2] {
         self.y.map(|y| {
             (i64::from(y) - i64::from(input.position)) * i64::from(input.division_mv()) * 1000 / 25
         })
     }
 
     /// The count nearest to a voltage in uV, if it is on the screen.
-    fn row(uv: i64, settings: &Settings) -> Result<i16, i16> {
-        let input = &settings.channels[KEYS_CHANNEL];
+    fn row(uv: i64, input: &Input) -> Result<i16, i16> {
         let counts = div_round(
             uv.checked_mul(25).ok_or(OUT_OF_RANGE)?,
             i64::from(input.division_mv()) * 1000,
@@ -135,6 +143,119 @@ impl Cursors {
             return Err(OUT_OF_RANGE);
         }
         Ok(place as i16)
+    }
+}
+
+/// What was measured of a channel, and what a count and a sample of it
+/// are.
+struct Measurement {
+    of: Measured,
+    /// The count that is 0 V.
+    zero: i32,
+    division_mv: i32,
+    sample_ps: u64,
+}
+
+impl Measurement {
+    fn or_nan(number: Option<Sci>) -> String {
+        number.map_or("NAN".to_string(), |number| number.to_string())
+    }
+
+    /// A difference of tenths of a count in V: 25 counts to a division, so
+    /// a tenth is 4 uV for every mV/div.
+    fn volts(&self, tenths: i32) -> String {
+        Sci(i64::from(tenths) * i64::from(self.division_mv) * 4, -6).to_string()
+    }
+
+    /// A level in tenths of a count, in V from 0 V.
+    fn level(&self, tenths: i32) -> String {
+        self.volts(tenths - 10 * self.zero)
+    }
+
+    fn min(&self) -> i32 {
+        10 * i32::from(self.of.min)
+    }
+
+    fn max(&self) -> i32 {
+        10 * i32::from(self.of.max)
+    }
+
+    /// Hundredths of a sample in ps.
+    fn ps(&self, samples: u32) -> u64 {
+        u64::from(samples) * self.sample_ps / 100
+    }
+
+    /// Hundredths of a sample in s.
+    fn time(&self, samples: Option<u32>) -> String {
+        Self::or_nan(samples.map(|s| Sci(self.ps(s) as i64, -12)))
+    }
+
+    /// In Hz.
+    fn frequency(&self) -> String {
+        let ps = self.of.period.map(|s| self.ps(s)).filter(|&ps| ps > 0);
+        Self::or_nan(ps.map(|ps| Sci((1_000_000_000_000_000_000 / ps) as i64, -6)))
+    }
+
+    /// The duty cycle in percent.
+    fn duty(&self) -> String {
+        Self::or_nan(self.of.duty.map(|d| Sci(i64::from(d), -1)))
+    }
+
+    /// As `WAV:MEAS?` tells it, which is as OpenOSC does: frequency, peak
+    /// to peak, RMS, period, mean, minimum, maximum, RMS without the mean,
+    /// duty cycle, rising edges, a field kept free, the counter, amplitude,
+    /// top and base, which the firmware does not measure, whether a sample
+    /// is at the end of the range, and where the frequency is from.
+    fn all(&self) -> String {
+        [
+            self.frequency(),
+            self.volts(self.max() - self.min()),
+            self.volts(self.of.rms as i32),
+            self.time(self.of.period),
+            self.level(self.of.mean),
+            self.level(self.min()),
+            self.level(self.max()),
+            self.volts(self.of.ac_rms as i32),
+            self.duty(),
+            self.of.edges.to_string(),
+            "NAN,NAN,NAN,NAN,NAN".to_string(),
+            u8::from(self.of.clipped).to_string(),
+            if self.of.period.is_some() {
+                "EDGE"
+            } else {
+                "NONE"
+            }
+            .to_string(),
+        ]
+        .join(",")
+    }
+
+    /// An item of `MEAS:ITEM?`, as a Rigol DS1000Z names them.
+    fn item(&self, name: &str) -> Option<String> {
+        let is = |item: &str| keyword(item, name).is_some();
+        Some(if is("VMAX") {
+            self.level(self.max())
+        } else if is("VMIN") {
+            self.level(self.min())
+        } else if is("VPP") {
+            self.volts(self.max() - self.min())
+        } else if is("VAVG") {
+            self.level(self.of.mean)
+        } else if is("VRMS") {
+            self.volts(self.of.rms as i32)
+        } else if is("FREQuency") {
+            self.frequency()
+        } else if is("PERiod") {
+            self.time(self.of.period)
+        } else if is("RTIMe") {
+            self.time(self.of.rise)
+        } else if is("FTIMe") {
+            self.time(self.of.fall)
+        } else if is("PDUTy") {
+            self.duty()
+        } else {
+            return None;
+        })
     }
 }
 
@@ -446,6 +567,8 @@ enum Cmd {
     Frame,
     Sequence,
     Snap,
+    WaveMeasure,
+    Item,
     Frequency,
     Key,
     Screen,
@@ -486,7 +609,7 @@ enum Cmd {
 /// The headers, in the order of the firmware: the first that fits is
 /// taken. The capitals are the short form; `#` is where the number of a
 /// channel goes.
-const COMMANDS: [(&str, Cmd); 111] = [
+const COMMANDS: [(&str, Cmd); 114] = [
     ("*IDN", Cmd::Idn),
     ("*RST", Cmd::Rst),
     ("*CLS", Cmd::Cls),
@@ -538,6 +661,9 @@ const COMMANDS: [(&str, Cmd); 111] = [
     ("WAVeform:FRAMe", Cmd::Frame),
     ("WAVeform:SEQuence", Cmd::Sequence),
     ("WAVeform:SNAPshot", Cmd::Snap),
+    ("WAVeform:MEASure", Cmd::WaveMeasure),
+    ("MEASure:ITEM", Cmd::Item),
+    ("MEASurement:ITEM", Cmd::Item),
     ("SOURce:FREQuency", Cmd::Frequency),
     ("SOURce1:FREQuency", Cmd::Frequency),
     ("FREQuency", Cmd::Frequency),
@@ -699,6 +825,10 @@ pub struct VirtualScpi {
     backlight: u8,
     persistence: usize,
     cursors: Cursors,
+    /// The channel the keys act on, which the cursors of the voltage are
+    /// of.
+    keys_channel: usize,
+    focus: Focus,
 
     scope: Scope,
     generator: Generator,
@@ -744,6 +874,8 @@ impl VirtualScpi {
             backlight: 10,
             persistence: 0,
             cursors: Cursors::START,
+            keys_channel: 0,
+            focus: Focus::Channel,
             scope: Scope::new(0.0),
             generator: Generator::START,
             has_generator: true,
@@ -950,6 +1082,57 @@ impl VirtualScpi {
         takes
     }
 
+    /// Selects the multimeter, if it is not: how long that takes. Its
+    /// readings come anew.
+    fn select_meter(&mut self, now: Instant) -> Duration {
+        if self.meter.on {
+            return Duration::ZERO;
+        }
+        self.suspend(now, true, false);
+        self.set_function(now, self.meter.function)
+    }
+
+    /// What a key does that does what a command does, or chooses the
+    /// channel of the cursors. The others act on what is on the screen,
+    /// and do nothing here. A key that cannot do what it is for now puts
+    /// no error into the queue.
+    fn press(&mut self, now: Instant, key: &str) {
+        match key {
+            "DMM" => {
+                self.select_meter(now);
+            }
+            "Scope" => self.suspend(now, false, false),
+            "AWG" => self.suspend(now, false, true),
+            "Run/Stop" if self.meter.on => {
+                let hold = self.meter.hold.is_none();
+                self.meter.set_hold(now, hold);
+            }
+            "Run/Stop" if self.generator_mode => {
+                if self.present() {
+                    self.generator.output = !self.generator.output;
+                }
+            }
+            // The other keys are of the scope.
+            _ if self.suspended() => {}
+            "Run/Stop" => {
+                let run = !self.scope.running;
+                // A change of nothing is not refused.
+                let _ = self.set_scope(now, Some(run), |_| Ok(()));
+            }
+            "Auto" => {
+                let (secs, output) = (self.secs(now), self.output());
+                self.scope.auto_set(secs, &output);
+            }
+            // `Channel` again is the other channel.
+            "Channel" if self.focus != Focus::Channel => self.focus = Focus::Channel,
+            "Channel" => self.keys_channel = 1 - self.keys_channel,
+            "F3" if self.focus == Focus::Measure => self.keys_channel = 1 - self.keys_channel,
+            "Multi" => self.focus = Focus::Measure,
+            "Time" | "Trig" => self.focus = Focus::Other,
+            _ => {}
+        }
+    }
+
     fn ask_generator(&mut self, now: Instant, set: GeneratorSet) -> Result<(), i16> {
         let was = self.present();
         match set {
@@ -1030,6 +1213,21 @@ impl VirtualScpi {
             return Err(NO_DATA);
         }
         Ok((capture, range))
+    }
+
+    /// Measures the points of a channel of the capture that is held: all
+    /// of them, or those that `WAV:STAR` and `WAV:STOP` choose.
+    fn measure(&mut self, now: Instant, channel: usize, record: bool) -> Result<Measurement, i16> {
+        let (capture, range) = self.waveform(now, channel)?;
+        let range = if record { 0..capture.points } else { range };
+        let input = &capture.settings.channels[channel];
+        let zero = MIDDLE + i32::from(input.position);
+        Ok(Measurement {
+            of: measure(&capture.samples[channel][range], zero),
+            zero,
+            division_mv: input.division_mv(),
+            sample_ps: capture.settings.sample_period(),
+        })
     }
 
     /// The preamble of the points `range` of a channel of a capture. As
@@ -1163,10 +1361,9 @@ impl VirtualScpi {
                 self.model()
             )),
             // `PIN` is a square wave of which only the frequency and the
-            // duty cycle can be set. `MEAS` is not in the list, which the
-            // firmware has: there is no `WAV:MEAS?` here.
+            // duty cycle can be set.
             (Cmd::Capabilities, true) => text(format!(
-                "MODEL={},FW={FIRMWARE_VERSION},CHAN=2,GEN={},DATA=FRAM",
+                "MODEL={},FW={FIRMWARE_VERSION},CHAN=2,GEN={},DATA=FRAM;MEAS",
                 self.model(),
                 if self.present() { "AWG" } else { "PIN" }
             )),
@@ -1667,6 +1864,25 @@ impl VirtualScpi {
                 self.wait_fresh(now, than, false, query);
                 Ok(None)
             }
+            (Cmd::WaveMeasure, true) => {
+                let record = if arg.is_empty() || keyword("SCReen", arg).is_some() {
+                    false
+                } else if keyword("RECord", arg).is_some() {
+                    true
+                } else {
+                    return Err(ILLEGAL_VALUE);
+                };
+                text(self.measure(now, self.wave_source, record)?.all())
+            }
+            // Of the whole capture.
+            (Cmd::Item, true) => {
+                let (item, source) = match arg.split_once(',') {
+                    Some((item, source)) => (item.trim(), channel_arg(source.trim())?),
+                    None => (value()?, self.wave_source),
+                };
+                let measured = self.measure(now, source, true)?;
+                text(measured.item(item).ok_or(ILLEGAL_VALUE)?)
+            }
             // Of the generator, or without one of the test signal.
             (Cmd::Frequency, false) => {
                 let hz = number(value()?, &FREQUENCY, 0)?;
@@ -1676,18 +1892,19 @@ impl VirtualScpi {
             }
             (Cmd::Frequency, true) => text(self.generator.frequency.to_string()),
             // The key goes down, and up after the time given, if any.
-            // The virtual device has no screen for it to act on.
             (Cmd::Key, false) => {
                 let (name, hold) = match value()?.split_once(',') {
                     Some((name, ms)) => (name.trim(), number(ms.trim(), &[], 0)?),
                     None => (value()?, 0),
                 };
-                if !KEYS.iter().any(|key| key.eq_ignore_ascii_case(name)) {
-                    return Err(ILLEGAL_VALUE);
-                }
+                let key = KEYS
+                    .into_iter()
+                    .find(|key| key.eq_ignore_ascii_case(name))
+                    .ok_or(ILLEGAL_VALUE)?;
                 if !(0..=KEY_HOLD_MS).contains(&hold) {
                     return Err(OUT_OF_RANGE);
                 }
+                self.press(now, key);
                 let held = self.takes(Duration::from_millis(hold as u64));
                 self.wait(Wait::Until(now + held), Then::Nothing, query);
                 Ok(None)
@@ -1750,21 +1967,28 @@ impl VirtualScpi {
                 text(Sci(self.cursors.times(&settings)[which], -12).to_string())
             }
             (Cmd::CursorY(which), false) => {
-                self.cursors.y[which] = Cursors::row(number(value()?, &VOLTS, -6)?, &settings)?;
+                self.cursors.y[which] = Cursors::row(
+                    number(value()?, &VOLTS, -6)?,
+                    &settings.channels[self.keys_channel],
+                )?;
                 Ok(None)
             }
-            (Cmd::CursorY(which), true) => {
-                text(Sci(self.cursors.voltages(&settings)[which], -6).to_string())
-            }
+            (Cmd::CursorY(which), true) => text(
+                Sci(
+                    self.cursors.voltages(&settings.channels[self.keys_channel])[which],
+                    -6,
+                )
+                .to_string(),
+            ),
             (Cmd::CursorDeltaX, true) => {
                 let [a, b] = self.cursors.times(&settings);
                 text(Sci(b - a, -12).to_string())
             }
             (Cmd::CursorDeltaY, true) => {
-                let [a, b] = self.cursors.voltages(&settings);
+                let [a, b] = self.cursors.voltages(&settings.channels[self.keys_channel]);
                 text(Sci(b - a, -6).to_string())
             }
-            (Cmd::CursorSource, true) => text(format!("CHAN{}", KEYS_CHANNEL + 1)),
+            (Cmd::CursorSource, true) => text(format!("CHAN{}", self.keys_channel + 1)),
             // Nothing is saved.
             (Cmd::Storage, true) => word("blank,blank,blank,blank"),
             (Cmd::Stack, true) => word("20000"),
@@ -1825,13 +2049,8 @@ impl VirtualScpi {
             (Cmd::Mode, false) => {
                 let arg = value()?;
                 if keyword("DMM", arg).is_some() {
-                    if !self.meter.on {
-                        // Readings come anew.
-                        let function = self.meter.function;
-                        self.suspend(now, true, false);
-                        let takes = self.set_function(now, function);
-                        self.wait(Wait::Until(now + takes), Then::Nothing, query);
-                    }
+                    let takes = self.select_meter(now);
+                    self.wait(Wait::Until(now + takes), Then::Nothing, query);
                 } else if keyword("SCOPe", arg).is_some() {
                     self.suspend(now, false, false);
                 } else if keyword("GENerator", arg).is_some() || keyword("AWG", arg).is_some() {

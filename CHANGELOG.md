@@ -42,7 +42,9 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Lib: `Instrument::connect_any`, a TCP connection as a `Port`, and
   `serial::PortInfo::model`.
 - `hantek2xx2_sim` and the virtual device answer `*ESE`, `SYST:CAP?`,
-  `SYST:DMM:RES?` and the cursors, `CURS:...`, as the firmware does.
+  `SYST:DMM:RES?`, the cursors, `CURS:...`, and the measurements,
+  `WAV:MEAS?` and `MEAS:ITEM?`, as the firmware does. `SYST:KEY` works for
+  `Run/Stop`, `Auto`, `Scope`, `DMM`, `AWG` and `Channel`.
 - Lib: `Instrument::dmm_statistics` gives the count, the mean and the
   number of the last reading too, as `DmmStatistics`. Needs firmware from
   `a6e07d3` on.
@@ -58,6 +60,10 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   user needs access to serial ports: the group `uucp` or `dialout`.
 - The virtual device is a scope with the open firmware: 500 mV/div, a
   trigger level of 1 V and at most 200 MSa/s after it is connected.
+- The virtual device captures as often as a 2C72 does: up to 62 times a
+  second with one channel and 26 with both while the program captures. Its
+  bandwidth limit and its input bandwidth act on a sine wave too, and its
+  generator has the frequency steps of the device, 0.058 Hz.
 - On Linux and macOS a scope is recognized by the USB manufacturer string
   of the firmware, `hantek2xx2-fw`, and no longer by the USB IDs, which
   other devices may have. Windows does not report the string, and the IDs
