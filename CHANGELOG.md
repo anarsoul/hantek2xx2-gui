@@ -45,6 +45,10 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `SYST:DMM:RES?`, the cursors, `CURS:...`, and the measurements,
   `WAV:MEAS?` and `MEAS:ITEM?`, as the firmware does. `SYST:KEY` works for
   `Run/Stop`, `Auto`, `Scope`, `DMM`, `AWG` and `Channel`.
+- `Hold` and `Relative` with the multimeter, keys `H` and `R`: hold the
+  reading, and show the difference from a reference. They show what is set
+  with the device's keys too. In the MCP server, `multimeter` of `set`, and
+  the statistics in `get_state`. Run on the virtual device only.
 - Lib: `Instrument::dmm_statistics` gives the count, the mean and the
   number of the last reading too, as `DmmStatistics`. Needs firmware from
   `a6e07d3` on.
@@ -91,6 +95,9 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The histogram no longer keeps a channel that was turned off: it took
   the capture on the screen, which still had that channel, when it started
   anew.
+- The minimum, maximum and average of the multimeter are the statistics
+  that the device keeps. The program counted some readings twice, and one
+  that was held again and again. `Reset` restarts them on the device.
 - With the multimeter, the status bar no longer says that the device's
   keys and screen are locked, which they are not there, and shows no
   capture rate.

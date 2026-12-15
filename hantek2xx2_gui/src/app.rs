@@ -27,6 +27,7 @@ use crate::settings::{
     Action, AwgSettings, H_DIVS, NUM_CHANNELS, Settings, UNITS_PER_DIV, V_DIVS, probe_factor,
 };
 use crate::state::State;
+use hantek2xx2_lib::instrument::DmmStatistics;
 
 mod awg;
 mod connect;
@@ -51,9 +52,9 @@ const WARN_COLOR: Color32 = Color32::from_rgb(0xe0, 0xa0, 0x30);
 const ERROR_COLOR: Color32 = Color32::from_rgb(0xe0, 0x5a, 0x4f);
 const IDLE_COLOR: Color32 = Color32::from_rgb(0x90, 0x98, 0xa0);
 
-/// After the multimeter mode is changed here, readings keep reporting the
-/// old mode or its values for a moment. Only later a different mode means it
-/// was changed on the device, and only later readings count for statistics.
+/// After the multimeter mode is changed here, readings can report the old
+/// mode for a moment. Only later a different mode means it was changed on
+/// the device.
 const DMM_MODE_SETTLE: Duration = Duration::from_millis(1500);
 
 /// How long the window gets to close by itself when the program is told to
@@ -105,28 +106,6 @@ enum View {
     Xy,
     /// Levels over frequency.
     Spectrum,
-}
-
-/// Minimum, maximum and average of the multimeter readings.
-#[derive(Default)]
-struct DmmStats {
-    min: f64,
-    max: f64,
-    sum: f64,
-    count: u32,
-}
-
-impl DmmStats {
-    fn add(&mut self, value: f64) {
-        if self.count == 0 {
-            self.min = value;
-            self.max = value;
-        }
-        self.min = self.min.min(value);
-        self.max = self.max.max(value);
-        self.sum += value;
-        self.count += 1;
-    }
 }
 
 #[derive(PartialEq)]
@@ -334,7 +313,8 @@ pub struct ScopeApp {
     attention: (bool, bool),
     dmm_mode_changed: Instant,
     dmm_reading: Option<DmmReading>,
-    dmm_stats: DmmStats,
+    /// What the device tells of its readings.
+    dmm_stats: Option<DmmStatistics>,
 
     /// Functions the connected device turned out not to have.
     unavailable: Vec<DeviceFunction>,
@@ -501,7 +481,7 @@ impl ScopeApp {
             attention: (false, false),
             dmm_mode_changed: Instant::now(),
             dmm_reading: None,
-            dmm_stats: DmmStats::default(),
+            dmm_stats: None,
             unavailable: Vec::new(),
             mcp: state.mcp,
             remote: Remote::new(remote),
@@ -604,9 +584,13 @@ impl ScopeApp {
                     self.sent_acquire = None;
                     self.sent_dmm_read = None;
                     self.dmm_reading = None;
+                    self.dmm_stats = None;
                     self.waiting = false;
                 }
-                Event::Dmm(reading) => {
+                // One from before a change that is on its way: it has the
+                // hold, the relative mode or the statistics of before.
+                Event::Dmm(_, _, applied) if !self.device.is_current(applied) => {}
+                Event::Dmm(reading, statistics, _) => {
                     // Follow a change of mode made on the device.
                     if let Some(mode) = reading.mode
                         && mode != self.dmm_mode
@@ -614,16 +598,8 @@ impl ScopeApp {
                         && self.dmm_mode_changed.elapsed() > DMM_MODE_SETTLE
                     {
                         self.dmm_mode = mode;
-                        self.dmm_stats = DmmStats::default();
                     }
-                    // Right after a change of mode the readings are still
-                    // those of the old one.
-                    if reading.mode == Some(self.dmm_mode)
-                        && self.dmm_mode_changed.elapsed() > DMM_MODE_SETTLE
-                        && let Some(value) = reading.value()
-                    {
-                        self.dmm_stats.add(value);
-                    }
+                    self.dmm_stats = statistics;
                     self.dmm_reading = Some(reading);
                 }
                 Event::Function(function, applied) => {
@@ -854,13 +830,13 @@ impl ScopeApp {
             })]));
             self.dmm_mode_pending = false;
             self.dmm_mode_changed = Instant::now();
-            self.dmm_stats = DmmStats::default();
+            self.dmm_stats = None;
         }
         let dmm_read = dmm && self.mode == AcquireMode::Run;
         if self.sent_dmm_read != Some(dmm_read) {
             self.device.send(Command::Dmm(dmm_read));
             self.sent_dmm_read = Some(dmm_read);
-            self.dmm_stats = DmmStats::default();
+            self.dmm_stats = None;
             self.dmm_reading = None;
         }
 
@@ -1260,6 +1236,14 @@ impl ScopeApp {
         }
         if scope && pressed(plain, egui::Key::M) {
             self.measures_on = !self.measures_on;
+        }
+        if self.settings.function == DeviceFunction::DMM {
+            if pressed(plain, egui::Key::H) && self.can_hold() {
+                self.toggle_hold();
+            }
+            if pressed(plain, egui::Key::R) && self.can_relative() {
+                self.toggle_relative();
+            }
         }
         if !scope || self.auto_setting {
             return;
@@ -2262,7 +2246,7 @@ fn beyond_line(ui: &egui::Ui, rect: egui::Rect) -> f32 {
     if beyond < line / 2.0 { 0.0 } else { beyond }
 }
 
-const KEYS: [(&str, &str); 12] = [
+const KEYS: [(&str, &str); 14] = [
     ("Space", "Run or stop"),
     ("S", "Single capture"),
     ("A", "Auto set"),
@@ -2272,6 +2256,8 @@ const KEYS: [(&str, &str); 12] = [
     ("T", "Set the trigger level to the middle of the signal"),
     ("H", "Histogram on or off"),
     ("M", "Show or hide the measurements"),
+    ("H", "Multimeter: hold the reading"),
+    ("R", "Multimeter: relative mode on or off"),
     ("Ctrl+S", "Save as CSV"),
     ("Ctrl+P", "Save as PNG"),
     ("? F1", "Show or hide this window"),

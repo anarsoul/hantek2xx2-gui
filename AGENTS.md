@@ -41,6 +41,10 @@ of the protocol of Hantek's firmware is left in the library.
 - The single sweep of the device is not used: the GUI takes one capture
   and stops, with the device in the normal sweep. What the device reports
   as normal stays `Single` in the GUI if it was.
+  `SING` would stop the scope and leave it in the single sweep, and the
+  frame has all of the capture already.
+- The statistics of the multimeter are the device's, `SYST:DMM:STAT?`:
+  the GUI asks five times a second, the chip sends three readings.
 - The worker does not stop the scope, after a single capture neither,
   and does not put back whether it ran: it starts a scope that is
   stopped when the GUI begins to capture, and that is all.
@@ -78,13 +82,7 @@ What is to come:
    `spectrum-5us.png`, `spectrum-10us.png`: the same at 5 and 10 us/div.
    What the README says of the stream at each time base is to be read
    against the new pictures.
-3. What the firmware has and the GUI does not use: the single sweep,
-   hold, relative and the statistics of the multimeter, the bandwidth
-   limit as the device tells it for a model. `SYST:DMM:RES?` has the
-   number of the reading: the GUI asks five times a second, the chip
-   sends three readings, and the average of the GUI counts some of them
-   twice, and one that is held over and over. Not `WAV:MEAS?`: it
-   measures the same points the GUI has, and no more than the GUI does.
+3. On a device: `Hold`, `Relative` and the statistics of the multimeter.
 4. The menu next to `Connect` with two oscilloscopes, with one that
    has no serial number, and on Windows and macOS: it was run on Linux
    with one 2C72, on the virtual device and on `hantek2xx2_sim`.

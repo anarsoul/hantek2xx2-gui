@@ -82,6 +82,10 @@ pub struct DmmReading {
     pub digits: [DmmDigit; 4],
     pub prefix: DmmPrefix,
     pub unit: DmmUnit,
+    /// The device holds the reading.
+    pub hold: bool,
+    /// The reading is the difference to a reference.
+    pub relative: bool,
 }
 
 impl DmmReading {
@@ -182,6 +186,8 @@ impl DmmReading {
                 "F" => DmmUnit::Farad,
                 _ => DmmUnit::None,
             },
+            hold: read.has("HOLD"),
+            relative: read.has("REL"),
         }
     }
 }
@@ -220,6 +226,9 @@ mod tests {
         assert_eq!(reading.value(), Some(4700.0));
         let reading = read(Some(1234), 2, -3, "V", "AC NEG");
         assert_eq!(reading.to_string(), "-12.34 mV AC");
+        assert!(!reading.hold && !reading.relative);
+        let reading = read(Some(1), 3, 0, "V", "DC HOLD REL");
+        assert!(reading.hold && reading.relative);
         let over = read(None, 0, 6, "Ohm", "");
         assert!(over.is_overload());
         assert_eq!((over.value(), over.digits_string().as_str()), (None, "0L"));

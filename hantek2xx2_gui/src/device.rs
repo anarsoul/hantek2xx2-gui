@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use hantek2xx2_lib::instrument::{
-    DEPTH, GeneratorSettings, Instrument, InstrumentError, Mode, Port, ScopeSettings, TriggerState,
+    DEPTH, DmmStatistics, GeneratorSettings, Instrument, InstrumentError, Mode, Port,
+    ScopeSettings, TriggerState,
 };
 use hantek2xx2_lib::models::{VirtualSignal, VirtualWaveform};
 use hantek2xx2_lib::scpi::{Frame, ScpiError};
@@ -242,7 +243,9 @@ pub enum Event {
     /// The device refused to switch to this function: it does not have it.
     FunctionUnavailable(DeviceFunction),
     Capture(Capture),
-    Dmm(DmmReading),
+    /// The reading of the multimeter, and the statistics the device keeps
+    /// of its readings, if it tells them.
+    Dmm(DmmReading, Option<DmmStatistics>, Applied),
     /// Acquisition is running but the device did not deliver data in time,
     /// e.g. it is waiting for a trigger.
     Waiting,
@@ -834,12 +837,23 @@ impl Worker {
         };
         let read = device.dmm_function().and_then(|function| {
             let reading = device.dmm_reading()?;
-            Ok(DmmReading::of(DmmMode::of(function), &reading))
+            // The device counts each reading once, which is not to be had
+            // by asking from time to time. A firmware that does not tell
+            // is no reason to show no reading.
+            let statistics = match device.dmm_statistics() {
+                Ok(statistics) => Some(statistics),
+                Err(error) if is_gone(&error) => return Err(error),
+                Err(error) => {
+                    debug!("can not read the multimeter's statistics: {}", error);
+                    None
+                }
+            };
+            Ok((DmmReading::of(DmmMode::of(function), &reading), statistics))
         });
         match read {
-            Ok(reading) => {
+            Ok((reading, statistics)) => {
                 self.dmm_failing = false;
-                self.emit_news(Event::Dmm(reading));
+                self.emit_news(Event::Dmm(reading, statistics, self.applied));
             }
             // Nothing yet, just after the function changed.
             Err(error) if error.code() == Some(NO_DATA) => self.dmm_failing = false,
@@ -1309,9 +1323,9 @@ mod tests {
         })]));
         handle.send(acquire(AcquireMode::Stop));
         handle.send(Command::Dmm(true));
-        let events = events_until(&handle, |event| matches!(event, Event::Dmm(_)));
+        let events = events_until(&handle, |event| matches!(event, Event::Dmm(..)));
         assert!(!events.iter().any(|event| matches!(event, Event::Error(_))));
-        let Some(Event::Dmm(reading)) = events.last() else {
+        let Some(Event::Dmm(reading, _, _)) = events.last() else {
             unreachable!();
         };
         assert_eq!(reading.to_string(), "3.300 V DC");
@@ -1320,5 +1334,50 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, Event::Function(DeviceFunction::DMM, _)))
         );
+    }
+
+    /// The statistics are those of the device: a reading that was read
+    /// more than once counts once, and one that is held not at all.
+    #[test]
+    fn statistics_of_the_multimeter() {
+        let (handle, _) = virtual_scope();
+        handle.send(Command::Apply(vec![Box::new(|device| {
+            device.set_mode(Mode::Multimeter)
+        })]));
+        handle.send(Command::Dmm(true));
+        // The next reading after all that was sent.
+        let next = || {
+            let events = events_until(
+                &handle,
+                |event| matches!(event, Event::Dmm(_, _, applied) if handle.is_current(*applied)),
+            );
+            let Some(Event::Dmm(reading, Some(statistics), _)) = events.into_iter().last() else {
+                panic!("no statistics");
+            };
+            (reading, statistics)
+        };
+        let (_, first) = next();
+        let (_, mut last) = next();
+        for _ in 0..8 {
+            last = next().1;
+        }
+        // Nine polls, at five a second, of three readings a second.
+        let came = last.sequence.wrapping_sub(first.sequence);
+        assert!((1..9).contains(&came), "{came}");
+        assert_eq!(last.count - first.count, came);
+
+        handle.send(Command::Apply(vec![Box::new(|d| d.set_dmm_hold(true))]));
+        let (reading, held) = next();
+        assert!(reading.hold);
+        for _ in 0..3 {
+            assert_eq!(next().1, held);
+        }
+        handle.send(Command::Apply(vec![
+            Box::new(|d| d.set_dmm_hold(false)),
+            Box::new(|d| d.set_dmm_relative(true)),
+        ]));
+        let (reading, anew) = next();
+        assert!(reading.relative && !reading.hold);
+        assert!(anew.count < held.count);
     }
 }

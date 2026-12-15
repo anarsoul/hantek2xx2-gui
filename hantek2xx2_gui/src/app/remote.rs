@@ -21,12 +21,12 @@ use serde_json::{Map, Value, json};
 
 use super::{Link, ScopeApp, VERSION};
 use crate::analysis::{self, MathOp, Spectrum};
-use crate::device::{AcquireMode, Target, TestSignal, WAVEFORMS, is_address};
+use crate::device::{AcquireMode, Command, Target, TestSignal, WAVEFORMS, is_address};
 use crate::export;
 use crate::mcp::{Answer, Call, Content, Server};
 use crate::measure::{self, Value as Measured};
 use crate::screen::MATH_CHANNEL;
-use crate::settings::{AwgSettings, NUM_CHANNELS};
+use crate::settings::{Action, AwgSettings, NUM_CHANNELS};
 use crate::state;
 
 /// What a client is told of the server when it connects.
@@ -98,6 +98,8 @@ enum Wait {
     Unlinked,
     /// The single capture.
     Single,
+    /// A reading of the multimeter after a change of it.
+    Multimeter,
     /// The device having found its settings.
     Auto,
     /// A capture after so many, made with the settings as they are.
@@ -376,6 +378,7 @@ impl ScopeApp {
                 "function",
                 "settings",
                 "multimeter_mode",
+                "multimeter",
                 "generator",
                 "test_signal",
                 "signals",
@@ -468,6 +471,48 @@ impl ScopeApp {
             );
         }
 
+        let mut dmm_actions: Vec<Action> = Vec::new();
+        if let Some(value) = map.get("multimeter") {
+            let reading = self.dmm_reading.as_ref();
+            let Some(reading) = reading.filter(|_| function.is_none() && dmm_mode.is_none()) else {
+                return Err(
+                    "multimeter needs a reading in the present mode. Call `acquire` with \
+                     mode `run` first, and set the function and `multimeter_mode` in a \
+                     separate call."
+                        .to_owned(),
+                );
+            };
+            let given = object(
+                value,
+                "multimeter",
+                &["hold", "relative", "reset_statistics"],
+            )?;
+            let flag = |name: &str| {
+                given
+                    .get(name)
+                    .map(|value| {
+                        value
+                            .as_bool()
+                            .ok_or_else(|| format!("multimeter: `{name}` must be true or false."))
+                    })
+                    .transpose()
+            };
+            if let Some(relative) = flag("relative")? {
+                if relative && !reading.relative && reading.value().is_none() {
+                    return Err(
+                        "multimeter: `relative` needs a reading within the range.".to_owned()
+                    );
+                }
+                dmm_actions.push(Box::new(move |d| d.set_dmm_relative(relative)));
+            }
+            if let Some(hold) = flag("hold")? {
+                dmm_actions.push(Box::new(move |d| d.set_dmm_hold(hold)));
+            }
+            if flag("reset_statistics")? == Some(true) {
+                dmm_actions.push(Box::new(|d| d.reset_dmm_statistics()));
+            }
+        }
+
         // The generator is set from what the device told of it: nothing
         // is sent before that is known.
         let mut awg = self.awg.clone();
@@ -552,6 +597,14 @@ impl ScopeApp {
             self.dmm_mode_pending = true;
             // What was read is of the mode before.
             self.dmm_reading = None;
+            self.dmm_stats = None;
+        }
+        // Answered with the first reading after the change.
+        let dmm_changed = !dmm_actions.is_empty();
+        if dmm_changed {
+            self.device.send(Command::Apply(dmm_actions));
+            self.dmm_reading = None;
+            self.dmm_stats = None;
         }
         self.awg = awg;
         self.test_signal = test_signal;
@@ -579,6 +632,9 @@ impl ScopeApp {
         if to_generator {
             return Ok(self.wait(Wait::Generator));
         }
+        if dmm_changed {
+            return Ok(self.wait(Wait::Multimeter));
+        }
         Ok(Reply::Now(text(&self.state_json())))
     }
 
@@ -599,6 +655,10 @@ impl ScopeApp {
                          with mode `stop` to cancel."
                     }
                     Wait::Auto => "Auto has not finished yet and is still running.",
+                    Wait::Multimeter => {
+                        "The setting was sent, but no reading has arrived since. Call \
+                         `get_state` to see the next one."
+                    }
                     Wait::Generator => {
                         "The device has not reported its generator settings. It may have no \
                          generator. Call `get_state` to see its current function."
@@ -645,6 +705,15 @@ impl ScopeApp {
             }
             Wait::Single => self.mode == AcquireMode::Stop,
             Wait::Auto => !self.auto_setting,
+            Wait::Multimeter => {
+                if self.dmm_reading.is_none() && self.mode == AcquireMode::Stop {
+                    let fault = self.error.clone();
+                    return Some(Err(fault.unwrap_or_else(|| {
+                        "Reading the multimeter stopped before a reading arrived.".to_owned()
+                    })));
+                }
+                self.dmm_reading.is_some()
+            }
             // A device that has none refuses, and is the scope again.
             Wait::Generator => {
                 if self.settings.function != DeviceFunction::AWG {
@@ -748,7 +817,18 @@ impl ScopeApp {
                 "shown": reading.to_string(),
                 "value": reading.value(),
                 "unit": reading.unit.symbol(),
+                "hold": reading.hold,
+                "relative": reading.relative,
             });
+            if let Some(statistics) = &self.dmm_stats {
+                let mut told = json!({"count": statistics.count});
+                if let Some(values) = &statistics.values {
+                    told["min"] = json!(values.min);
+                    told["max"] = json!(values.max);
+                    told["mean"] = json!(values.mean);
+                }
+                state["multimeter"]["statistics"] = told;
+            }
         }
         if self.settings.function == DeviceFunction::AWG && self.awg_applied.is_some() {
             state["generator"] = generator_json(&self.awg, self.awg_output);
@@ -1370,6 +1450,22 @@ fn tools() -> Value {
                             `multimeter`, set before or in the same call. Connect the test \
                             leads to the sockets for that mode. With `acquire` mode `run`, \
                             `get_state` shows the reading once it is in the new mode.",
+                    },
+                    "multimeter": {
+                        "type": "object",
+                        "description": "Needs a reading: call `acquire` with mode `run` \
+                            first. `hold` holds the reading. `relative` takes the present \
+                            reading as the reference and shows the difference from it, and \
+                            restarts the statistics. `reset_statistics` restarts the \
+                            statistics that `get_state` shows: the count, minimum, maximum \
+                            and mean of the readings within the range. A new mode ends \
+                            `hold` and `relative`.",
+                        "properties": {
+                            "hold": {"type": "boolean"},
+                            "relative": {"type": "boolean"},
+                            "reset_statistics": {"type": "boolean"},
+                        },
+                        "additionalProperties": false,
                     },
                     "generator": {
                         "type": "object",

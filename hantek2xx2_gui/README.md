@@ -153,8 +153,15 @@ With the device in the `Multimeter` function, the row at the top chooses
 what it measures: `AC A`, `DC A`, `AC mA`, `DC mA`, `DC mV`, `DC V`,
 `AC V`, `Capacitance`, `Resistance`, `Continuity` or `Diode`. `Run` reads
 the multimeter. The reading is shown as the device's screen shows it, four
-digits with the unit, with its minimum, maximum and average below;
-`Reset` restarts these statistics.
+digits with the unit, with its minimum, maximum and average below. The
+device keeps these statistics: it counts each reading within the range once,
+and starts them when a measurement is chosen. `Reset` restarts them.
+
+`Hold` holds the reading, as the device's `Run/Stop` key does. Readings
+that arrive while it is held are not counted. `Relative` takes the present
+reading as the reference, shows the difference from it and restarts the
+statistics; press it again to show the readings themselves. Choosing
+another measurement ends both.
 
 The device's keys and screen are not locked while the multimeter is read.
 A measurement chosen with the device's keys is taken over here.
@@ -173,7 +180,8 @@ These work whenever no text is being typed. On macOS, `Ctrl` is `Cmd`.
 | `1` `2` | Toggle channel 1 or 2 |
 | `T` | Trigger level to 50 % of the signal |
 | `M` | Show or hide the measurements |
-| `H` | Toggle the histogram |
+| `H` | Toggle the histogram; with the multimeter, hold the reading |
+| `R` | With the multimeter, relative mode on or off |
 | `Ctrl+S` | Save as CSV |
 | `Ctrl+P` | Save as PNG |
 | `?` `F1` | Show keyboard and mouse help |
@@ -547,7 +555,7 @@ window answers nothing.
 | --- | --- |
 | `get_state` | The device, its function, whether it is capturing, the settings by name, the last error; without a device, the serial ports of the oscilloscopes found |
 | `connect`, `disconnect` | Connect to the first oscilloscope found, with `serial_number` or `port` to a certain one, with `address` to a network address, or with `virtual` to the virtual device; disconnect |
-| `set` | The function, scope settings by their preset names, the multimeter mode, the generator or the test signal, the signals of the virtual device |
+| `set` | The function, scope settings by their preset names, the multimeter mode, the multimeter's hold and relative mode, the generator or the test signal, the signals of the virtual device |
 | `acquire` | `run`, `stop`, `single`, or `auto` like the device's Auto key |
 | `wait_for_capture` | Returns once a capture taken with the current settings has arrived |
 | `get_measurements` | Vpp, mean, RMS, frequency and the other measurements of the capture shown |
