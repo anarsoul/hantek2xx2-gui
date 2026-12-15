@@ -9,8 +9,9 @@
 //!
 //! What it is not: the screen and the keys. `SYST:KEY` takes the names of
 //! the keys and does nothing with them, and `DISP:DATA?` gives a picture of
-//! the right size with a grid on it. Nothing is saved, and the debug
-//! console says nothing with `SYST:LOG ON`.
+//! the right size with a grid on it, without the cursors that `CURS:...`
+//! sets. Nothing is saved, and the debug console says nothing with
+//! `SYST:LOG ON`.
 //!
 //! It runs only when it is written to or read from: it has no thread. What
 //! the firmware takes its time for, this takes the same time for, unless
@@ -67,6 +68,76 @@ const KEYS: [&str; 19] = [
 const PERSISTENCE: [Option<Option<i64>>; 4] =
     [None, Some(Some(1000)), Some(Some(5000)), Some(None)];
 
+/// The channel the keys act on, which the cursors of the voltage are of:
+/// only the keys change it, and they do nothing here.
+const KEYS_CHANNEL: usize = 0;
+/// What the cursors can be, as `CURS:MODE` takes it: off, those of the
+/// time, those of the voltage, or all.
+const CURSOR_MODES: [&str; 4] = ["OFF", "TIME", "VOLTage", "BOTH"];
+
+/// The cursors. They are kept as places on the screen, 25 to a division,
+/// as the trigger level is.
+#[derive(Clone, Copy)]
+struct Cursors {
+    /// Which of `CURSOR_MODES`.
+    mode: usize,
+    /// A and B of the time: columns right of the middle.
+    x: [i16; 2],
+    /// A and B of the voltage: counts above the middle.
+    y: [i16; 2],
+}
+
+impl Cursors {
+    const START: Self = Self {
+        mode: 0,
+        x: [-50, 50],
+        y: [50, -50],
+    };
+    /// The screen: 300 columns and 200 rows.
+    const COLUMNS: std::ops::RangeInclusive<i64> = -150..=149;
+    const ROWS: std::ops::RangeInclusive<i64> = -99..=100;
+
+    /// The times of A and B after the trigger in ps.
+    fn times(&self, settings: &Settings) -> [i64; 2] {
+        let division = timebase::per_division(settings.timebase) as i64;
+        self.x
+            .map(|x| (i64::from(x) - i64::from(settings.position)) * division * 1000 / 25)
+    }
+
+    /// The column nearest to a time in ps, if it is on the screen.
+    fn column(ps: i64, settings: &Settings) -> Result<i16, i16> {
+        let division = timebase::per_division(settings.timebase) as i64;
+        let columns = div_round(ps.checked_mul(25).ok_or(OUT_OF_RANGE)?, division * 1000);
+        Self::place(columns, i64::from(settings.position), Self::COLUMNS)
+    }
+
+    /// The voltages of A and B in uV, at the tip of the probe.
+    fn voltages(&self, settings: &Settings) -> [i64; 2] {
+        let input = &settings.channels[KEYS_CHANNEL];
+        self.y.map(|y| {
+            (i64::from(y) - i64::from(input.position)) * i64::from(input.division_mv()) * 1000 / 25
+        })
+    }
+
+    /// The count nearest to a voltage in uV, if it is on the screen.
+    fn row(uv: i64, settings: &Settings) -> Result<i16, i16> {
+        let input = &settings.channels[KEYS_CHANNEL];
+        let counts = div_round(
+            uv.checked_mul(25).ok_or(OUT_OF_RANGE)?,
+            i64::from(input.division_mv()) * 1000,
+        );
+        Self::place(counts, i64::from(input.position), Self::ROWS)
+    }
+
+    fn place(steps: i64, from: i64, on: std::ops::RangeInclusive<i64>) -> Result<i16, i16> {
+        let place = steps.checked_add(from).ok_or(OUT_OF_RANGE)?;
+        if !on.contains(&place) {
+            return Err(OUT_OF_RANGE);
+        }
+        Ok(place as i16)
+    }
+}
+
 /// The functions of the multimeter.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Function {
@@ -99,6 +170,23 @@ impl Function {
             Self::AcA => "CURR:AC",
             Self::DcMa => "MCUR:DC",
             Self::AcMa => "MCUR:AC",
+        }
+    }
+
+    /// The number OpenOSC has for it, in `SYST:DMM:RES?`.
+    fn number(self) -> u8 {
+        match self {
+            Self::DcV => 0,
+            Self::AcV => 1,
+            Self::Resistance => 2,
+            Self::Continuity => 3,
+            Self::Diode => 4,
+            Self::Capacitance => 5,
+            Self::DcA => 6,
+            Self::AcA => 7,
+            Self::DcMv => 8,
+            Self::DcMa => 10,
+            Self::AcMa => 11,
         }
     }
 
@@ -178,7 +266,14 @@ struct Meter {
     function: Function,
     /// From when the chip sends readings of the function.
     since: Instant,
-    hold: bool,
+    /// While the reading is held: the frames there were when that began.
+    hold: Option<u32>,
+    /// Frames that came while a reading was held, before this hold.
+    skipped: u32,
+    /// Readings from before the function was set.
+    before: u32,
+    /// Readings of the function that are not in the statistics.
+    uncounted: u32,
     /// The relative mode: readings are the difference to the one there
     /// was when it was turned on. That one never changes here, so the
     /// difference is 0.
@@ -195,10 +290,53 @@ impl Meter {
         (elapsed.as_millis() / FRAME_PERIOD.as_millis()) as u32
     }
 
+    /// Frames that were taken for the reading since the function was set:
+    /// all but those that came during a hold.
+    fn taken(&self, now: Instant) -> u32 {
+        let frames = self.hold.unwrap_or_else(|| self.frames(now));
+        frames.saturating_sub(self.skipped)
+    }
+
+    /// The number of the last reading, of all since the device is on.
+    fn sequence(&self, now: Instant) -> u32 {
+        self.before.wrapping_add(self.taken(now))
+    }
+
+    /// Readings in the statistics: none of those over the range.
+    fn counted(&self, now: Instant) -> u32 {
+        match self.reading(now) {
+            Some(Some(_)) => self.taken(now).saturating_sub(self.uncounted),
+            _ => 0,
+        }
+    }
+
+    /// Holds the reading, or releases it.
+    fn set_hold(&mut self, now: Instant, hold: bool) {
+        match (self.hold, hold) {
+            (None, true) => self.hold = Some(self.frames(now)),
+            (Some(frames), false) => {
+                self.skipped += self.frames(now).saturating_sub(frames);
+                self.hold = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Drops the reading, and with it the hold, the relative mode and the
+    /// statistics.
+    fn forget(&mut self, now: Instant) {
+        self.before = self.sequence(now);
+        self.since = now;
+        self.hold = None;
+        self.relative = false;
+        self.skipped = 0;
+        self.uncounted = 0;
+    }
+
     /// The reading as it is shown, if there is one: `None` inside for
     /// more than the range holds.
     fn reading(&self, now: Instant) -> Option<Option<(i32, i32)>> {
-        (self.frames(now) > 0).then(|| {
+        (self.taken(now) > 0).then(|| {
             let (value, exponent) = self.function.value()?;
             Some((if self.relative { 0 } else { value }, exponent))
         })
@@ -265,6 +403,7 @@ enum Cmd {
     Rst,
     Cls,
     Esr,
+    Ese,
     Stb,
     Opc,
     Wai,
@@ -282,6 +421,8 @@ enum Cmd {
     Limit,
     TriggerForce,
     Shown,
+    Result,
+    Capabilities,
     RemoteMode,
     TimeScale,
     TimeOffset,
@@ -317,6 +458,14 @@ enum Cmd {
     Storage,
     Stack,
     Persistence,
+    CursorMode,
+    /// The time of cursor A, 0, or B, 1.
+    CursorX(usize),
+    /// Its voltage.
+    CursorY(usize),
+    CursorDeltaX,
+    CursorDeltaY,
+    CursorSource,
     Mode,
     Configure(Function),
     Function,
@@ -337,11 +486,12 @@ enum Cmd {
 /// The headers, in the order of the firmware: the first that fits is
 /// taken. The capitals are the short form; `#` is where the number of a
 /// channel goes.
-const COMMANDS: [(&str, Cmd); 100] = [
+const COMMANDS: [(&str, Cmd); 111] = [
     ("*IDN", Cmd::Idn),
     ("*RST", Cmd::Rst),
     ("*CLS", Cmd::Cls),
     ("*ESR", Cmd::Esr),
+    ("*ESE", Cmd::Ese),
     ("*STB", Cmd::Stb),
     ("*OPC", Cmd::Opc),
     ("*WAI", Cmd::Wai),
@@ -361,6 +511,8 @@ const COMMANDS: [(&str, Cmd); 100] = [
     ("TFORce", Cmd::TriggerForce),
     ("TRIGger:FORCe", Cmd::TriggerForce),
     ("SYSTem:DMM:READing", Cmd::Shown),
+    ("SYSTem:DMM:RESult", Cmd::Result),
+    ("SYSTem:CAPabilities", Cmd::Capabilities),
     ("SYSTem:REMote", Cmd::RemoteMode),
     ("TIMebase:SCALe", Cmd::TimeScale),
     ("TIMebase:MAIN:SCALe", Cmd::TimeScale),
@@ -394,6 +546,14 @@ const COMMANDS: [(&str, Cmd); 100] = [
     ("DISPlay:DATA", Cmd::Screen),
     ("DISPlay:BRIGhtness", Cmd::Brightness),
     ("DISPlay:PERSistence", Cmd::Persistence),
+    ("CURSor:MODE", Cmd::CursorMode),
+    ("CURSor:XA", Cmd::CursorX(0)),
+    ("CURSor:XB", Cmd::CursorX(1)),
+    ("CURSor:YA", Cmd::CursorY(0)),
+    ("CURSor:YB", Cmd::CursorY(1)),
+    ("CURSor:XDELta", Cmd::CursorDeltaX),
+    ("CURSor:YDELta", Cmd::CursorDeltaY),
+    ("CURSor:SOURce", Cmd::CursorSource),
     ("SYSTem:BEEPer:STATe", Cmd::Beeper),
     ("SYSTem:BEEPer", Cmd::Beeper),
     ("CALibrate:ZERO", Cmd::Zero),
@@ -526,6 +686,8 @@ pub struct VirtualScpi {
     /// The oldest first.
     errors: Vec<i16>,
     esr: u8,
+    /// What `*ESE` set. It is only kept: `*STB?` does not depend on it.
+    ese: u8,
     wave_source: usize,
     wave_start: usize,
     wave_stop: usize,
@@ -536,6 +698,7 @@ pub struct VirtualScpi {
     /// 1 to 10.
     backlight: u8,
     persistence: usize,
+    cursors: Cursors,
 
     scope: Scope,
     generator: Generator,
@@ -571,6 +734,7 @@ impl VirtualScpi {
             born: now,
             errors: Vec::new(),
             esr: 0,
+            ese: 0,
             wave_source: 0,
             wave_start: 1,
             wave_stop: DEPTH,
@@ -579,6 +743,7 @@ impl VirtualScpi {
             beeper: true,
             backlight: 10,
             persistence: 0,
+            cursors: Cursors::START,
             scope: Scope::new(0.0),
             generator: Generator::START,
             has_generator: true,
@@ -588,7 +753,10 @@ impl VirtualScpi {
                 on: false,
                 function: Function::DcV,
                 since: now,
-                hold: false,
+                hold: None,
+                skipped: 0,
+                before: 0,
+                uncounted: 0,
                 relative: false,
             },
             interleave: [None; 2],
@@ -657,6 +825,19 @@ impl VirtualScpi {
 
     fn at(&self, secs: f64) -> Instant {
         self.born + Duration::from_secs_f64(secs.max(0.0))
+    }
+
+    /// The model: D with a generator, not with one that `SYST:AWG:FORC`
+    /// made up, and 4 or 7 for 40 MHz or 70 MHz, which only the end of
+    /// the serial number tells, `-40` or `-70`; `x` if there is none.
+    fn model(&self) -> String {
+        let letter = if self.has_generator { 'D' } else { 'C' };
+        let digit = match SERIAL.rsplit_once('-') {
+            Some((_, "40")) => '4',
+            Some((_, "70")) => '7',
+            _ => 'x',
+        };
+        format!("2{letter}{digit}2")
     }
 
     /// Whether the device is taken for one with a generator.
@@ -737,7 +918,10 @@ impl VirtualScpi {
             let output = self.output();
             self.scope.pause(self.secs(now), &output);
         }
-        self.meter.on = meter;
+        if self.meter.on != meter {
+            self.meter.forget(now);
+            self.meter.on = meter;
+        }
         self.generator_mode = generator;
         if was && !self.suspended() && self.scope.running {
             self.scope.restart(self.secs(now));
@@ -748,9 +932,8 @@ impl VirtualScpi {
     /// relative mode, and the chip takes a while before it sends readings
     /// of it.
     fn set_function(&mut self, now: Instant, function: Function) -> Duration {
+        self.meter.forget(now);
         self.meter.function = function;
-        self.meter.hold = false;
-        self.meter.relative = false;
         // One that is selected in the oscilloscope mode is set when the
         // multimeter is selected.
         let takes = if self.meter.on {
@@ -975,20 +1158,18 @@ impl VirtualScpi {
         self.advance(now);
         let settings = self.scope.settings;
         match (cmd, query) {
-            // The model: D with a generator, and 4 or 7 for 40 MHz or
-            // 70 MHz, which only the end of the serial number tells,
-            // `-40` or `-70`; `x` if there is none.
-            (Cmd::Idn, true) => {
-                let letter = if self.has_generator { 'D' } else { 'C' };
-                let digit = match SERIAL.rsplit_once('-') {
-                    Some((_, "40")) => '4',
-                    Some((_, "70")) => '7',
-                    _ => 'x',
-                };
-                text(format!(
-                    "hantek2xx2-fw,2{letter}{digit}2,{SERIAL},{FIRMWARE_VERSION}"
-                ))
-            }
+            (Cmd::Idn, true) => text(format!(
+                "hantek2xx2-fw,{},{SERIAL},{FIRMWARE_VERSION}",
+                self.model()
+            )),
+            // `PIN` is a square wave of which only the frequency and the
+            // duty cycle can be set. `MEAS` is not in the list, which the
+            // firmware has: there is no `WAV:MEAS?` here.
+            (Cmd::Capabilities, true) => text(format!(
+                "MODEL={},FW={FIRMWARE_VERSION},CHAN=2,GEN={},DATA=FRAM",
+                self.model(),
+                if self.present() { "AWG" } else { "PIN" }
+            )),
             (Cmd::Rst, false) => {
                 self.scope.remote = false;
                 self.wave_source = 0;
@@ -1002,6 +1183,7 @@ impl VirtualScpi {
                     *new = Settings::START;
                     Ok(())
                 })?;
+                self.cursors = Cursors::START;
                 self.wait(Wait::Until(now + takes), Then::Nothing, query);
                 Ok(None)
             }
@@ -1011,6 +1193,12 @@ impl VirtualScpi {
                 Ok(None)
             }
             (Cmd::Esr, true) => text(std::mem::take(&mut self.esr).to_string()),
+            (Cmd::Ese, false) => {
+                let ese = number(value()?, &[], 0)?;
+                self.ese = u8::try_from(ese).map_err(|_| OUT_OF_RANGE)?;
+                Ok(None)
+            }
+            (Cmd::Ese, true) => text(self.ese.to_string()),
             (Cmd::Stb, true) => {
                 let errors = if self.errors.is_empty() {
                     0
@@ -1199,7 +1387,7 @@ impl VirtualScpi {
                     (shown.current == Some((0, 2)), "DC"),
                     (shown.current == Some((0, 3)), "AC"),
                     (true, "AUTO"),
-                    (self.meter.hold, "HOLD"),
+                    (self.meter.hold.is_some(), "HOLD"),
                     (self.meter.relative, "REL"),
                     (function == Function::Diode, "DIOD"),
                     (function == Function::Continuity, "CONT"),
@@ -1212,6 +1400,39 @@ impl VirtualScpi {
                     shown.prefix,
                     function.unit(),
                     flags.join(" ")
+                ))
+            }
+            // As OpenOSC has it: the function, the reading, how it is, a
+            // second reading and its quantity and the range, which are
+            // not known, auto range, hold, relative mode, the number of
+            // the reading and its time in us. Not an error without one.
+            (Cmd::Result, true) => {
+                const OK: u8 = 0;
+                const NO_READING_YET: u8 = 1;
+                const OVER_RANGE: u8 = 6;
+                let meter = &self.meter;
+                let reading = meter.reading(now);
+                let (value, status) = match reading {
+                    None => ("NAN".to_string(), NO_READING_YET),
+                    Some(None) => ("NAN".to_string(), OVER_RANGE),
+                    Some(Some((value, exponent))) => {
+                        (Sci(i64::from(value), exponent).to_string(), OK)
+                    }
+                };
+                // The chip chooses the range of every reading here.
+                let auto = if reading.is_some() { 1 } else { -1 };
+                let time = reading.map_or(0, |_| {
+                    let frames = meter.hold.unwrap_or_else(|| meter.frames(now));
+                    (meter.since + FRAME_PERIOD * frames)
+                        .saturating_duration_since(self.born)
+                        .as_micros()
+                });
+                text(format!(
+                    "{},{value},{status},NAN,0,0,{auto},{},{},{},{time}",
+                    meter.function.number(),
+                    u8::from(meter.hold.is_some()),
+                    u8::from(meter.relative),
+                    meter.sequence(now),
                 ))
             }
             (Cmd::TimeScale, false) => {
@@ -1508,6 +1729,42 @@ impl VirtualScpi {
                 Some(None) => word("INF"),
                 Some(Some(ms)) => text((ms / 1000).to_string()),
             },
+            (Cmd::CursorMode, false) => {
+                let arg = value()?;
+                self.cursors.mode = CURSOR_MODES
+                    .iter()
+                    .position(|mode| keyword(mode, arg).is_some())
+                    .ok_or(ILLEGAL_VALUE)?;
+                Ok(None)
+            }
+            (Cmd::CursorMode, true) => word(
+                CURSOR_MODES[self.cursors.mode].trim_end_matches(|c: char| c.is_ascii_lowercase()),
+            ),
+            // A cursor is on a column or a row of the screen: the
+            // nearest one.
+            (Cmd::CursorX(which), false) => {
+                self.cursors.x[which] = Cursors::column(number(value()?, &TIME, -12)?, &settings)?;
+                Ok(None)
+            }
+            (Cmd::CursorX(which), true) => {
+                text(Sci(self.cursors.times(&settings)[which], -12).to_string())
+            }
+            (Cmd::CursorY(which), false) => {
+                self.cursors.y[which] = Cursors::row(number(value()?, &VOLTS, -6)?, &settings)?;
+                Ok(None)
+            }
+            (Cmd::CursorY(which), true) => {
+                text(Sci(self.cursors.voltages(&settings)[which], -6).to_string())
+            }
+            (Cmd::CursorDeltaX, true) => {
+                let [a, b] = self.cursors.times(&settings);
+                text(Sci(b - a, -12).to_string())
+            }
+            (Cmd::CursorDeltaY, true) => {
+                let [a, b] = self.cursors.voltages(&settings);
+                text(Sci(b - a, -6).to_string())
+            }
+            (Cmd::CursorSource, true) => text(format!("CHAN{}", KEYS_CHANNEL + 1)),
             // Nothing is saved.
             (Cmd::Storage, true) => word("blank,blank,blank,blank"),
             (Cmd::Stack, true) => word("20000"),
@@ -1657,29 +1914,47 @@ impl VirtualScpi {
                 if !self.meter.on {
                     return Err(CONFLICT);
                 }
-                self.meter.hold = hold;
+                self.meter.set_hold(now, hold);
                 Ok(None)
             }
-            (Cmd::Hold, true) => flag(self.meter.hold),
+            (Cmd::Hold, true) => flag(self.meter.hold.is_some()),
             // Not without a reading to take for the reference.
             (Cmd::Relative, false) => {
                 let relative = on_off(value()?)?;
                 if relative && !matches!(self.meter.reading(now), Some(Some(_))) {
                     return Err(NO_DATA);
                 }
-                self.meter.relative = relative;
+                // The readings before and after are not to be compared.
+                if self.meter.relative != relative {
+                    self.meter.relative = relative;
+                    self.meter.uncounted = self.meter.taken(now);
+                }
                 Ok(None)
             }
             (Cmd::Relative, true) => flag(self.meter.relative),
-            // The reading never changes: it is the least and the most.
+            // As OpenOSC has it: how many readings, the least, the most,
+            // the mean, the quantity, which is not told, and the number
+            // of the last reading. The reading never changes: it is the
+            // least, the most and the mean.
             (Cmd::Statistics, true) => {
-                let (value, exponent) = self.meter.reading(now).flatten().ok_or(NO_DATA)?;
-                let reading = Sci(i64::from(value), exponent).to_string();
-                text(format!("{reading},{reading}"))
+                let count = self.meter.counted(now);
+                let reading = match self.meter.reading(now) {
+                    Some(Some((value, exponent))) if count > 0 => {
+                        Sci(i64::from(value), exponent).to_string()
+                    }
+                    _ => "NAN".to_string(),
+                };
+                text(format!(
+                    "{count},{reading},{reading},{reading},0,{}",
+                    self.meter.sequence(now)
+                ))
             }
-            (Cmd::StatisticsReset, false) => Ok(None),
+            (Cmd::StatisticsReset, false) => {
+                self.meter.uncounted = self.meter.taken(now);
+                Ok(None)
+            }
             (Cmd::Packet, true) => {
-                if self.meter.frames(now) == 0 {
+                if self.meter.taken(now) == 0 {
                     return Err(NO_DATA);
                 }
                 let frame = self.meter.frame();

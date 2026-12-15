@@ -240,8 +240,26 @@ fn multimeter() {
     );
     assert!(close(reading.value().unwrap(), 0.125));
     assert!(reading.has("DC") && !reading.has("HOLD"));
-    assert_eq!(meter.dmm_statistics().unwrap(), (0.125, 0.125));
+    let statistics = meter.dmm_statistics().unwrap();
+    assert!(statistics.count >= 1 && statistics.sequence >= statistics.count);
+    assert_eq!(
+        statistics.values,
+        Some(DmmExtremes {
+            min: 0.125,
+            max: 0.125,
+            mean: 0.125
+        })
+    );
+    // As the firmware may have it, and as it was before it counted.
+    let parsed = DmmStatistics::parse("12,-1.2e-02,3.3e+00,1.504e+00,0,4711").unwrap();
+    assert_eq!((parsed.count, parsed.sequence), (12, 4711));
+    assert_eq!(parsed.values.unwrap().mean, 1.504);
+    assert_eq!(DmmStatistics::parse("1.2e-02,3.3e+00"), None);
+    // None is not an error. The hold keeps another from coming.
+    meter.set_dmm_hold(true).unwrap();
     meter.reset_dmm_statistics().unwrap();
+    let none = meter.dmm_statistics().unwrap();
+    assert_eq!((none.count, none.values), (0, None));
 
     meter.set_dmm_hold(true).unwrap();
     assert!(meter.dmm_hold().unwrap());

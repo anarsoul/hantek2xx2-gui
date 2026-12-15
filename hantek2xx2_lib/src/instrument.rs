@@ -344,6 +344,52 @@ pub struct DmmReading {
     pub flags: Vec<String>,
 }
 
+/// The statistics the multimeter keeps of its readings. Those over the
+/// range are not counted, nor those that come while the reading is held.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DmmStatistics {
+    pub count: u32,
+    /// Of the readings that were counted, in V, A, ohm or F; `None` if
+    /// there are none.
+    pub values: Option<DmmExtremes>,
+    /// The number of the last reading, which is another for every new one
+    /// and stands while the reading is held.
+    pub sequence: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DmmExtremes {
+    pub min: f64,
+    pub max: f64,
+    pub mean: f64,
+}
+
+impl DmmStatistics {
+    /// `<count>,<min>,<max>,<mean>,<quantity>,<sequence>`. The quantity is
+    /// always 0.
+    fn parse(reply: &str) -> Option<Self> {
+        let fields: Vec<&str> = reply.split(',').map(str::trim).collect();
+        let [count, min, max, mean, _, sequence] = fields[..] else {
+            return None;
+        };
+        let count = count.parse().ok()?;
+        let values = if count == 0 {
+            None
+        } else {
+            Some(DmmExtremes {
+                min: min.parse().ok()?,
+                max: max.parse().ok()?,
+                mean: mean.parse().ok()?,
+            })
+        };
+        Some(Self {
+            count,
+            values,
+            sequence: sequence.parse().ok()?,
+        })
+    }
+}
+
 impl DmmReading {
     fn parse(reply: &str) -> Option<Self> {
         let mut fields = reply.trim().split(',');
@@ -924,12 +970,10 @@ impl<T: Read + Write> Instrument<T> {
         self.command(&format!("SYST:DMM:REL {}", on_off(on)))
     }
 
-    /// The minimum and the maximum reading since they were started anew.
-    pub fn dmm_statistics(&mut self) -> Result<(f64, f64)> {
-        self.query_word("SYST:DMM:STAT?", |reply| {
-            let (min, max) = reply.split_once(',')?;
-            Some((min.trim().parse().ok()?, max.trim().parse().ok()?))
-        })
+    /// The statistics of the readings since the function was set, the
+    /// relative mode was changed or they were started anew.
+    pub fn dmm_statistics(&mut self) -> Result<DmmStatistics> {
+        self.query_word("SYST:DMM:STAT?", DmmStatistics::parse)
     }
 
     pub fn reset_dmm_statistics(&mut self) -> Result<()> {

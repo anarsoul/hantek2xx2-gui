@@ -40,6 +40,11 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `hantek2xx2_sim`.
 - Lib: `Instrument::connect_any`, a TCP connection as a `Port`, and
   `serial::PortInfo::model`.
+- `hantek2xx2_sim` and the virtual device answer `*ESE`, `SYST:CAP?`,
+  `SYST:DMM:RES?` and the cursors, `CURS:...`, as the firmware does.
+- Lib: `Instrument::dmm_statistics` gives the count, the mean and the
+  number of the last reading too, as `DmmStatistics`. Needs firmware from
+  `a6e07d3` on.
 - Lib: `Instrument::set_sample_rate_limit` and
   `ScopeSettings::sample_rate_limit`, and `ACQ:SRAT:LIM` and `WAV:RAW?` in
   the virtual device.

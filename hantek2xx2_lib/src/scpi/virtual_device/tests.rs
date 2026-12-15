@@ -724,7 +724,11 @@ fn multimeter() {
         frame_digits(&scpi.query("SYST:DMM:PACK?").unwrap()),
         (vec![0, 7, 0, 7], 3)
     );
-    assert_eq!(scpi.query("SYST:DMM:STAT?").unwrap(), "7.07e-01,7.07e-01");
+    let statistics = scpi.query("SYST:DMM:STAT?").unwrap();
+    assert!(
+        statistics.contains(",7.07e-01,7.07e-01,7.07e-01,0,"),
+        "{statistics}"
+    );
     scpi.command("SYST:DMM:HOLD ON;SYST:DMM:REL ON;SYST:DMM:STAT:RES")
         .unwrap();
     assert_eq!(
@@ -748,6 +752,101 @@ fn multimeter() {
     // `*RST` selects the oscilloscope and DC voltage.
     scpi.command("CONF:RES;SYST:MODE DMM;*RST").unwrap();
     assert_eq!(scpi.query("SYST:MODE?;FUNC?").unwrap(), "SCOP;VOLT:DC");
+}
+
+/// `SYST:DMM:RES?` and `SYST:DMM:STAT?`, with and without a reading.
+#[test]
+fn multimeter_as_openosc_has_it() {
+    let mut scpi = scope();
+    let fields = |reply: String| -> Vec<String> { reply.split(',').map(str::to_string).collect() };
+    // In the mode of the scope there is the function, and no error.
+    assert_eq!(
+        scpi.query("SYST:DMM:RES?;SYST:DMM:STAT?").unwrap(),
+        "0,NAN,1,NAN,0,0,-1,0,0,0,0;0,NAN,NAN,NAN,0,0"
+    );
+    scpi.command("SYST:MODE DMM;CONF:MVOL:DC").unwrap();
+    scpi.query("READ?").unwrap();
+    let first = fields(scpi.query("SYST:DMM:RES?").unwrap());
+    assert_eq!(first.len(), 11);
+    assert_eq!(
+        first[..9],
+        ["8", "1.25e-01", "0", "NAN", "0", "0", "1", "0", "0"]
+    );
+    let sequence = |fields: &[String]| fields[9].parse::<u32>().unwrap();
+    assert!(sequence(&first) > 0 && first[10] != "0");
+
+    // While it is held there is no other reading, and then there is.
+    scpi.command("SYST:DMM:HOLD ON").unwrap();
+    let held = fields(scpi.query("SYST:DMM:RES?").unwrap());
+    let counted = scpi.query("SYST:DMM:STAT?").unwrap();
+    assert_eq!(held[7], "1");
+    scpi.query("READ?").unwrap();
+    assert_eq!(fields(scpi.query("SYST:DMM:RES?").unwrap()), held);
+    assert_eq!(scpi.query("SYST:DMM:STAT?").unwrap(), counted);
+    scpi.command("SYST:DMM:HOLD OFF").unwrap();
+    scpi.query("READ?").unwrap();
+    let released = fields(scpi.query("SYST:DMM:RES?").unwrap());
+    assert!(sequence(&released) > sequence(&held));
+    // Not one for every frame that came meanwhile.
+    assert!(sequence(&released) <= sequence(&held) + 2, "{released:?}");
+
+    // Over the range: a status, and not counted. The number goes on.
+    scpi.command("CONF:CONT").unwrap();
+    scpi.query("READ?").unwrap();
+    let over = fields(scpi.query("SYST:DMM:RES?").unwrap());
+    assert_eq!(over[..3], ["3", "NAN", "6"]);
+    assert!(sequence(&over) > sequence(&released));
+    let statistics = scpi.query("SYST:DMM:STAT?").unwrap();
+    assert!(statistics.starts_with("0,NAN,NAN,NAN,0,"), "{statistics}");
+}
+
+#[test]
+fn cursors() {
+    let mut scpi = scope();
+    let all = "CURS:MODE?;CURS:XA?;CURS:XB?;CURS:YA?;CURS:YB?;CURS:XDEL?;CURS:YDEL?;CURS:SOUR?";
+    // Two divisions either side of the middle, at 1 ms and 500 mV.
+    let start = "OFF;-2.0e-03;2.0e-03;1.0e+00;-1.0e+00;4.0e-03;-2.0e+00;CHAN1";
+    assert_eq!(scpi.query(all).unwrap(), start);
+    for mode in ["TIME", "VOLT", "BOTH"] {
+        scpi.command(&format!("CURS:MODE {mode}")).unwrap();
+        assert_eq!(scpi.query("CURS:MODE?").unwrap(), mode);
+    }
+    assert_eq!(code(scpi.command("CURS:MODE X")), -224);
+    // The nearest column and row: 40 us and 20 mV.
+    scpi.command("CURS:XA 1.01ms;CURS:YB 0.333").unwrap();
+    assert_eq!(scpi.query("CURS:XA?;CURS:YB?").unwrap(), "1.0e-03;3.4e-01");
+    assert_eq!(code(scpi.command("CURS:XA 6.1ms")), -222);
+    assert_eq!(code(scpi.command("CURS:YA 2.1")), -222);
+    // They stay where they are on the screen.
+    scpi.command("TIM:SCAL 1e-4;CHAN1:SCAL 1;CHAN1:OFFS 1")
+        .unwrap();
+    assert_eq!(scpi.query("CURS:XA?;CURS:YA?").unwrap(), "1.0e-04;1.0e+00");
+    scpi.command("*RST").unwrap();
+    assert_eq!(scpi.query(all).unwrap(), start);
+}
+
+#[test]
+fn enable_register_and_capabilities() {
+    let mut scpi = scope();
+    assert_eq!(scpi.query("*ESE?").unwrap(), "0");
+    scpi.command("*ESE 200;*CLS;*RST").unwrap();
+    assert_eq!(scpi.query("*ESE?").unwrap(), "200");
+    assert_eq!(code(scpi.command("*ESE 256")), -222);
+    assert_eq!(code(scpi.command("*ESE -1")), -222);
+    assert_eq!(
+        scpi.query("SYST:CAP?").unwrap(),
+        "MODEL=2D72,FW=0.1.0,CHAN=2,GEN=AWG,DATA=FRAM"
+    );
+    let mut without = VirtualScpi::without_generator();
+    without.set_quick(true);
+    let mut without = Scpi::new(without, Duration::from_secs(1));
+    assert_eq!(
+        without
+            .query("SYST:CAP?;SYST:AWG:FORC ON;SYST:CAP?")
+            .unwrap(),
+        "MODEL=2C72,FW=0.1.0,CHAN=2,GEN=PIN,DATA=FRAM;\
+         MODEL=2C72,FW=0.1.0,CHAN=2,GEN=AWG,DATA=FRAM"
+    );
 }
 
 #[test]

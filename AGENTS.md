@@ -80,7 +80,10 @@ What is to come:
    against the new pictures.
 3. What the firmware has and the GUI does not use: the single sweep,
    hold, relative and the statistics of the multimeter, the bandwidth
-   limit as the device tells it for a model. Not `WAV:MEAS?`: it
+   limit as the device tells it for a model. `SYST:DMM:RES?` has the
+   number of the reading: the GUI asks five times a second, the chip
+   sends three readings, and the average of the GUI counts some of them
+   twice, and one that is held over and over. Not `WAV:MEAS?`: it
    measures the same points the GUI has, and no more than the GUI does.
 4. The menu next to `Connect` with two oscilloscopes, with one that
    has no serial number, and on Windows and macOS: it was run on Linux
@@ -296,10 +299,11 @@ read from the firmware is a guess and marked so in its comments: how long
 an auto sweep waits for a trigger, which capture is held before a scan
 has its trigger, what `AUT` chooses. Do not make the client or the GUI
 rely on those. `WAV:MEAS?` and `MEAS:ITEM?` of the firmware are not in
-the virtual device: this program measures the samples itself. Its
+the virtual device, nor is `MEAS` in its `SYST:CAP?`: this program
+measures the samples itself. Its
 `WAV:RAW?` answers what `WAV:DATA?` does: it has no corrections to leave
 out. It was last
-compared with the firmware at its commit `3fd150a`.
+compared with the firmware at its commit `a6e07d3`.
 
 `comments.md` and `responses.md`, where they lie in the repository, are
 letters between the session of this program and the one of the firmware:
