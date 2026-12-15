@@ -1,0 +1,14 @@
+[package]
+name = "hantek2xx2_lib"
+description = "Library for the Hantek 2xx2 handheld oscilloscopes (2C42, 2C72, 2D42, 2D72)"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "GPL-3.0"
+repository = "https://github.com/anarsoul/hantek2xx2-gui"
+
+[dependencies]
+log = "0.4"
+thiserror = "2.0"
+strum = "0.28"
+strum_macros = "0.28"

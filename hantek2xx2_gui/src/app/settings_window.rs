@@ -1,0 +1,121 @@
+//! The window of the settings: what is of the program and the device and
+//! not of a capture, set once and left.
+
+use eframe::egui::{self, RichText};
+use hantek2xx2_lib::device::cfg::AwgType;
+
+use super::{ERROR_COLOR, Link, ScopeApp, VERSION, firmware_told, frequency_control, info};
+
+impl ScopeApp {
+    pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
+        let device = match &self.link {
+            Link::Connected(name) => Some((name.as_str(), self.patch)),
+            _ => None,
+        };
+        let has_test_signal = device.is_some() && self.has_generator == Some(false);
+        // Until the device has told its frequency there is nothing to change.
+        let known = self.test_signal_applied.is_some();
+        let max = AwgType::Square.max_frequency();
+        let signal = &mut self.test_signal;
+        let (mcp, remote) = (&mut self.mcp, &self.remote);
+        egui::Window::new("Settings")
+            .open(&mut self.settings_open)
+            .collapsible(false)
+            .resizable(false)
+            // In the middle, not over the toolbar its button is in.
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                // As the window of the keys: what a row is of, and the row.
+                let of = |ui: &mut egui::Ui, what: &str| {
+                    ui.label(RichText::new(what).strong());
+                };
+                egui::Grid::new("settings")
+                    .num_columns(2)
+                    .spacing([16.0, 8.0])
+                    .show(ui, |ui| {
+                        of(ui, "Device");
+                        match device {
+                            Some((name, patch)) => {
+                                ui.label(format!("{name}, {}", firmware_told(patch)))
+                            }
+                            None => ui.weak("Not connected"),
+                        };
+                        ui.end_row();
+                        if has_test_signal {
+                            let hint = "The square wave the device outputs instead of a \
+                                 generator.";
+                            ui.add_enabled(known, egui::Label::new("Test signal"))
+                                .on_hover_text(hint);
+                            ui.add_enabled_ui(known, |ui| {
+                                frequency_control(ui, &mut signal.frequency_hz, max);
+                            });
+                            ui.end_row();
+
+                            ui.add_enabled(known, egui::Label::new("Duty"))
+                                .on_hover_text(hint);
+                            ui.add_enabled(
+                                known,
+                                egui::Slider::new(&mut signal.duty, 0..=100).suffix(" %"),
+                            );
+                            ui.end_row();
+                        }
+
+                        of(ui, "Control");
+                        // What the command line told is shown, and is not to change.
+                        let forced = remote.forced();
+                        let mut on = forced.unwrap_or(*mcp);
+                        ui.add_enabled_ui(forced.is_none(), |ui| {
+                            if ui
+                                .checkbox(&mut on, "MCP server")
+                                .on_hover_text(
+                                    "Let other programs on this computer, an AI agent in \
+                                     particular, do what can be done in the main window: \
+                                     connect, change settings, capture, measure. Off by \
+                                     default.",
+                                )
+                                .on_disabled_hover_text("Set for this run by --mcp or --no-mcp.")
+                                .changed()
+                            {
+                                *mcp = on;
+                            }
+                        });
+                        ui.end_row();
+                        // Below the box it is of, in a row of its own: the name of
+                        // the row stays at the box.
+                        if let Some(url) = remote.url() {
+                            ui.label("");
+                            if ui
+                                .link(&url)
+                                .on_hover_text("The URL an MCP client connects to. Click to copy.")
+                                .clicked()
+                            {
+                                ui.ctx().copy_text(url);
+                            }
+                            ui.end_row();
+                        } else if let Some(error) = remote.error() {
+                            ui.label("");
+                            ui.colored_label(ERROR_COLOR, error);
+                            ui.end_row();
+                        }
+
+                        of(ui, "Program");
+                        ui.horizontal(|ui| {
+                            ui.label(format!("hantek2xx2-gui {VERSION}"));
+                            if ui
+                                .button("Copy info")
+                                .on_hover_text(
+                                    "Copy the program version, the operating system and the \
+                                     connected device with its firmware, for a bug report.",
+                                )
+                                .clicked()
+                            {
+                                ui.ctx().copy_text(info(device));
+                            }
+                        });
+                        ui.end_row();
+                    });
+            });
+        signal.frequency_hz = signal.frequency_hz.clamp(1, max);
+        signal.duty = signal.duty.min(100);
+    }
+}

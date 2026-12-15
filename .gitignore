@@ -1,0 +1,8 @@
+/target
+.idea
+# Firmware images and backups, should one be put here: they hold the
+# unit's own calibration.
+*.bin
+*.dfu
+*.zip
+__pycache__/

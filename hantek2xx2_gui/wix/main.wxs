@@ -1,0 +1,176 @@
+<?xml version='1.0' encoding='windows-1252'?>
+<!--
+  Copyright (C) 2017 Christopher R. Field.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+-->
+
+<!--
+  The installer for Windows, an MSI, which "cargo wix" makes of this with
+  the WiX Toolset v3: the template of "cargo wix init", with shortcuts in
+  the Start menu added and the feature that put the program into PATH
+  taken out, and the dialog of the features with it: the GUI is a program
+  of a window, started from the Start menu. The CLI is not in it: it is
+  the .exe of its own, beside the installer.
+  Paths are from the folder of the package.
+
+  "cargo wix" sets Version, the three numbers of Cargo.toml, and
+  CargoTargetBinDir, where the program was built.
+-->
+
+<!-- "cargo wix" tells the architecture by these: they are to stay. -->
+<?if $(sys.BUILDARCH) = x64 or $(sys.BUILDARCH) = arm64 ?>
+    <?define PlatformProgramFilesFolder = "ProgramFiles64Folder" ?>
+<?else ?>
+    <?define PlatformProgramFilesFolder = "ProgramFilesFolder" ?>
+<?endif ?>
+
+<Wix xmlns='http://schemas.microsoft.com/wix/2006/wi'>
+
+    <!--
+      By the UpgradeCode an installer knows the program an older one put
+      there, and takes its place: it is never to change.
+    -->
+    <Product
+        Id='*'
+        Name='hantek2xx2-gui'
+        UpgradeCode='27B65697-D952-4768-9AD3-821EDE03860F'
+        Manufacturer='hantek2xx2-gui project'
+        Language='1033'
+        Codepage='1252'
+        Version='$(var.Version)'>
+
+        <Package Id='*'
+            Keywords='Installer'
+            Description='Oscilloscope program for Hantek 2xx2 handheld oscilloscopes'
+            Manufacturer='hantek2xx2-gui project'
+            InstallerVersion='450'
+            Languages='1033'
+            Compressed='yes'
+            InstallScope='perMachine'
+            SummaryCodepage='1252'
+            />
+
+        <!--
+          Windows Installer compares three numbers, and a release
+          candidate, a build of the CI and the release are the same in
+          them: without AllowSameVersionUpgrades one of these would not
+          take the place of another, and both would be listed over the
+          same files. ICE61 warns of it, as expected.
+        -->
+        <MajorUpgrade
+            AllowSameVersionUpgrades='yes'
+            Schedule='afterInstallInitialize'
+            DowngradeErrorMessage='A newer version of [ProductName] is already installed. Setup will now exit.'/>
+
+        <Media Id='1' Cabinet='media1.cab' EmbedCab='yes' DiskPrompt='CD-ROM #1'/>
+        <Property Id='DiskPrompt' Value='hantek2xx2-gui Installation'/>
+
+        <Directory Id='TARGETDIR' Name='SourceDir'>
+            <Directory Id='$(var.PlatformProgramFilesFolder)' Name='PFiles'>
+                <Directory Id='APPLICATIONFOLDER' Name='hantek2xx2-gui'>
+                    <Component Id='License' Guid='*'>
+                        <File Id='LicenseFile'
+                            DiskId='1'
+                            Source='wix\License.rtf'
+                            KeyPath='yes'/>
+                    </Component>
+
+                    <Directory Id='Bin' Name='bin'>
+                        <Component Id='binary0' Guid='*'>
+                            <File
+                                Id='exe0'
+                                Name='hantek2xx2_gui.exe'
+                                DiskId='1'
+                                Source='$(var.CargoTargetBinDir)\hantek2xx2_gui.exe'
+                                KeyPath='yes'/>
+                        </Component>
+                    </Directory>
+                </Directory>
+            </Directory>
+
+            <!--
+              The Start menu, of all users: a folder of three shortcuts,
+              the program as it is and with each of the two options that
+              have it draw another way, for a GPU or a driver the default
+              fails with. A shortcut can not be what tells that its
+              component is installed: a value of the registry is.
+            -->
+            <Directory Id='ProgramMenuFolder'>
+                <Directory Id='ProgramMenuDir' Name='hantek2xx2-gui'>
+                    <Component Id='StartMenu' Guid='*'>
+                        <Shortcut
+                            Id='StartMenuShortcut'
+                            Name='hantek2xx2-gui'
+                            Description='Oscilloscope program for Hantek 2xx2 handheld oscilloscopes'
+                            Target='[#exe0]'/>
+                        <Shortcut
+                            Id='StartMenuShortcutGlow'
+                            Name='hantek2xx2-gui (OpenGL renderer)'
+                            Description='Start hantek2xx2-gui with the OpenGL renderer, for a GPU that the default renderer does not support'
+                            Target='[#exe0]'
+                            Arguments='--renderer glow'/>
+                        <Shortcut
+                            Id='StartMenuShortcutFallback'
+                            Name='hantek2xx2-gui (software renderer)'
+                            Description='Start hantek2xx2-gui without using the GPU. Slower, for when the window is drawn incorrectly or not at all'
+                            Target='[#exe0]'
+                            Arguments='--fallback-adapter'/>
+                        <RemoveFolder Id='RemoveProgramMenuDir' On='uninstall'/>
+                        <RegistryValue
+                            Root='HKCU'
+                            Key='Software\hantek2xx2-gui'
+                            Name='StartMenuShortcuts'
+                            Type='integer'
+                            Value='1'
+                            KeyPath='yes'/>
+                    </Component>
+                </Directory>
+            </Directory>
+        </Directory>
+
+        <Feature
+            Id='Binaries'
+            Title='Application'
+            Description='Installs the program, its Start menu shortcuts and the license.'
+            Level='1'
+            AllowAdvertise='no'
+            Absent='disallow'>
+            <ComponentRef Id='License'/>
+            <ComponentRef Id='binary0'/>
+            <ComponentRef Id='StartMenu'/>
+        </Feature>
+
+        <SetProperty Id='ARPINSTALLLOCATION' Value='[APPLICATIONFOLDER]' After='CostFinalize'/>
+
+        <!-- What the list of the installed programs shows. -->
+        <Icon Id='ProductICO' SourceFile='assets\icon.ico'/>
+        <Property Id='ARPPRODUCTICON' Value='ProductICO' />
+        <Property Id='ARPHELPLINK' Value='https://github.com/anarsoul/hantek2xx2-gui'/>
+
+        <!--
+          The dialogs: the license, the folder, no more. There is one
+          feature and nothing to choose of it. WIXUI_INSTALLDIR names the
+          folder that is asked for.
+        -->
+        <Property Id='WIXUI_INSTALLDIR' Value='APPLICATIONFOLDER'/>
+        <UI>
+            <UIRef Id='WixUI_InstallDir'/>
+        </UI>
+
+        <!-- The license the installer shows. -->
+        <WixVariable Id='WixUILicenseRtf' Value='wix\License.rtf'/>
+
+    </Product>
+
+</Wix>

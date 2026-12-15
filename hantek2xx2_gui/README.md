@@ -1,0 +1,571 @@
+# hantek2xx2-gui
+
+An oscilloscope program for the Hantek 2xx2 handheld oscilloscopes (2C42,
+2C72, 2D42, 2D72) that run the open firmware
+[hantek2xx2-fw](https://github.com/anarsoul/hantek2xx2-fw), on Linux, macOS
+and Windows, built with [egui](https://github.com/emilk/egui).
+
+> **Work in progress.** The program cannot connect to a device yet: the
+> SCPI connection to the open firmware is not written. Use the
+> [virtual device](#virtual-device) to try the program. This document
+> still describes the program that this one is derived from,
+> [hanteker](https://github.com/hkoosha/hanteker), which controls a scope
+> with Hantek's own firmware. The sections on connecting, on the device's
+> keys and on the [capture rate](#capture-rate) will change.
+
+    cargo run --release -p hantek2xx2_gui
+
+![The scope: a PDM stream with the traces of past captures retained, measurements and cursors](screenshots/time.png)
+
+## Command line
+
+    hantek2xx2_gui --connect     connect to the device on startup
+    hantek2xx2_gui --run         connect and start capturing
+    hantek2xx2_gui --virtual     use the virtual device instead of a real one
+    hantek2xx2_gui --log FILE    write the log to FILE
+    hantek2xx2_gui --mcp         enable the MCP server for this run
+    hantek2xx2_gui --no-mcp      disable the MCP server for this run
+    hantek2xx2_gui --mcp-port PORT
+                               run the MCP server on another port
+    hantek2xx2_gui --renderer glow
+                               render with OpenGL instead of wgpu
+    hantek2xx2_gui --fallback-adapter
+                               render without the GPU
+    hantek2xx2_gui --version     print the version
+
+The program version is also shown in the window title. For the MCP options
+see [MCP server](#mcp-server); for `--log`, `--renderer` and
+`--fallback-adapter` see [Logging and rendering
+problems](#logging-and-rendering-problems).
+
+## Getting started
+
+`Connect` opens the device and switches it to the oscilloscope function.
+The controls then take over the device's current settings. `Scope`,
+`Multimeter` and `Generator` in the toolbar switch the device's function.
+
+If settings are changed with the device's own keys afterwards, the program
+picks them up when its window gets the focus or the pointer. The device
+does not report such changes by itself: it has to be asked. It also
+ignores the first key pressed after each question, so asking all the time
+would make its keys unusable.
+
+When there is no device, after `Disconnect`, or when the device is
+unplugged, the last capture stays on the screen with dimmed traces, to
+show that it is no longer live.
+
+### Virtual device
+
+`Virtual`, next to `Connect`, or the `--virtual` option, connects to a
+simulated 2D72 instead of a real device, for trying the program without
+hardware. It has a sine wave on channel 1 and its generator output on
+channel 2. `Signals`, at the end of the control panel, sets each channel to
+`Sine`, `Square`, `Generator` or `Off`, with a frequency, an amplitude and
+an offset. The voltages are at the probe tip, for the probe setting of the
+channel. Its captures take as long as those of the real device, its
+multimeter shows a steady value in every mode, and `Auto` finds its
+signals.
+
+## Capturing
+
+`Run` starts continuous capture. With the device in the multimeter
+function, `Run` reads the multimeter instead, see
+[Multimeter](#multimeter).
+
+While running, the device is locked: its keys and screen are off. It then
+does nothing but answer the program, and sends captures about a hundred
+times faster. `Stop` unlocks the device and leaves the scope running or
+stopped, as it was before `Run`. An error that stops the capture does the
+same.
+
+`Single` takes one capture and leaves the scope stopped with it. `Run` does
+the same when the trigger mode is `Single`. While running, `Single` stops
+after the next capture. While a single capture is pending, `Stop` cancels
+it.
+
+The device is unlocked when the program exits, also when it is ended by a
+signal, by Ctrl-C or by closing its terminal. If the program is killed in a
+way it cannot handle, the device stays locked: connecting again unlocks it.
+
+### Capture rate
+
+The device makes four or five captures per second, whatever the program
+does, because it takes that long to restart after each one. After each
+capture that is read, the device sets up its inputs again by pulsing their
+relays. The stock firmware takes 100 ms per channel for that.
+
+With the firmware patch from hanteker, the device
+can be told to restart faster, and `Capture rate` appears under
+`Horizontal`:
+
+- `Stock`: as without the patch.
+- `Fast`: about 25 captures per second, with a 10 ms relay pulse and 10 ms
+  of settling time.
+- `Fastest`: about 35 captures per second, with 5 ms and 5 ms.
+
+`Fast` and `Fastest` also skip a channel that is off. The shorter timings
+were tested on one device, a 2C72. If the traces are not where they are
+with `Stock`, or the device clicks while capturing, go back to `Stock`.
+The setting is sent to the device only while `Run` is on. `Fast` is the
+default, so a patched device captures at that rate from the first `Run`.
+
+### Slow time bases
+
+At slow time bases a capture takes a long time: the device first fills its
+whole memory, two and a half screens, and sends nothing until it is done.
+That is 15 seconds at 500 ms/div and half a minute at 1 s/div. The screen
+shows the progress of the capture.
+
+### Auto
+
+`Auto` lets the device find settings that show the signal, like the Auto
+key on the device. The device takes about 15 seconds for this and does not
+respond in the meantime. `Auto` is available only while the scope is
+stopped.
+
+## Multimeter
+
+![The multimeter: a reading with minimum, maximum and average](screenshots/multimeter.png)
+
+With the device in the `Multimeter` function, `Run` reads the multimeter.
+The reading is shown with its minimum, maximum and average; `Reset`
+restarts these statistics.
+
+## Keyboard shortcuts
+
+These work whenever no text is being typed. On macOS, `Ctrl` is `Cmd`.
+
+| Key | Action |
+| --- | --- |
+| `Space` | Run / Stop |
+| `S` | Single |
+| `A` | Auto |
+| `←` `→` | Slower / faster time base |
+| `↑` `↓` | Smaller / larger V/div of the trigger source channel |
+| `1` `2` | Toggle channel 1 or 2 |
+| `T` | Trigger level to 50 % of the signal |
+| `M` | Show or hide the measurements |
+| `H` | Toggle the histogram |
+| `Ctrl+S` | Save as CSV |
+| `Ctrl+P` | Save as PNG |
+| `?` `F1` | Show keyboard and mouse help |
+
+## The screen
+
+### Markers and trigger level
+
+The markers on the screen edges can be dragged: channel positions on the
+left, the trigger level on the right, the trigger point at the top.
+Double-clicking a marker centres it. Hovering over or dragging a marker
+shows its value: a channel's position in divisions and in volts, or the
+trigger level in volts of its source channel.
+
+`Level` under `Trigger` is in volts of the trigger source channel, and
+accepts typed values such as `1.5` or `500 mV`. The device stores the
+level as a position on the screen: its range is the screen at that
+channel's scale and position, and it moves along with them. `50 %`, or the
+`T` key, sets it halfway between the minimum and maximum of that channel
+on the screen.
+
+Where a trace goes beyond the top or bottom of the screen, an arrow in its
+colour marks that edge. The trace is cut at the edge; its samples extend
+one more division beyond it.
+
+### Mouse
+
+The mouse wheel over the screen changes the time base, up for faster, like
+`←` and `→`. Over a channel marker it changes that channel's V/div, up for
+a smaller V/div and a larger trace. With `Shift`, it changes the V/div of
+the trigger source channel anywhere on the screen, like `↑` and `↓`. A
+two-finger scroll on a touchpad does the same.
+
+### Pointer readout
+
+The status bar shows what is under the pointer: the time relative to the
+trigger point and the voltage of each trace there. In `XY` it shows the
+voltages of both channels; in `Spectrum`, the frequency and the level.
+
+### Samples and interpolation
+
+Below 500 ns/div the device does not sample any faster: one sample every
+4 ns (250 MSa/s). The faster the time base, the fewer samples on the
+screen, down to fifteen at 5 ns/div. Each sample is marked with a dot when
+they are far enough apart.
+
+With `Smooth` on, the curve between the samples is drawn with sin(x)/x
+interpolation, which reconstructs the signal exactly if it had no content
+at 125 MHz and above. With `Smooth` off, the samples are joined by straight
+lines. The measurements are taken from the samples either way, except
+`Rise` and `Fall`, which use the curve.
+
+### Persistence (Retain)
+
+`Retain` keeps the traces of previous captures on the screen, under the
+latest one: for `1 s`, `5 s`, or with `∞` until `Clear` is pressed. They
+fade with age, and are brighter where they overlap often than where a trace
+passed once. This shows an eye diagram, how much an edge moves from one
+capture to the next, and events that occur once in many captures.
+
+The retained traces belong to one set of settings: changing a scale, a
+position, the time base or the trigger starts over, as do `Smooth` and
+`Math`. While the scope is stopped they stay as they are. `Retain` is for
+the `Time` view; the measurements and the `CSV` export use the latest
+capture only.
+
+With `Graded`, the retained traces are coloured by how often they pass
+through each point of the screen instead of in their channel colours:
+violet where one trace passed, through blue, green and yellow, to red
+where most do. The latest capture is one of them and is not drawn
+separately. Brightness alone cannot tell rare events from ones that are
+merely not the most frequent; the colours can, and show how the signal is
+distributed. In a bitstream, the usual pulse widths stand out from rare
+long ones, and a jittering edge shows where it mostly is.
+
+The colour scale is logarithmic, each colour step standing for a fixed
+factor more traces, so a single event remains visible next to what happens
+every time. The legend in the screen header shows how many traces the red
+end stands for: at least 16, so that a few captures do not count as
+frequent. Fading traces count for less as they fade.
+
+![The PDM stream of the first picture with Graded: the levels and the edges that are always there warm, the rare ones violet](screenshots/graded.png)
+
+### Histogram
+
+`Histogram` shows how often each trace is at each level, as bars in a
+strip to the right of the screen, aligned with the screen's levels. It
+shows which levels a signal has, how much each spreads with noise, and
+between which levels the trigger should be. It accumulates over captures
+until `Clear` is pressed or the settings change, using the samples on the
+screen or, with `Time cursors` on, the samples between the cursors. A row
+below the screen shows the number of captures and each trace's mean and
+standard deviation, in volts.
+
+With `Log`, the bars are scaled logarithmically over five decades, so a
+level seen once in a thousand samples shows up next to the common ones.
+The samples have 25 levels per division, and each level has its own bar.
+Like `Retain`, the histogram is for the `Time` view: the `H` key switches
+to it.
+
+## Sample rate and aliasing
+
+The device has no anti-aliasing filter, and at slow time bases it keeps
+only one of every so many samples and drops the rest. Signal content above
+the Nyquist frequency, half the sample rate, still ends up in the capture,
+as a false lower frequency. A bitstream much faster than the sample rate
+appears as a band from its low level to its high one, and its spectrum is
+flat and looks like a real signal.
+
+The screen header shows the sample rate. Wherever the Nyquist frequency is
+below the input bandwidth (70 MHz, 40 MHz on a 2x42, or 20 MHz with the
+`Bandwidth` `Limit` on), a signal can alias: at 70 MHz from 1 µs/div and
+slower, with the limit from 5 µs/div. That alone is not worth a warning.
+Instead, the header shows `Aliasing likely` in place of the rate when
+consecutive samples of the capture are barely correlated, which a signal
+at or above the Nyquist frequency causes. Hover over either for the
+numbers. A faster time base helps, or a low-pass filter before the probe.
+
+Where an aliased frequency appears can be worked out. Sampled at a rate
+Fs, a frequency shows up at its distance to the nearest multiple of Fs:
+just above Fs/2 it comes back down from the right edge of the spectrum,
+mirrored, and from Fs on it rises from the left edge again.
+
+### Example: a PDM bitstream
+
+The PDM stream in the pictures runs at 4 Mbit/s. It is not a square wave:
+its bits can form any pattern, and the fastest they can toggle, 1010, is
+2 MHz. That is where the noise of such a stream is shaped to, far above the
+signal it carries. Each bit lasts its full 250 ns, and such bits have no
+energy at multiples of the 4 MHz clock: the noise repeats between each pair
+of multiples, around 6, 10, 14 MHz and up, weaker each time, with a null at
+every multiple.
+
+At 2 µs/div, the spectrum picture further down, the device samples at
+50 MSa/s. The Nyquist frequency, 25 MHz, is above the 20 MHz bandwidth
+limit, which is on: nothing can alias, and everything is where it belongs.
+The noise peaks around 2 MHz and again around 6, 10, 14, 18 and 22 MHz,
+with nulls between them at 4, 8, 12, 16 and 20 MHz.
+
+At 5 µs/div the device samples at 20 MSa/s, and the spectrum ends at
+10 MHz. The content between 10 and 20 MHz is folded over the range below
+10 MHz: the noise around 18 and 22 MHz lands around 2 MHz, the noise around
+14 MHz lands around 6 MHz, and the nulls at 12 and 16 MHz land on those at
+8 and 4 MHz, which stay nulls. The picture looks like the stream's true
+spectrum, which is why no warning is shown. In each of the two nulls there
+is a thin line, the small amount of clock in the stream. It is visible
+here because each spectrum bin is narrower and holds less noise.
+
+![The spectrum at 5 µs per division: aliased, but without a warning](screenshots/spectrum-5us.png)
+
+At 10 µs/div the device samples at 10 MSa/s, and the spectrum ends at
+5 MHz. The noise around 6 and 14 MHz is 4 MHz away from 10 and 20 MHz, so
+it lands on the null at 4 MHz, which disappears. The noise around 18 and
+22 MHz lands around 2 MHz again, and the clock lines at 8 and 12 MHz, both
+2 MHz from 10 MHz, show up there too, where the stream has no line: that is
+the marked peak. All the noise from 5 to 20 MHz is folded onto the 5 MHz
+shown, mirrored, straight and mirrored again: the display is the sum of
+four bands, and which part belongs to the first band cannot be told.
+
+![The spectrum at 10 µs per division: Aliasing likely](screenshots/spectrum-10us.png)
+
+## Measurements
+
+Below the screen is a table of measurements of the captured samples, with
+a row for each trace and a column for each measurement: voltages, and
+frequency, period and duty cycle when the screen holds at least one full
+period. When the window is too narrow for all the columns, the table wraps
+onto further rows. `Measure`, in the row below the table, chooses which
+measurements are shown. The checkbox before it, or the `M` key, hides the
+table and gives its space to the screen.
+
+- `Freq`, `Period`: a period runs from one rising crossing of the midpoint
+  between the signal's minimum and maximum to the next. The value shown is
+  the average of the periods on the screen, and the frequency is derived
+  from it.
+- `RMS`: the RMS of the whole signal, the value that heats a resistor as
+  much as the signal does. `AC RMS`: the RMS with the mean removed, as a
+  multimeter in AC mode reads it. Both are computed over the whole periods
+  on the screen, if there are any.
+- `+Width`, `-Width`: how long the signal stays above and below the
+  midpoint between its minimum and maximum in one period.
+- `Rise`, `Fall`: the 10–90 % transition time between the base and top
+  levels (the levels the signal is at most often), and back. The value is
+  the average over the edges on the screen, measured on the `Smooth` curve
+  where it is drawn. An edge shorter than two samples is shown as less
+  than two sample periods: 8 ns at the fastest time bases. An edge that
+  the device shows as 5 ns is limited by the scope itself: that is the
+  rise time of a 70 MHz bandwidth.
+
+The values update three times a second, so that they can be read: each is
+the average of the captures shown since the last update. A settings change
+shows new values at once. After a change of the time base, a V/div or a
+probe, there are no values until a capture taken with the new setting
+arrives, and the capture shown cannot be saved until then.
+
+A channel's voltages turn red when its signal goes beyond what the device
+captures at its scale and position: the values are then wrong, and `Vpp`
+is shown as greater than the clipped value. The same applies to the math
+trace, which is computed from both channels.
+
+## Cursors
+
+`Time cursors` and `Level cursors` each add two draggable cursors: vertical
+and horizontal. Times are relative to the trigger point; levels are in
+volts, in each channel's scale.
+
+## Views
+
+`Time`, `XY` and `Spectrum` in the toolbar choose how the screen shows a
+capture:
+
+- `Time`: voltage over time.
+- `XY`: channel 2 over channel 1.
+- `Spectrum`: the frequency spectrum of one trace, see below.
+
+## Spectrum
+
+The spectrum shows the levels of the frequencies in a capture of the trace
+chosen with `Source`, up to the Nyquist frequency (half the sample rate), in
+dBV (dB relative to 1 V RMS; plain dB for the math product). It is
+computed from all 1200 samples of the capture. The highest peak is marked
+and shown in the corner of the graph, updated three times a second as an
+average, like the measurements.
+
+`Average` shows the mean of the spectra of the last 4, 16 or 64 captures
+instead of the latest one. Noise averages out, and so do harmonics that
+appear in one capture and not the next, such as those a square wave gets
+when its edges fall between two samples. The average restarts when the
+spectrum's source changes.
+
+`Window` is the weighting applied to the samples before the FFT. A
+frequency that does not fit the capture a whole number of times leaks into
+the whole spectrum.
+
+- `Hann`: keeps the leakage close to the frequency; the right choice for
+  most signals. A sine between two bins reads up to 1.4 dB low.
+- `Rectangular`: no window, with the narrowest peak and the most leakage.
+  For signals that fit the capture exactly, or lie entirely within it, such
+  as a burst.
+
+There are no other windows: what they improve is below what a capture of
+eight bits and 1200 samples can show.
+
+The vertical scale is 5, 10 or 20 dB/div. A finer scale would show nothing more,
+since a capture has eight bits: from its largest sine down to one step is
+48 dB. `Top` is the level at the top of the graph. With `Auto`, the largest
+sine that fits the screen is just below it. Otherwise it is the level typed
+in or dragged: drag the level scale on the left of the graph up and down,
+and double-click it to return to `Auto`.
+
+### Markers and level cursors
+
+In the spectrum view, `Time cursors` becomes `Markers`, and `Level
+cursors` read in dBV. The two markers sit on the highest peak and on twice
+its frequency, where its second harmonic is, and follow them while `To peak`
+is pressed. Releasing `To peak` leaves the markers where they are;
+dragging a marker also releases it, and pressing `To peak` again moves
+them back. Each marker reads the frequency and level of the highest point
+within a few pixels, so it snaps to a nearby peak. The row also shows the
+difference between the markers in Hz and dB, and the level cursors row
+the difference between them in dB. All of these update three times a second, like the peak.
+
+![The spectrum of the PDM stream at 2 µs per division, Average at 16 captures, its peak marked and told](screenshots/spectrum.png)
+
+## Math
+
+`Math`, after the channels in the control panel, adds a trace computed
+from both channels: `CH1 + CH2`, `CH1 − CH2`, `CH2 − CH1` or `CH1 × CH2`,
+in volts (V² for the product). It is drawn around the centre of the screen,
+at the larger of the two channels' V/div, or at the product of the two for
+`CH1 × CH2`. It needs both channels enabled.
+
+## Export
+
+The `Export` menu at the right of the toolbar saves the capture.
+`CSV…` saves the samples on the screen: the time relative to the trigger
+point in seconds, then the voltage of each channel, then the math trace if
+it is on. `PNG…` saves a picture of the screen as it is when the item is
+chosen.
+
+## Settings
+
+`⚙` at the right of the toolbar opens the `Settings` window. `Device`
+shows the connected model and whether its firmware has the patch.
+`Control` turns the MCP server on or off, see [MCP server](#mcp-server).
+`Program` shows the program version; `Copy info` copies it with the
+operating system and the device, for a bug report. Esc closes the window.
+
+The models without a generator, the 2C42 and 2C72, output a square wave
+instead, 1 kHz at power-on. For them, `Settings` has a `Test signal` with
+its frequency and `Duty`, and the `Generator` tab is
+disabled.
+
+## Generator
+
+The `Generator` tab is for the models that have a signal generator (AWG),
+the 2D42 and 2D72. Its controls take over the generator's current settings,
+and changes are sent to the device as they are made, within the limits the
+device's own keys allow. The amplitude is the peak value: 1 V means a
+signal from -1 V to 1 V. The picture shows the waveform the settings
+produce, computed the way the device computes it: it is not a measurement.
+The device does not report whether its output is on, so that is known only
+after it has been turned `On` or `Off` here.
+
+![The Generator tab, without a device](screenshots/generator.png)
+
+## Saved settings and presets
+
+The window size, the cursors, `Capture rate`, `Retain` with `Graded`,
+`Histogram` with `Log`, the measurements chosen in `Measure` and whether
+they are shown, the spectrum's `Window`, dB/div, `Top`, markers and level
+cursors, the folder of the last saved file, and whether the MCP server is
+on are remembered for the next start. They are stored in
+`hantek2xx2-gui/gui.conf` in the system configuration folder (`~/.config` on
+Linux).
+
+`Presets`, at the right of the toolbar, saves the current settings under a
+name and restores them. A preset contains the scope settings, which are
+the device's, and the display options: the view, the math trace, `Smooth`,
+the cursors, `Retain`, the measurements, the histogram, and the spectrum's
+`Window`, dB/div, `Top`, markers and level cursors. It does not include
+the trace chosen with `Source` or `Average`. `Save as…` asks for a name and
+replaces an existing preset of that name. `Delete` removes a preset, also
+without a device.
+
+Each preset is a file `NAME.conf` in `hantek2xx2-gui/presets`, next to
+`gui.conf`, with one `name=value` line per setting. It can be copied,
+shared and edited by hand, and a preset with only some of the lines sets
+only those settings. Since the scope settings belong to the device,
+presets can be loaded and saved only while the device is connected and in
+the oscilloscope function.
+
+## MCP server
+
+With `MCP server` in `Settings` turned on, or with `--mcp`, other programs
+on this computer can do everything that can be done in the window: most
+of all an AI agent such as Claude Code. The server is off by default. It
+listens on 127.0.0.1 only, at `http://127.0.0.1:2072/mcp` or on the port
+given with `--mcp-port`, has no password, and rejects requests sent by web
+pages in a browser. Click the address shown under `MCP server` to copy
+it. For Claude Code:
+
+    claude mcp add --transport http hantek2xx2-gui http://127.0.0.1:2072/mcp
+
+What a tool does shows up in the window as if it had been done there. A
+call is answered when the window is redrawn, so a hidden or minimized
+window answers nothing.
+
+| Tool | Description |
+| --- | --- |
+| `get_state` | The device, its function, whether it is capturing, the settings by name, the last error |
+| `connect`, `disconnect` | Connect to or disconnect from the device, or with `virtual` the virtual device |
+| `set` | The function, scope settings by their preset names, the multimeter mode, the generator or the test signal, the signals of the virtual device |
+| `acquire` | `run`, `stop`, `single`, or `auto` like the device's Auto key |
+| `wait_for_capture` | Returns once a capture taken with the current settings has arrived |
+| `get_measurements` | Vpp, mean, RMS, frequency and the other measurements of the capture shown |
+| `get_samples` | The samples as CSV, decimated |
+| `get_spectrum` | The highest peaks of a channel's spectrum |
+| `preset` | List, load, save and delete presets |
+| `screenshot` | A picture of the window or of the screen |
+
+Settings have the names and values they have in a preset file: `ch1_scale`
+is `mv200`, `time_scale` is `us100`, and positions and the trigger level
+are in divisions from the centre. The generator can be set once the
+function is `generator`, which must be set in a separate call: that call
+returns when the device has reported its generator settings. The test
+signal of the models without a generator can be set in any function.
+
+## Troubleshooting
+
+### Error log
+
+A fatal error, such as a window that cannot be created or a fault in the
+program itself, is written to `error.log` in:
+
+- Linux: `~/.local/state/hantek2xx2-gui`
+- macOS: `~/Library/Logs/hantek2xx2-gui`
+- Windows: `%LOCALAPPDATA%\hantek2xx2-gui`, also shown in a message box, since
+  there is no console to print it to
+
+Please attach it to bug reports.
+
+### Logging and rendering problems
+
+Warnings go to standard error, and more with `RUST_LOG` set, for example
+`RUST_LOG=debug`. `--log FILE` writes the log to FILE instead,
+overwritten on each start: useful on Windows, where the program has no
+console. The file gets more than warnings, as with `RUST_LOG=info`,
+including the GPU adapter that renders the window: its name, backend, type
+and driver.
+
+`--fallback-adapter` renders without the GPU, with a software adapter:
+llvmpipe on Linux, WARP on Windows. The program switches to it by itself
+when the GPU fails while the window is created.
+
+On Windows the program renders with Direct3D 12 when the GPU supports it,
+then with OpenGL, and with Vulkan last. A discrete GPU is preferred to an
+integrated one. To force one backend, set the environment variable
+`WGPU_BACKEND` to `dx12`, `gl` or `vulkan`. The Windows installer adds a
+Start menu shortcut for each of the two options: `hantek2xx2-gui (OpenGL
+renderer)` starts the program with `--renderer glow`, `hantek2xx2-gui (software
+renderer)` with `--fallback-adapter`.
+
+The default renderer, wgpu, needs Vulkan, Metal, Direct3D 12, OpenGL 3.3
+or OpenGL ES 3.0. On a GPU limited to OpenGL ES 2.0 or OpenGL 2.1, such as
+a Mali-400 with the lima driver, start the program with `--renderer glow`.
+The log then records the OpenGL renderer, version and vendor.
+`--fallback-adapter` belongs to wgpu and cannot be combined with
+`--renderer glow`; to render without the GPU there, set
+`LIBGL_ALWAYS_SOFTWARE=1` (Mesa).
+
+## Icon
+
+The window shows the program icon on Windows, on macOS and under X11. On
+Wayland a window has no icon of its own: it uses the icon of the program's
+desktop entry. To install the desktop entry and the icon, which also adds
+the program to the menu, with `hantek2xx2_gui` in the `PATH`:
+
+    install -Dm644 hantek2xx2_gui/assets/hantek2xx2-gui.desktop ~/.local/share/applications/hantek2xx2-gui.desktop
+    install -Dm644 hantek2xx2_gui/assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/hantek2xx2-gui.svg
+
+`assets/icon.svg` is the source drawing; `icon.png`, `icon.ico` and
+`icon.icns` are generated from it.

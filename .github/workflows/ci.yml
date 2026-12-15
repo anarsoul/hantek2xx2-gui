@@ -1,0 +1,208 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  format:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt
+      - name: Format
+        run: cargo fmt --all --check
+
+  check:
+    name: Clippy, tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --workspace
+
+  msrv:
+    name: Oldest Rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # The rust-version of the manifests.
+      - name: Install Rust
+        run: rustup toolchain install 1.96 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo +1.96 build --workspace --all-targets
+
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # An older Ubuntu, for the binary to run with an older glibc too.
+          - name: linux-x86_64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          # A runner of ARM64, of the same Ubuntu: nothing is cross-compiled.
+          # The GUI has egui_glow in every build, for `--renderer glow`: the
+          # GPUs of many boards of ARM have OpenGL ES 2.0 and no more.
+          - name: linux-arm64
+            os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          - name: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          # Cross-compiled on the ARM runner.
+          - name: macos-x86_64
+            os: macos-latest
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v7
+        # The history and the tags, for git describe to give the version.
+        with:
+          fetch-depth: 0
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --workspace --target ${{ matrix.target }}
+      # Artifacts do not keep the executable bit, a tarball or a zip does.
+      # The files are named with the version and the system, as they are
+      # attached to a release: hantek2xx2-gui-0.1.0-linux-x86_64.tar.gz.
+      #
+      # On macOS the GUI is an application, hantek2xx2-gui.app: a bare program,
+      # opened from Finder, is opened in Terminal, whose window comes up
+      # beside its own. The linker signs the program alone, ad hoc; the
+      # bundle is signed again as a whole, as one whose seal does not match
+      # what is in it is refused on Apple silicon. Info.plist wants three
+      # numbers for the version: that of Cargo.toml, not of the tag.
+      #
+      # On Windows there is an installer of the GUI too, an MSI, which
+      # cargo-wix makes of hantek2xx2_gui/wix with the WiX Toolset v3 the
+      # runner has. It takes the program as it was built, and its version
+      # is that of Cargo.toml as well: Windows Installer knows no -rc1. The
+      # manifest of the package is named: the paths in main.wxs are from
+      # the folder of the manifest cargo-wix is given, which is that of the
+      # workspace otherwise.
+      - name: Package
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version="$GITHUB_REF_NAME"
+          else
+            version="$(git describe --tags --always)"
+          fi
+          suffix="${version#v}-${{ matrix.name }}"
+          mkdir dist
+          release="target/${{ matrix.target }}/release"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "$release/hantek2xx2_gui.exe" "dist/hantek2xx2_gui-$suffix.exe"
+            cargo install cargo-wix --version 0.3.9 --locked
+            cargo wix --package hantek2xx2_gui --target ${{ matrix.target }} \
+              --no-build --nocapture --output "dist/hantek2xx2-gui-$suffix.msi" \
+              hantek2xx2_gui/Cargo.toml
+          elif [ "$RUNNER_OS" = macOS ]; then
+            assets=hantek2xx2_gui/assets
+            folder="bundle/hantek2xx2-gui-$suffix"
+            app="$folder/hantek2xx2-gui.app"
+            mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+            cp "$release/hantek2xx2_gui" "$app/Contents/MacOS/"
+            cp "$assets/icon.icns" "$app/Contents/Resources/"
+            plist_version="$(sed -n 's/^version = "\(.*\)"/\1/p' hantek2xx2_gui/Cargo.toml)"
+            sed "s/VERSION/$plist_version/" "$assets/Info.plist" > "$app/Contents/Info.plist"
+            plutil -lint "$app/Contents/Info.plist"
+            codesign --force --sign - "$app"
+            codesign --verify --strict --verbose=2 "$app"
+            ditto -c -k --keepParent "$folder" "dist/hantek2xx2-gui-$suffix.zip"
+          else
+            tar czf "dist/hantek2xx2-gui-$suffix.tar.gz" -C "$release" hantek2xx2_gui
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hantek2xx2-gui-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  # A tag v* makes a release of what the build made of it, once the checks
+  # passed too.
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [format, check, msrv, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      # The notes are what CHANGELOG.md says of the version: a tag of a
+      # version it does not have a section for makes no release, nor one
+      # the crates do not have. A tag with a pre-release part, v0.6.0-rc1,
+      # is a try of the release of 0.6.0: a pre-release, of crates that
+      # are 0.6.0, with the notes of 0.6.0 or, before they are written,
+      # those of Unreleased.
+      - name: Notes
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          base="${version%%-*}"
+          for crate in hantek2xx2_lib hantek2xx2_gui; do
+            if ! grep -qx "version = \"$base\"" "$crate/Cargo.toml"; then
+              echo "::error file=$crate/Cargo.toml::not version $base"
+              exit 1
+            fi
+          done
+          section() {
+            awk -v head="## [$1]" '
+              index($0, head) == 1 { found = 1; next }
+              found && /^## \[/ { exit }
+              found && /^\[[^]]*\]: / { exit }
+              found { print }
+            ' CHANGELOG.md > notes.md
+            grep -q '[^[:space:]]' notes.md
+          }
+          if ! section "$base" && ! { [ "$version" != "$base" ] && section Unreleased; }; then
+            echo "::error file=CHANGELOG.md::no section for $base"
+            exit 1
+          fi
+          printf '\nAll changes: [CHANGELOG.md](%s/%s/blob/%s/CHANGELOG.md)\n' \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" >> notes.md
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: hantek2xx2-gui-*
+          merge-multiple: true
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" artifacts/* "${prerelease[@]}" \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --verify-tag --notes-file notes.md

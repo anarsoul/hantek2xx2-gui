@@ -1,0 +1,26 @@
+# Changelog
+
+What changed from one release of hantek2xx2-gui to the next. The format is
+that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
+versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- The GUI and the library of
+  [hanteker](https://github.com/hkoosha/hanteker), as of commit `11f2b65`
+  of its `develop` branch, under the names `hantek2xx2_gui` and
+  `hantek2xx2_lib`. The program keeps its settings in `hantek2xx2-gui` of
+  the user's configuration folder, so it can be installed next to hanteker.
+
+### Changed
+
+- The program is for the open firmware, hantek2xx2-fw, and no longer opens
+  a scope with Hantek's firmware. It cannot connect to a device yet: only
+  the virtual device works.
+
+### Removed
+
+- The command-line tool and the patch for Hantek's firmware. They stay in
+  hanteker.
