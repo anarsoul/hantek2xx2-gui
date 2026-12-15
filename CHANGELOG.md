@@ -22,6 +22,10 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   serial port, found by its USB IDs, on the simulated device, or on a TCP
   connection to `hantek2xx2_sim`.
 
+- The library supports the oscilloscope of the ZOYI ZT703S and ZT706S with
+  the OpenOSC firmware, experimentally. `Instrument::capabilities` tells
+  what the connected device can be set to. Tested with a firmware emulator,
+  not with a device. The GUI does not support these devices yet.
 - `Max sample rate` in `Settings`: 200 MSa/s or 250 MSa/s as the highest
   sample rate of the device, at 200 ns/div and faster. 250 MSa/s is above
   the rated speed of the ADC, which skips some codes then.

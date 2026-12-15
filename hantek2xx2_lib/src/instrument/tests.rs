@@ -39,6 +39,7 @@ fn tells_what_it_is() {
     assert_eq!(
         *with.identity(),
         Identity {
+            family: Firmware::Hantek2xx2,
             model: "2D72".to_string(),
             generator: true,
             bandwidth_mhz: Some(70),

@@ -1,10 +1,18 @@
 //! The device: a Hantek 2xx2 with the hantek2xx2-fw firmware, as what can
 //! be asked of it and told to it, in volts, seconds and hertz.
 //!
+//! A ZOYI ZT703S or ZT706S with OpenOSC is one too, as far as its scope
+//! goes: see [`Firmware`] and [`Capabilities`]. What it does not have it
+//! refuses, with an error of its own. Its multimeter and its generator are
+//! not for the methods here yet.
+//!
 //! [`Instrument`] sits on [`Scpi`], which sits on a serial port, on the
 //! virtual device or on a TCP connection to a simulated one. It keeps no
 //! copy of what the device is set to: the keys of the device work during
 //! remote control, and a query answers what is set now.
+
+mod capabilities;
+mod openosc;
 
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -12,7 +20,9 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-use crate::scpi::{Frame, Scpi, ScpiError, VirtualScpi};
+pub use capabilities::Capabilities;
+
+use crate::scpi::{Frame, Preamble, Replies, Scpi, ScpiError, VirtualScpi};
 use crate::serial::{SerialError, SerialPort};
 
 /// What every reply but the slow ones comes within.
@@ -29,8 +39,13 @@ const FRAME_PATIENCE: Duration = Duration::from_secs(3);
 /// How long the port has to be silent after a reply did not come in time,
 /// for what comes late not to be taken for the next reply.
 const QUIET: Duration = Duration::from_millis(200);
-/// The points of a capture.
+/// How long the auto set of OpenOSC is waited for. The document of the
+/// firmware names no time.
+const OPENOSC_AUTO_SET_TIMEOUT: Duration = Duration::from_secs(60);
+/// The points of a capture of hantek2xx2-fw.
 pub const DEPTH: usize = 3072;
+/// The error of OpenOSC for a part of a record that it has not.
+const OUT_OF_RANGE: i32 = -222;
 /// What `MEAS?` answers for a reading over the range.
 const OVER_RANGE: f64 = 9.0e37;
 
@@ -45,11 +60,19 @@ pub enum InstrumentError {
     #[error("cannot connect to {address}: {message}")]
     Connect { address: String, message: String },
 
-    #[error("the device is not an oscilloscope with the hantek2xx2-fw firmware. It answers: {idn}")]
+    #[error(
+        "the device is not an oscilloscope with the hantek2xx2-fw or OpenOSC firmware. It answers: {idn}"
+    )]
     NotThisFirmware { idn: String },
 
     #[error("there is no channel {0}. The channels are 1 and 2")]
     NoChannel(u8),
+
+    #[error("{0} is not supported")]
+    NotSupported(String),
+
+    #[error("the OpenOSC firmware of the device is too old. Install version 0.23.10 or later")]
+    OldOpenOsc,
 }
 
 impl InstrumentError {
@@ -131,10 +154,19 @@ impl Instrument<Port> {
     }
 }
 
-/// What `*IDN?` tells.
+/// The firmwares that this knows. OpenOSC is that of the ZOYI ZT703S and
+/// ZT706S; hantek2xx2-fw took its commands and its frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Firmware {
+    Hantek2xx2,
+    OpenOsc,
+}
+
+/// What `*IDN?` tells, and with OpenOSC `SYST:CAP?`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
-    /// `2C42`, `2C72`, `2D42`, `2D72`, or with an `x` for the digit that
+    pub family: Firmware,
+    /// `ZT703S`, `2C42`, `2C72`, `2D42`, `2D72`, or with an `x` for the digit that
     /// the device cannot tell without a serial number: `2Cx2`.
     pub model: String,
     /// The D models have a signal generator.
@@ -167,11 +199,30 @@ impl Identity {
             _ => (false, None),
         };
         Some(Self {
+            family: Firmware::Hantek2xx2,
             model,
             generator,
             bandwidth_mhz,
             // `0` is a device without one.
             serial_number: (serial_number != "0").then(|| serial_number.to_string()),
+            firmware,
+        })
+    }
+
+    /// With OpenOSC `*IDN?` names a device that it behaves like, the
+    /// `DS1052` or as a multimeter the `XDM1041`: the model is in
+    /// `SYST:CAP?`, whose reply is `capabilities`.
+    fn parse_openosc(idn: &str, capabilities: &str) -> Option<Self> {
+        let mut fields = idn.trim().split(',').skip(2);
+        let serial_number = fields.next()?.to_string();
+        let firmware = fields.next()?.to_string();
+        Some(Self {
+            family: Firmware::OpenOsc,
+            model: openosc::capability(capabilities, "MODEL")?.to_string(),
+            // `PIN` is a square wave at a fixed level.
+            generator: openosc::capability(capabilities, "GEN").is_some_and(|it| it != "PIN"),
+            bandwidth_mhz: None,
+            serial_number: (!serial_number.is_empty()).then_some(serial_number),
             firmware,
         })
     }
@@ -267,7 +318,7 @@ pub struct ChannelSettings {
     /// device keeps it in divisions: it changes with V/div.
     pub offset: f64,
     pub coupling: Coupling,
-    /// The attenuation of the probe: 1, 10, 100 or 1000.
+    /// The attenuation of the probe: see [`Capabilities::probes`].
     pub probe: u32,
     /// The bandwidth limit of 20 MHz.
     pub bandwidth_limit: bool,
@@ -451,9 +502,13 @@ struct Fields<'a> {
 
 impl<'a> Fields<'a> {
     fn new(reply: &'a str) -> Self {
+        Self::split(reply, ';')
+    }
+
+    fn split(reply: &'a str, separator: char) -> Self {
         Self {
             reply,
-            fields: reply.split(';'),
+            fields: reply.split(separator),
         }
     }
 
@@ -499,6 +554,9 @@ pub struct Instrument<T> {
     /// A reply did not come in time: what comes late is not the reply to
     /// what is asked next.
     stale: bool,
+    /// What of a record OpenOSC sends with a frame, until something is set
+    /// that may have changed the record.
+    window: Option<openosc::Window>,
 }
 
 impl Instrument<SerialPort> {
@@ -562,7 +620,22 @@ impl<T: Read + Write> Instrument<T> {
         scpi.send("")?;
         scpi.discard_input(QUIET)?;
         let idn = scpi.query("*IDN?")?;
-        let identity = Identity::parse(&idn).ok_or(InstrumentError::NotThisFirmware { idn })?;
+        let identity = match Identity::parse(&idn) {
+            Some(identity) => identity,
+            None if idn.starts_with("OpenOSC,") => {
+                scpi.set_replies(Replies::Separate);
+                let capabilities = scpi.query("SYST:CAP?")?;
+                let identity = Identity::parse_openosc(&idn, &capabilities)
+                    .ok_or(InstrumentError::OldOpenOsc)?;
+                if openosc::capability(&capabilities, "CHAN") == Some("1") {
+                    // The ZT702S.
+                    let model = format!("the {} with its one channel", identity.model);
+                    return Err(InstrumentError::NotSupported(model));
+                }
+                identity
+            }
+            None => return Err(InstrumentError::NotThisFirmware { idn }),
+        };
         // The errors of before are not of this program.
         scpi.errors()?;
         let mut instrument = Self {
@@ -570,10 +643,24 @@ impl<T: Read + Write> Instrument<T> {
             identity,
             capture_time: Duration::ZERO,
             stale: false,
+            window: None,
         };
-        let time_scale = instrument.query_number("TIM:SCAL?")?;
-        instrument.saw_time_scale(time_scale);
+        // OpenOSC as a multimeter has no scope to ask, and is asked before
+        // a frame.
+        if !instrument.is_openosc() {
+            let time_scale = instrument.query_number("TIM:SCAL?")?;
+            instrument.saw_time_scale(time_scale);
+        }
         Ok(instrument)
+    }
+
+    fn is_openosc(&self) -> bool {
+        self.identity.family == Firmware::OpenOsc
+    }
+
+    /// What the scope can be set to.
+    pub fn capabilities(&self) -> &'static Capabilities {
+        Capabilities::of(self.identity.family)
     }
 
     pub fn identity(&self) -> &Identity {
@@ -592,7 +679,13 @@ impl<T: Read + Write> Instrument<T> {
     /// A capture is 3072 samples, of which 100 are a division down to
     /// 500 ns/div. Faster than that it is shorter still.
     fn saw_time_scale(&mut self, seconds: f64) {
-        let capture = (seconds * DEPTH as f64 / 100.0).clamp(0.0, 20_000.0);
+        let capture = if self.is_openosc() {
+            // A record is the screen at the slow time bases, and a quarter
+            // of its time is waited for more: 250 s at the most.
+            (seconds * openosc::TIME_DIVISIONS * 1.25).clamp(0.0, 250.0)
+        } else {
+            (seconds * DEPTH as f64 / 100.0).clamp(0.0, 20_000.0)
+        };
         self.capture_time = Duration::from_secs_f64(capture);
     }
 
@@ -614,10 +707,12 @@ impl<T: Read + Write> Instrument<T> {
     }
 
     fn command(&mut self, line: &str) -> Result<()> {
+        self.window = None;
         self.ask(|scpi| scpi.command(line))
     }
 
     fn command_within(&mut self, line: &str, timeout: Duration) -> Result<()> {
+        self.window = None;
         self.ask(|scpi| scpi.command_within(line, timeout))
     }
 
@@ -663,8 +758,34 @@ impl<T: Read + Write> Instrument<T> {
 
     /// Chooses what the device is. The scope stands still in the other
     /// two modes.
+    ///
+    /// OpenOSC is another USB device as a multimeter than as a scope, and
+    /// leaves the port to become it, but for the parallel mode, which this
+    /// turns on for that: see [`Self::set_parallel`]. Nothing is sent if
+    /// the mode is that already.
     pub fn set_mode(&mut self, mode: Mode) -> Result<()> {
+        if self.is_openosc() {
+            if self.mode()? == mode {
+                return Ok(());
+            }
+            if !self.parallel()? {
+                self.set_parallel(true)?;
+            }
+        }
         self.command_within(&format!("SYST:MODE {}", mode.word()), MODE_TIMEOUT)
+    }
+
+    /// The parallel mode of OpenOSC: the scope, the multimeter and the
+    /// generator answer whichever of them the device shows, and the port
+    /// stays when that changes.
+    pub fn parallel(&mut self) -> Result<bool> {
+        self.query_flag("SYST:PAR?")
+    }
+
+    /// Off while the device is in another mode than when it was turned on,
+    /// it leaves the port.
+    pub fn set_parallel(&mut self, on: bool) -> Result<()> {
+        self.command_within(&format!("SYST:PAR {}", on_off(on)), MODE_TIMEOUT)
     }
 
     pub fn remote(&mut self) -> Result<bool> {
@@ -674,7 +795,14 @@ impl<T: Read + Write> Instrument<T> {
     /// The remote mode: the device does not draw the traces and locks its
     /// keys, and gives more frames a second. It ends when the port is
     /// closed.
+    ///
+    /// With OpenOSC this does nothing. `SYST:REM` is another thing there,
+    /// `USB Remote`, which the user turns on at the device: it has USB only
+    /// at the clock of that mode, so turning it off may end the connection.
     pub fn set_remote(&mut self, on: bool) -> Result<()> {
+        if self.is_openosc() {
+            return Ok(());
+        }
         self.command(&format!("SYST:REM {}", on_off(on)))
     }
 
@@ -692,6 +820,11 @@ impl<T: Read + Write> Instrument<T> {
 
     /// Everything the scope is set to, and its state.
     pub fn scope_settings(&mut self) -> Result<ScopeSettings> {
+        if self.is_openosc() {
+            let settings = openosc::settings(&self.query_line(openosc::SETTINGS)?)?;
+            self.saw_time_scale(settings.time_scale);
+            return Ok(settings);
+        }
         let mut channels = Vec::with_capacity(2);
         for n in 1..=2 {
             let reply = self.query_line(&format!(
@@ -740,6 +873,10 @@ impl<T: Read + Write> Instrument<T> {
     }
 
     pub fn trigger_state(&mut self) -> Result<TriggerState> {
+        if self.is_openosc() {
+            // What `RUN` is depends on the settings there.
+            return Ok(self.scope_settings()?.state);
+        }
         self.query_word("TRIG:STAT?", TriggerState::parse)
     }
 
@@ -751,7 +888,7 @@ impl<T: Read + Write> Instrument<T> {
     }
 
     /// Sets V/div at the tip of the probe, to the nearest step of 1, 2,
-    /// 5. The offset and the trigger level stay where they are on the
+    /// 5; OpenOSC refuses what is no step of its own. The offset and the trigger level stay where they are on the
     /// screen: set them after this.
     pub fn set_scale(&mut self, channel: u8, volts: f64) -> Result<()> {
         let n = Self::channel(channel)?;
@@ -770,7 +907,7 @@ impl<T: Read + Write> Instrument<T> {
         self.command(&format!("CHAN{n}:COUP {}", coupling.word()))
     }
 
-    /// Sets the attenuation of the probe: 1, 10, 100 or 1000. All
+    /// Sets the attenuation of the probe: see [`Capabilities::probes`]. All
     /// voltages of the channel are multiplied by it.
     pub fn set_probe(&mut self, channel: u8, ratio: u32) -> Result<()> {
         let n = Self::channel(channel)?;
@@ -782,8 +919,8 @@ impl<T: Read + Write> Instrument<T> {
         self.command(&format!("CHAN{n}:BWL {}", if on { "20M" } else { "OFF" }))
     }
 
-    /// Sets the time base in s/div, to the nearest step of 1, 2, 5 from
-    /// 5 ns to 500 s.
+    /// Sets the time base in s/div, to the nearest step: see
+    /// [`Capabilities::time_scales`]. OpenOSC refuses what is beyond them.
     pub fn set_time_scale(&mut self, seconds: f64) -> Result<()> {
         self.command(&format!("TIM:SCAL {}", number(seconds)))?;
         // The slower of the two until a frame tells: a time base out of
@@ -795,14 +932,21 @@ impl<T: Read + Write> Instrument<T> {
     }
 
     /// Sets the time of the middle of the screen in s from the trigger,
-    /// 9 divisions each way.
+    /// 9 divisions each way, with OpenOSC 5.
     pub fn set_time_offset(&mut self, seconds: f64) -> Result<()> {
         self.command(&format!("TIM:OFFS {}", number(seconds)))
     }
 
     /// The roll mode needs 100 ms/div or slower. X-Y turns both channels
     /// on.
+    ///
+    /// OpenOSC has no X-Y, and rolls by itself with the auto sweep at
+    /// 200 ms/div or slower, if it is let: this lets it or not, at any time
+    /// base.
     pub fn set_time_mode(&mut self, mode: TimeMode) -> Result<()> {
+        if self.is_openosc() && mode != TimeMode::Xy {
+            return self.command(&format!("ACQ:ROLL {}", on_off(mode == TimeMode::Roll)));
+        }
         self.command(&format!("TIM:MODE {}", mode.word()))
     }
 
@@ -864,7 +1008,22 @@ impl<T: Read + Write> Instrument<T> {
     /// Finds V/div, the offset, the time base and the trigger for the
     /// signals at the inputs. It takes up to 4 s. With no signal nothing
     /// changes and the device reports the error 100.
+    ///
+    /// OpenOSC does not tell whether it found a signal.
     pub fn auto_set(&mut self) -> Result<()> {
+        if self.is_openosc() {
+            // It is done later than the command there.
+            self.command("AUT")?;
+            let done = self.ask(|scpi| {
+                let reply = scpi.query_within("*OPC?", OPENOSC_AUTO_SET_TIMEOUT)?;
+                Ok((reply, scpi.next_error()?))
+            })?;
+            return match done {
+                (_, Some(error)) => Err(ScpiError::Device(error).into()),
+                (reply, None) if reply.trim() == "1" => Ok(()),
+                (reply, None) => Err(ScpiError::Unexpected { reply }.into()),
+            };
+        }
         self.command_within("AUT", AUTO_SET_TIMEOUT)
     }
 
@@ -881,7 +1040,16 @@ impl<T: Read + Write> Instrument<T> {
     /// The first frame after a setting changed may be a capture of
     /// before: its preambles and the channels it has tell what it was
     /// taken with.
+    ///
+    /// OpenOSC has records of up to 524288 samples. Of those this reads the
+    /// screen and some of what is beside it, 4096 samples a channel at the
+    /// most; where the screen has more, the points are the lowest and the
+    /// highest sample of each of up to 2048 stretches: see
+    /// [`crate::scpi::FrameChannel::highs`].
     pub fn frame(&mut self) -> Result<Frame> {
+        if self.is_openosc() {
+            return self.openosc_frame();
+        }
         let timeout = self.capture_time + FRAME_PATIENCE;
         let frame = self.ask(|scpi| scpi.query_frame_within(timeout))?;
         // A key of the device may have changed the time base.
@@ -894,11 +1062,95 @@ impl<T: Read + Write> Instrument<T> {
         Ok(frame)
     }
 
+    fn openosc_frame(&mut self) -> Result<Frame> {
+        let mut window = self.openosc_window()?;
+        let mut read = self.openosc_read();
+        // The record got shorter, by a key of the device.
+        if matches!(&read, Err(error) if error.code() == Some(OUT_OF_RANGE)) {
+            self.window = None;
+            window = self.openosc_window()?;
+            read = self.openosc_read();
+        }
+        let mut frame = read?;
+        for channel in &mut frame.channels {
+            let preamble = &mut channel.preamble;
+            let (points, increment) = (preamble.points, preamble.x_increment);
+            preamble.x_origin = window.origin(points, increment, preamble.x_origin);
+            if !window.matches(increment, preamble.x_origin) {
+                self.window = None;
+            }
+        }
+        Ok(frame)
+    }
+
+    /// One frame, and lets go of it: the device keeps the capture for who
+    /// read it else, and has its memory for another only after 10 s.
+    fn openosc_read(&mut self) -> Result<Frame> {
+        let timeout = self.capture_time + FRAME_PATIENCE;
+        self.ask(|scpi| {
+            let frame = scpi.query_frame_within(timeout);
+            if !matches!(frame, Err(ScpiError::Timeout | ScpiError::Io(_))) {
+                scpi.send("WAV:SNAP")?;
+            }
+            frame
+        })
+    }
+
+    /// The part of the record that is read, which the device is told if it
+    /// may be another than before. While it rolls that is so each time.
+    fn openosc_window(&mut self) -> Result<openosc::Window> {
+        if let Some(window) = self.window
+            && !window.rolls()
+        {
+            return Ok(window);
+        }
+        let reply = self.query_line(
+            "TIM:SCAL?;TIM:OFFS?;ACQ:SRAT?;ACQ:MDEP?;ACQ:ROLL?;TRIG:SWE?;TRIG:STAT?;CHAN1:DISP?",
+        )?;
+        let mut fields = Fields::new(&reply);
+        let (time_scale, time_offset) = (fields.number()?, fields.number()?);
+        let (rate, samples) = (fields.number()?, fields.number()?);
+        let roll = fields.flag()?;
+        let sweep = fields.with(Sweep::parse)?;
+        let stopped = fields.with(TriggerState::parse)? == TriggerState::Stopped;
+        let channel = if fields.flag()? { 1 } else { 2 };
+        self.saw_time_scale(time_scale);
+        let mut record = openosc::Record {
+            samples: samples as u32,
+            interval: 1.0 / rate,
+            time_scale,
+            time_offset,
+            roll: openosc::rolls(roll, time_scale, sweep) && !stopped,
+        };
+        if stopped || record.roll {
+            // The record that is held may be of other settings, and one
+            // that rolls has what samples there are yet.
+            self.ask(|scpi| scpi.command(&format!("WAV:SOUR CHAN{channel};WAV:POIN 0")))?;
+            let preamble = self.query_word("WAV:PRE?", Preamble::parse)?;
+            record.samples = preamble.points as u32;
+            record.interval = preamble.x_increment;
+        }
+        if record.samples == 0 || !record.interval.is_finite() || record.interval <= 0.0 {
+            return Err(ScpiError::Unexpected { reply }.into());
+        }
+        let window = openosc::Window::of(record);
+        self.command(&window.line())?;
+        self.window = Some(window);
+        Ok(window)
+    }
+
     /// The number of the capture that the scope holds: another number
     /// is another capture. It tells without waiting whether
     /// [`Self::frame`] has a new one.
     pub fn sequence(&mut self) -> Result<u32> {
-        let reply = self.ask(|scpi| scpi.query_text("WAV:SEQ?"))?;
+        // `WAV:SEQ?` of OpenOSC has the device keep the capture it tells
+        // the number of, and tells the same one from then on.
+        let query = if self.is_openosc() {
+            "ACQ:FRAM?"
+        } else {
+            "WAV:SEQ?"
+        };
+        let reply = self.ask(|scpi| scpi.query_text(query))?;
         reply
             .trim()
             .parse()

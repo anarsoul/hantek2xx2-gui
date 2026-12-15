@@ -1,0 +1,83 @@
+//! What a device can be set to, for a program to offer that and no more.
+
+use super::{Coupling, Firmware, Slope, openosc};
+
+/// What the scope of a device has. The steps are those that the device
+/// takes: hantek2xx2-fw sets another value to the nearest, OpenOSC refuses
+/// one of V/div.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Capabilities {
+    /// The divisions that the screen is wide. It is 8 high.
+    pub time_divisions: f64,
+    /// How far the middle of the screen can be from the trigger, in
+    /// divisions.
+    pub time_offset_divisions: f64,
+    /// The counts of a point to a division. V/div is that of the settings:
+    /// the volts of a count are in each preamble, as they were calibrated.
+    pub counts_per_division: f64,
+    /// The steps of a vertical position to a division.
+    pub offset_steps_per_division: f64,
+    /// V/div at the input, without the probe.
+    pub scales: &'static [f64],
+    /// s/div.
+    pub time_scales: &'static [f64],
+    pub probes: &'static [u32],
+    pub couplings: &'static [Coupling],
+    pub slopes: &'static [Slope],
+    /// The roll mode is there from this s/div on.
+    pub roll_from: f64,
+    /// [`super::TimeMode::Xy`] is there.
+    pub xy: bool,
+    /// A channel has a bandwidth limit of 20 MHz.
+    pub bandwidth_limit: bool,
+    /// See [`super::Instrument::set_sample_rate_limit`].
+    pub sample_rate_limit: bool,
+}
+
+impl Capabilities {
+    pub fn of(firmware: Firmware) -> &'static Self {
+        match firmware {
+            Firmware::Hantek2xx2 => &HANTEK2XX2,
+            Firmware::OpenOsc => &OPENOSC,
+        }
+    }
+}
+
+const HANTEK2XX2: Capabilities = Capabilities {
+    time_divisions: 12.0,
+    time_offset_divisions: 9.0,
+    counts_per_division: 25.0,
+    offset_steps_per_division: 25.0,
+    scales: &[0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0],
+    time_scales: &[
+        5e-9, 1e-8, 2e-8, 5e-8, 1e-7, 2e-7, 5e-7, 1e-6, 2e-6, 5e-6, 1e-5, 2e-5, 5e-5, 1e-4, 2e-4,
+        5e-4, 1e-3, 2e-3, 5e-3, 1e-2, 2e-2, 5e-2, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0,
+        100.0, 200.0, 500.0,
+    ],
+    probes: &[1, 10, 100, 1000],
+    couplings: &[Coupling::Dc, Coupling::Ac, Coupling::Ground],
+    slopes: &[Slope::Rising, Slope::Falling, Slope::Either],
+    roll_from: 0.1,
+    xy: true,
+    bandwidth_limit: true,
+    sample_rate_limit: true,
+};
+
+const OPENOSC: Capabilities = Capabilities {
+    time_divisions: openosc::TIME_DIVISIONS,
+    time_offset_divisions: 5.0,
+    counts_per_division: 80.0 / 3.0,
+    offset_steps_per_division: 20.0,
+    scales: &[0.02, 0.04, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 2.5, 5.0, 10.0],
+    time_scales: &[
+        1e-8, 2.5e-8, 5e-8, 1e-7, 2.5e-7, 5e-7, 1e-6, 2e-6, 5e-6, 1e-5, 2e-5, 5e-5, 1e-4, 2e-4,
+        5e-4, 1e-3, 2e-3, 5e-3, 1e-2, 2e-2, 5e-2, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0,
+    ],
+    probes: &[1, 10, 20, 50, 100, 200, 500, 1000, 10000],
+    couplings: &[Coupling::Dc, Coupling::Ac],
+    slopes: &[Slope::Rising, Slope::Falling],
+    roll_from: openosc::ROLL_FROM,
+    xy: false,
+    bandwidth_limit: false,
+    sample_rate_limit: false,
+};

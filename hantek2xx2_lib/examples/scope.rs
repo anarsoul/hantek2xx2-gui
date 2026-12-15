@@ -14,8 +14,9 @@ use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 use hantek2xx2_lib::instrument::{
-    Coupling, Instrument, InstrumentError, Mode, ScopeSettings, Slope, Sweep,
+    Coupling, Firmware, Instrument, InstrumentError, Mode, ScopeSettings, Slope, Sweep,
 };
+use hantek2xx2_lib::scpi::FrameChannel;
 
 struct Options {
     remote: bool,
@@ -32,12 +33,16 @@ fn report<T: Read + Write>(
     println!("mode: {mode:?}, remote: {}", scope.remote()?);
     let settings = scope.scope_settings()?;
     println!("{settings:#?}");
-    println!("generator present: {}", scope.generator_present()?);
-    println!(
-        "generator or test signal: {:#?}",
-        scope.generator_settings()?
-    );
-    if mode == Mode::Multimeter {
+    // The library has only the scope of OpenOSC yet.
+    let hantek = scope.identity().family == Firmware::Hantek2xx2;
+    if hantek {
+        println!("generator present: {}", scope.generator_present()?);
+        println!(
+            "generator or test signal: {:#?}",
+            scope.generator_settings()?
+        );
+    }
+    if hantek && mode == Mode::Multimeter {
         println!("multimeter: {:?}", scope.dmm_function()?);
         println!("{:?}", scope.dmm_reading());
     }
@@ -52,7 +57,8 @@ fn report<T: Read + Write>(
         match scope.frame() {
             Ok(frame) => {
                 frames += 1;
-                bytes += frame.channels.iter().map(|c| c.points.len()).sum::<usize>();
+                let sent = |c: &FrameChannel| c.points.len() + c.highs.len();
+                bytes += frame.channels.iter().map(sent).sum::<usize>();
                 last = Some(frame);
             }
             Err(error) => {
@@ -66,13 +72,14 @@ fn report<T: Read + Write>(
         scope.set_remote(false)?;
     }
     println!(
-        "{frames} frames in {took:.2} s: {:.1} a second, {:.0} points a second",
+        "{frames} frames in {took:.2} s: {:.1} a second, {:.0} bytes a second",
         f64::from(frames) / took,
         bytes as f64 / took
     );
     if let Some(frame) = last {
         for channel in &frame.channels {
-            let volts = channel.points.iter().map(|&p| channel.preamble.volts(p));
+            let points = channel.points.iter().chain(&channel.highs);
+            let volts = points.map(|&p| channel.preamble.volts(p));
             let (low, high) = volts.fold((f64::MAX, f64::MIN), |(low, high), v| {
                 (low.min(v), high.max(v))
             });
@@ -86,7 +93,9 @@ fn report<T: Read + Write>(
             );
         }
     }
-    if options.exercise {
+    if options.exercise && !hantek {
+        println!("--exercise is for hantek2xx2-fw: tests/openosc.rs is for OpenOSC");
+    } else if options.exercise {
         let result = exercise(scope, &settings);
         restore(scope, &settings)?;
         let after = scope.scope_settings()?;

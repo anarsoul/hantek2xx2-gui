@@ -143,6 +143,21 @@ A cargo workspace of three crates, edition 2024, all of the same version.
   `instrument/tests.rs`, are against `VirtualScpi`. `Port` is any of
   what a device is talked to through, for a program that learns only as
   it runs which: `Instrument::open_any`, `virtual_any`.
+- `instrument/openosc.rs`, `instrument/capabilities.rs`: what is different
+  with OpenOSC, the firmware of the ZOYI ZT703S and ZT706S, of which
+  hantek2xx2-fw took its commands and frames, and what each of the two can
+  be set to. The scope only. `Instrument` asks `*IDN?` and `SYST:CAP?`
+  which it is. There a line of queries has a line for each reply
+  (`scpi::Replies`), `WAV:SEQ?` keeps a capture, so `ACQ:FRAM?` is asked,
+  a record has up to 512K samples, of which the part on the screen is
+  read, in pairs of lowest and highest where it is many, and `SYST:REM`
+  may end the USB connection, so it is never sent. `serial::ports` does
+  not find these devices yet, and the GUI refuses them.
+- `tests/openosc.rs`: `Instrument` against the emulator of OpenOSC, which
+  runs its firmware on a PC: `tools/firmware-emulator` of
+  `smokkelaar/OpenOSC-Android`. Skipped unless `OPENOSC_EMULATOR` names
+  the program, with its whole path. `3rdparty/`, which git ignores, is
+  where to build it. The user has no such device.
 - `examples/scope.rs`: reports on a device and reads frames; with
   `--exercise` it sets the scope, reads back and puts back. What to run
   on a device after a change to `Instrument` or to the firmware.

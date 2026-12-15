@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use hantek2xx2_lib::instrument::{
-    DEPTH, DmmStatistics, GeneratorSettings, Instrument, InstrumentError, Mode, Port,
+    DEPTH, DmmStatistics, Firmware, GeneratorSettings, Instrument, InstrumentError, Mode, Port,
     ScopeSettings, TriggerState,
 };
 use hantek2xx2_lib::models::{VirtualSignal, VirtualWaveform};
@@ -760,6 +760,15 @@ impl Worker {
                 ("Network", address, device)
             }
         };
+
+        // The library knows OpenOSC. The screen and the controls do not
+        // yet: they have the divisions and the steps of hantek2xx2-fw.
+        if device.identity().family != Firmware::Hantek2xx2 {
+            let model = &device.identity().model;
+            return Err(InstrumentError::NotSupported(format!(
+                "the OpenOSC firmware of the {model}"
+            )));
+        }
 
         // A program that was killed while it captured has left the device
         // in the remote mode, if the port was not closed since.
