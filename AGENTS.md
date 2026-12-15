@@ -23,24 +23,30 @@ Two sibling checkouts matter:
 
 ## Where the work stands
 
-The library has the device in two forms, the new one beside the old:
+The GUI talks to a device, a real one and the virtual one, through a
+layer that is to go:
 
 - `hantek2xx2_lib::instrument::Instrument` is the device over SCPI, in
   volts, seconds and hertz, on a serial port, on `VirtualScpi` or on a TCP
-  connection to `hantek2xx2_sim`. It was run on a 2C72: see the example
-  `scope`. Nothing but its tests and that example uses it yet.
-- `Hantek2xx2`, which the GUI uses, is the old one. `Hantek2xx2::open`
-  fails with `UsbError::NotImplemented`: the GUI cannot connect to a
-  device yet.
-- `Hantek2xx2::open_virtual` works, and with it the whole GUI
-  (`--virtual`) and all the tests.
-- Inside, the library is still the vendor protocol: it puts the 10 byte
-  commands of Hantek's firmware together and the virtual device answers
-  them. `device/cmd.rs`, `models/hantek2xx2_codes.rs`, the `Raw...`
-  structs, `FirmwarePatch`, `RestartTiming`, `set_remote_control`,
-  `reset_capture_state` and the names with `Usb` are of that protocol and
-  have no place in SCPI. They are there to keep the GUI running while the
-  library is rewritten, not to build on.
+  connection to `hantek2xx2_sim`.
+- `Hantek2xx2` (`models/hantek2xx2.rs`), which the GUI uses, is a layer
+  over `Instrument` with the methods and types the GUI had for Hantek's
+  firmware: settings as steps (`device/cfg.rs`) and as places on the
+  screen (`RawScopeSettings`), a capture as the 1200 samples around the
+  middle of the screen, a sample in the middle being 130. What Hantek's
+  firmware had and this one has not is there as something that does
+  nothing: `FirmwarePatch`, `RestartTiming`, `read_keys`,
+  `reset_capture_state`. `set_remote_control` is the remote mode. It is
+  there to keep the GUI running while the GUI is moved to `Instrument`,
+  not to build on.
+- With it the GUI was run on a 2C72: the test signal at 200 us/div, 56
+  captures a second, and the device left as it was found.
+- The layer shows a capture only when it is complete where the screen
+  shows it: at 100 ms/div and slower nothing is seen until then, and the
+  roll mode shows nothing until the screen is full. `Instrument::frame`
+  has the parts; the GUI is to show them.
+- The single sweep of the device is not used: the GUI takes one capture
+  and stops.
 - Parts of the GUI are about the quirks of Hantek's firmware: captures in
   the layout of other channels (`layout_is_wrong`), captures with every
   second sample missing (`half_empty`), `CaptureRate`, locking the device,
@@ -50,11 +56,19 @@ The library has the device in two forms, the new one beside the old:
 - `hantek2xx2_gui/README.md` still describes the program as it was, under a
   note that says so.
 
-What is to come:
+What is to come, each a change of its own:
 
-1. The GUI on `Instrument`, and its README. `Hantek2xx2`, the vendor
-   protocol and its virtual device go then, and `device/usb.rs` and
-   `device/cfg.rs` with them.
+1. `settings.rs` and the controls on the types of `instrument` and on
+   volts and seconds; the steps of V/div and of the time base stay lists,
+   in the GUI. The worker (`device.rs`) on `Instrument`, with frames as
+   they come: all 3072 points, their preambles, the parts of a slow
+   capture and of the roll.
+2. What was for the quirks of Hantek's firmware goes: `layout_is_wrong`,
+   `half_empty`, `CaptureRate`, `FirmwarePatch`.
+3. The multimeter and the generator on `dmm_reading` and
+   `generator_settings`.
+4. `Hantek2xx2`, `device/cfg.rs` and `device/usb.rs` go. The README of
+   the GUI.
 
 ## Layout
 
@@ -108,20 +122,14 @@ A cargo workspace of three crates, edition 2024, all of the same version.
 - `examples/scope.rs`: reports on a device and reads frames; with
   `--exercise` it sets the scope, reads back and puts back. What to run
   on a device after a change to `Instrument` or to the firmware.
-- `device/usb.rs`: `UsbError` and `DeviceInfo`, and nothing behind them:
-  the stub where the transport of the vendor protocol was.
+- `device/usb.rs`: `DeviceInfo`, which `Hantek2xx2` still gives.
 - `device/cfg.rs`: the enums of what can be set (`Scale`, `TimeScale`,
   `Coupling`, `TriggerMode`, `DmmMode`, ...). The library keeps no copy of
   what the device is set to: it reads it back.
-- `device/cmd.rs`, `models/hantek2xx2_codes.rs`: the vendor protocol, see
-  above.
-- `models/hantek2xx2.rs`: `Hantek2xx2`, `open` (the stub), `open_virtual`
-  and `close`, then one method for each thing the device can be told or
-  asked: settings, `capture`/`try_capture`, `read_scope_settings`,
-  `read_dmm`, `read_awg_settings`, `auto_set`.
-- `models/hantek2xx2_virtual.rs`: the device made in the program. It takes
-  the commands as bytes and answers as a 2D72, with captures of signals
-  made there. What is built on the library is tried and tested with it.
+- `models/hantek2xx2.rs`: `Hantek2xx2`, the layer over `Instrument` for
+  the GUI as it is: see "Where the work stands".
+- `models/signal.rs`: `VirtualSignal` and `VirtualWaveform`, what a
+  channel of the virtual device gets.
 
 ### hantek2xx2_sim
 

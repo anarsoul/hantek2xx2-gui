@@ -25,8 +25,11 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - The program is for the open firmware, hantek2xx2-fw, and no longer opens
-  a scope with Hantek's firmware. It cannot connect to a device yet: only
-  the virtual device works.
+  a scope with Hantek's firmware. It connects to the scope's serial
+  port, which it finds by the USB IDs, and needs no driver. On Linux the
+  user needs access to serial ports: the group `uucp` or `dialout`.
+- The virtual device is a scope with the open firmware: 500 mV/div and a
+  trigger level of 1 V after it is connected.
 
 ### Removed
 

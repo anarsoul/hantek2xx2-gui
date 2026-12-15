@@ -5,10 +5,10 @@ An oscilloscope program for the Hantek 2xx2 handheld oscilloscopes (2C42,
 [hantek2xx2-fw](https://github.com/anarsoul/hantek2xx2-fw), on Linux, macOS
 and Windows, built with [egui](https://github.com/emilk/egui).
 
-> **Work in progress.** The program cannot connect to a device yet: the
-> SCPI connection to the open firmware is not written. Use the
-> [virtual device](#virtual-device) to try the program. This document
-> still describes the program that this one is derived from,
+> **Work in progress.** The program connects to a scope with the open
+> firmware, found by its USB IDs as a serial port, and shows its signals.
+> At 100 ms/div and slower a capture is shown only when it is complete.
+> This document still describes the program that this one is derived from,
 > [hanteker](https://github.com/hkoosha/hanteker), which controls a scope
 > with Hantek's own firmware. The sections on connecting, on the device's
 > keys and on the [capture rate](#capture-rate) will change.

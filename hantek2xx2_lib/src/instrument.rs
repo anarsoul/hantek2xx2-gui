@@ -452,6 +452,10 @@ impl<T: Read + Write> Instrument<T> {
         &mut self.scpi
     }
 
+    pub fn scpi_ref(&self) -> &Scpi<T> {
+        &self.scpi
+    }
+
     pub fn into_port(self) -> T {
         self.scpi.into_port()
     }
@@ -743,6 +747,22 @@ impl<T: Read + Write> Instrument<T> {
             }
         }
         Ok(frame)
+    }
+
+    /// The number of the capture that the scope holds: another number
+    /// is another capture. It tells without waiting whether
+    /// [`Self::frame`] has a new one.
+    pub fn sequence(&mut self) -> Result<u32> {
+        let reply = self.ask(|scpi| scpi.query_text("WAV:SEQ?"))?;
+        reply
+            .trim()
+            .parse()
+            .map_err(|_| ScpiError::Unexpected { reply }.into())
+    }
+
+    /// The time of the middle of the screen, in s from the trigger.
+    pub fn time_offset(&mut self) -> Result<f64> {
+        self.query_number("TIM:OFFS?")
     }
 
     // The multimeter.

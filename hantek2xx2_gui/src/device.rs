@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use hantek2xx2_lib::device::cfg::DeviceFunction;
 use hantek2xx2_lib::models::hantek2xx2::{
-    AwgReadback, DmmReading, FirmwarePatch, Hantek2xx2, Hantek2xx2Error, RawScopeSettings,
-    RestartTiming, model_name,
+    AwgReadback, DmmDigit, DmmReading, FirmwarePatch, Hantek2xx2, Hantek2xx2Error,
+    RawScopeSettings, RestartTiming, model_name,
 };
 use hantek2xx2_lib::models::{VirtualSignal, VirtualWaveform};
 use log::{debug, warn};
@@ -19,8 +19,9 @@ use log::{debug, warn};
 use crate::settings::Action;
 
 const USB_TIMEOUT: Duration = Duration::from_millis(1000);
-/// Pause between attempts while the device has nothing captured.
-const WAIT_DELAY: Duration = Duration::from_millis(30);
+/// Pause between attempts while the device has nothing captured. Short:
+/// asking whether it has is one short line and its reply.
+const WAIT_DELAY: Duration = Duration::from_millis(4);
 /// The same for a device that was told to be quicker about its captures: it
 /// has the next one in less than that.
 const WAIT_DELAY_FAST: Duration = Duration::from_millis(4);
@@ -704,6 +705,8 @@ impl Worker {
             device.start()?;
         }
         device.set_remote_control(true)?;
+        // What is shown is to be newer than the request for it.
+        device.skip_held_capture()?;
         self.locked = true;
         self.set_restart_timing(self.rate.timing())
     }
@@ -898,6 +901,8 @@ impl Worker {
             return;
         };
         match device.read_dmm() {
+            // Nothing yet, just after the function changed.
+            Ok(reading) if reading.digits == [DmmDigit::Blank; 4] => self.dmm_failing = false,
             Ok(reading) => {
                 self.dmm_failing = false;
                 self.emit_news(Event::Dmm(reading));
@@ -1172,7 +1177,7 @@ mod tests {
         };
         assert_eq!(name, "Virtual 2D72");
         assert!(settings.running && settings.channels[0].enabled);
-        assert!(matches!(events[1], Event::Firmware(Some(patch)) if patch.capture_in_one));
+        assert!(matches!(events[1], Event::Firmware(None)));
     }
 
     #[test]
@@ -1188,9 +1193,9 @@ mod tests {
                 (capture.channels.as_slice(), capture.data.len()),
                 (&[1][..], 1200)
             );
-            // The sine of channel 1, of two divisions.
+            // The sine of channel 1, 1 V at 500 mV/div: two divisions.
             let highest = capture.data.iter().max().unwrap();
-            assert!(highest.abs_diff(155) <= 3, "{highest}");
+            assert!(highest.abs_diff(180) <= 3, "{highest}");
         }
         handle.send(acquire(AcquireMode::Stop));
         // What is changed is read back, and takes effect on the captures.

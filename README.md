@@ -7,9 +7,9 @@ and Windows. It controls the oscilloscope, the multimeter and the signal
 generator over USB, with the firmware's
 [SCPI commands](https://github.com/anarsoul/hantek2xx2-fw/blob/main/docs/scpi.md).
 
-> **Work in progress.** The program cannot connect to a device yet: the
-> SCPI connection is not written. Start it with `--virtual` to try it with
-> a simulated scope.
+> **Work in progress.** The program connects to a scope and shows its
+> signals, but parts of it are not adapted to the open firmware yet. Start
+> it with `--virtual` to try it with a simulated scope.
 
 A scope with Hantek's own firmware speaks another protocol. Use
 [hanteker](https://github.com/hkoosha/hanteker) for it.
