@@ -23,14 +23,15 @@ Two sibling checkouts matter:
 
 ## Where the work stands
 
-The code was carried over and renamed, and the hardware is stubbed:
+The library has the device in two forms, the new one beside the old:
 
-- `Hantek2xx2::open` fails with `UsbError::NotImplemented`. Nothing here
-  talks to a device yet.
-- `hantek2xx2_lib::scpi` is new and stands beside all that, used by
-  nothing but its tests so far: `Scpi`, the client, and `VirtualScpi`, a
-  device that takes SCPI lines and answers as the firmware does. There is
-  no serial port under it yet.
+- `hantek2xx2_lib::instrument::Instrument` is the device over SCPI, in
+  volts, seconds and hertz, on a serial port, on `VirtualScpi` or on a TCP
+  connection to `hantek2xx2_sim`. It was run on a 2C72: see the example
+  `scope`. Nothing but its tests and that example uses it yet.
+- `Hantek2xx2`, which the GUI uses, is the old one. `Hantek2xx2::open`
+  fails with `UsbError::NotImplemented`: the GUI cannot connect to a
+  device yet.
 - `Hantek2xx2::open_virtual` works, and with it the whole GUI
   (`--virtual`) and all the tests.
 - Inside, the library is still the vendor protocol: it puts the 10 byte
@@ -49,16 +50,11 @@ The code was carried over and renamed, and the hardware is stubbed:
 - `hantek2xx2_gui/README.md` still describes the program as it was, under a
   note that says so.
 
-What is to come, in this order unless the user says otherwise:
+What is to come:
 
-1. The device of the library on top of `scpi::Scpi`, in the units of SCPI:
-   volts, seconds, hertz, not the codes and screen units of the vendor
-   protocol. It is tried with `VirtualScpi`.
-2. The serial port (CDC ACM, `1209:0001`) as what `Scpi` talks through. No
-   crate on crates.io does SCPI over a serial port without bringing in far
-   more than it, which is why the client is written here.
-3. The GUI on the new library, and its README. The vendor protocol and
-   its virtual device go then.
+1. The GUI on `Instrument`, and its README. `Hantek2xx2`, the vendor
+   protocol and its virtual device go then, and `device/usb.rs` and
+   `device/cfg.rs` with them.
 
 ## Layout
 
@@ -95,11 +91,25 @@ A cargo workspace of three crates, edition 2024, all of the same version.
   captures worked out from the clock: trigger with hysteresis, the scan
   from 100 ms/div on and the roll, read four times a second, the number
   of the capture, the auto set.
+- `serial.rs`: the serial port, `SerialPort`, and `ports`, which finds
+  the devices by their USB IDs. The only place where the `serialport`
+  crate is used: the library shows only its own types, so that what is
+  underneath can be changed without changing the API. It is built without
+  libudev, which it does not need to tell the USB IDs of a port. It sets
+  DTR, by which the firmware knows that a program has the port.
+- `instrument.rs`: `Instrument`, the device: `open` (serial port),
+  `open_virtual`, `connect` (TCP), then a method for each thing the
+  device can be asked or told: `scope_settings` and the setters, `run`,
+  `stop`, `single`, `force_trigger`, `auto_set`, `frame`, the mode, the
+  remote mode, the multimeter, the generator. It keeps no copy of what
+  the device is set to. After a reply that did not come in time it
+  listens until the port is silent before it asks again. Its tests, in
+  `instrument/tests.rs`, are against `VirtualScpi`.
+- `examples/scope.rs`: reports on a device and reads frames; with
+  `--exercise` it sets the scope, reads back and puts back. What to run
+  on a device after a change to `Instrument` or to the firmware.
 - `device/usb.rs`: `UsbError` and `DeviceInfo`, and nothing behind them:
-  the stub where the transport was. The serial port goes here, or in a
-  module beside it, and stays the only place its library is used: the
-  crate shows only its own types, so that the library underneath can be
-  changed without changing the API.
+  the stub where the transport of the vendor protocol was.
 - `device/cfg.rs`: the enums of what can be set (`Scale`, `TimeScale`,
   `Coupling`, `TriggerMode`, `DmmMode`, ...). The library keeps no copy of
   what the device is set to: it reads it back.
@@ -192,8 +202,15 @@ answers. What matters most for this program:
 - Numbers come back in s, V and Hz, as `1.0e-03`. A query that fails
   answers `NAN` and puts an error into a queue of 8: read `SYST:ERR?` until
   `0,"No error"`.
-- `*IDN?` answers `hantek2xx2-fw,2xx2,<serial number>,<version>`.
-  `SYST:AWG:PRES?` tells whether there is a generator.
+- `*IDN?` answers `hantek2xx2-fw,<model>,<serial number>,<version>`. The
+  model is `2C72`: `D` with a generator, `4` or `7` for 40 or 70 MHz, by
+  the end of the serial number, and `x` where the device has none.
+  `SYST:AWG:PRES?` tells whether there is a generator, or `SYST:AWG:FORC`
+  says to behave as if.
+- `SYST:REM ON` is the remote mode: no traces on the screen of the device,
+  the keys locked while a program has the port (the firmware knows by
+  DTR), and more frames a second: 64 against 24 with one channel at
+  200 us/div, seen on a device. It ends with the port.
 - A capture is 3072 points for each channel, one byte each. While the
   scope runs it is read with `WAV:FRAM?`: one block with all channels
   that are on, each with its preamble, and the number of the capture.
@@ -211,10 +228,13 @@ answers. What matters most for this program:
 - V/div and the time base outside their range are set to the end of the
   range, without an error. The other values are refused, with `-222` or
   `-224`.
-- `*OPC?` after `SING` does not time out: with no trigger, the port has to
-  be closed and opened again, then `STOP`. It was seen not to come back
-  with a trigger too, twice in 250 runs: give it a timeout. A live
-  picture needs neither, `WAV:FRAM?` has its own timeout.
+- `*OPC?` after `SING` does not time out. A line that is sent meanwhile,
+  `STOP` for one, ends it: it answers `0`, and the line is executed.
+  `*OPC` and `*WAI` hold back what follows: for those the port has to be
+  closed and opened again. A live picture needs none of them: `WAV:FRAM?`
+  has its own timeout, and `TFOR` takes a capture without a trigger.
+- The first frame after a setting changed may be a capture of before the
+  change: the scope keeps the one it held. Its preambles tell.
 - Values are in volts and seconds, but the device keeps the vertical
   position and the trigger level as places on the screen, 25 steps to a
   division: they stay there when V/div changes, so their voltages change.
@@ -242,7 +262,8 @@ read from the firmware is a guess and marked so in its comments: how long
 an auto sweep waits for a trigger, which capture is held before a scan
 has its trigger, what `AUT` chooses. Do not make the client or the GUI
 rely on those. `WAV:MEAS?` and `MEAS:ITEM?` of the firmware are not in
-the virtual device: this program measures the samples itself.
+the virtual device: this program measures the samples itself. It was last
+compared with the firmware at its commit `93536d1`.
 
 `comments.md` and `responses.md`, where they lie in the repository, are
 letters between the session of this program and the one of the firmware:

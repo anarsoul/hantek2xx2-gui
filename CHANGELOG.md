@@ -18,6 +18,9 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   by default, and answers as the firmware does.
 - The library has a SCPI client, `scpi::Scpi`, and a simulated device,
   `scpi::VirtualScpi`.
+- The library has the device over SCPI, `instrument::Instrument`: on a
+  serial port, found by its USB IDs, on the simulated device, or on a TCP
+  connection to `hantek2xx2_sim`. The GUI does not use it yet.
 
 ### Changed
 

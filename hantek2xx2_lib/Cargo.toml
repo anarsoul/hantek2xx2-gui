@@ -12,3 +12,6 @@ log = "0.4"
 thiserror = "2.0"
 strum = "0.28"
 strum_macros = "0.28"
+# The serial port of the device, on Linux, Windows and macOS. Without
+# libudev, which it does not need to find a port by its USB IDs.
+serialport = { version = "4.10", default-features = false }
