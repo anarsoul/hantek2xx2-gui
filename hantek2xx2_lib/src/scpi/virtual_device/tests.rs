@@ -116,12 +116,15 @@ fn captures_the_test_signal() {
     // 100 samples to a division, the trigger in the middle, at 0 s.
     assert_eq!(preamble.points, 3072);
     assert!(close(preamble.x_increment, 1e-5), "{preamble:?}");
-    assert!(close(preamble.x_origin, -1536e-5), "{preamble:?}");
+    // The edge is at sample 1536 or the one before, as it came against
+    // the clock of the samples.
+    let edge = (-preamble.x_origin / preamble.x_increment).round() as usize;
+    assert!((1535..=1536).contains(&edge), "{preamble:?}");
     assert!(close(preamble.y_increment, 0.02), "{preamble:?}");
     assert_eq!((preamble.y_origin, preamble.y_reference), (0.0, 128.0));
     // From 0 V to 2 V, rising through 1 V at the trigger.
     assert!(volts.iter().all(|&v| close(v, 0.0) || close(v, 2.0)));
-    assert!(close(volts[1535], 0.0) && close(volts[1536], 2.0));
+    assert!(close(volts[edge - 1], 0.0) && close(volts[edge], 2.0));
     // 1 kHz is 100 samples: an edge every 50.
     let edges = volts.windows(2).filter(|w| w[0] != w[1]).count();
     assert!((60..=62).contains(&edges), "{edges}");
@@ -325,7 +328,9 @@ fn both_channels_of_one_capture() {
         (low - 0.0).abs() < 0.01 && (high - 1.0).abs() < 0.01,
         "{low} {high}"
     );
-    assert!(sine[1535] > 0.5 && sine[1537] < 0.5);
+    let edge = (-second.x_origin / second.x_increment).round() as usize;
+    assert!((1534..=1536).contains(&edge), "{second:?}");
+    assert!(sine[edge - 1] > 0.5 && sine[edge + 1] < 0.5);
 
     // A part of it.
     scpi.command("WAV:STAR 101;WAV:STOP 200").unwrap();
@@ -456,7 +461,8 @@ fn scan_and_roll() {
     assert_eq!(scpi.query("TRIG:STAT?").unwrap(), "TD");
     let first = preamble(&mut scpi);
     assert!((632..1300).contains(&first.points), "{first:?}");
-    assert!(close(first.x_origin, -0.632), "{first:?}");
+    // The edge is at sample 632 or the one before.
+    assert!((-0.6325..-0.6305).contains(&first.x_origin), "{first:?}");
     assert_ne!(scpi.query_i64("WAV:SEQ?").unwrap(), sequence);
     std::thread::sleep(Duration::from_millis(300));
     let later = preamble(&mut scpi);
@@ -488,6 +494,84 @@ fn scan_and_roll() {
     assert_eq!(scpi.query("TIM:MODE?;CHAN2:DISP?").unwrap(), "XY;1");
     scpi.command("CHAN2:DISP OFF").unwrap();
     assert_eq!(scpi.query("TIM:MODE?").unwrap(), "MAIN");
+}
+
+/// The trigger is not at the same sample in every capture: a program that
+/// takes it to be is wrong with a device.
+#[test]
+fn the_trigger_moves() {
+    for (set, samples) in [
+        // 100 kS/s, 20 MS/s, 100 MS/s and 200 MS/s.
+        ("TIM:SCAL 1e-3", 1534..=1536),
+        ("TIM:SCAL 5e-6", 1533..=1536),
+        ("CHAN2:DISP ON;TIM:SCAL 5e-7", 1534..=1535),
+        ("TIM:SCAL 5e-7", 1533..=1535),
+    ] {
+        let mut scpi = scope();
+        scpi.port_mut()
+            .set_signal(1, quiet(VirtualWaveform::Square, 1003.0, 2.0, 1.0));
+        scpi.command(set).unwrap();
+        scpi.command("SYST:REM ON").unwrap();
+        scpi.query_frame_within(TIMEOUT).unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..25 {
+            let frame = scpi.query_frame_within(TIMEOUT).unwrap();
+            let one = &frame.channels[0];
+            let edge = (-one.preamble.x_origin / one.preamble.x_increment).round() as usize;
+            // Wherever it is, the preamble tells where the edge is.
+            let volts = |at: usize| one.preamble.volts(one.points[at]);
+            assert!(volts(edge - 2) < 1.0 && volts(edge + 2) > 1.0, "{set}");
+            seen.insert(edge);
+        }
+        assert!(seen.len() >= 2, "{set}: {seen:?}");
+        assert!(
+            seen.iter().all(|at| samples.contains(at)),
+            "{set}: {seen:?}"
+        );
+    }
+}
+
+/// The hysteresis is kept from one look at the device to the next: a slow
+/// signal takes longer through it than a program takes to ask again.
+#[test]
+fn a_slow_signal_triggers_while_it_is_asked_often() {
+    let mut scpi = scope();
+    scpi.port_mut()
+        .set_signal(1, quiet(VirtualWaveform::Sine, 2.0, 2.0, 1.0));
+    scpi.command("TRIG:SWE NORM;TIM:SCAL 1e-3").unwrap();
+    let sequence = scpi.query_i64("WAV:SEQ?").unwrap();
+    let began = Instant::now();
+    while scpi.query_i64("WAV:SEQ?").unwrap() == sequence {
+        assert!(began.elapsed() < TIMEOUT, "no trigger");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// An auto sweep waits half a second at the slow time bases, not the time
+/// of a capture, and sees a signal that is much faster than the samples.
+#[test]
+fn auto_sweep_at_a_slow_time_base() {
+    // 100 ms/div with the trigger at the left edge: 32 samples and 32 ms
+    // before it. 1 kHz is the same at each of the 1000 samples a second.
+    for (waveform, state) in [
+        (VirtualWaveform::Off, "AUTO"),
+        (VirtualWaveform::Square, "TD"),
+    ] {
+        let mut scpi = scope();
+        scpi.port_mut()
+            .set_signal(1, quiet(waveform, 1000.0, 2.0, 1.0));
+        scpi.command("TIM:SCAL 0.1;TIM:OFFS 0.6").unwrap();
+        let sequence = scpi.query_i64("WAV:SEQ?").unwrap();
+        let began = Instant::now();
+        while scpi.query_i64("WAV:SEQ?").unwrap() == sequence {
+            assert!(began.elapsed() < Duration::from_millis(1500), "{state}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(scpi.query("TRIG:STAT?").unwrap(), state);
+        if state == "AUTO" {
+            assert!(began.elapsed() > Duration::from_millis(500));
+        }
+    }
 }
 
 #[test]
@@ -937,17 +1021,16 @@ fn keys() {
     assert_eq!(without.query("SYST:MODE?;OUTP?").unwrap(), "GEN;1");
 }
 
-/// How many captures there are a second, as `docs/scpi.md` has it from a
-/// device.
+/// How many captures there are a second, as counted on a device.
 #[test]
 fn frames_a_second() {
     for (set, wanted) in [
-        ("TIM:SCAL 1e-6", 18.0..=21.0),
-        ("TIM:SCAL 1e-3", 17.0..=20.0),
-        ("CHAN2:DISP ON;TIM:SCAL 2e-7", 15.0..=18.0),
+        ("TIM:SCAL 1e-6", 21.0..=24.0),
+        ("TIM:SCAL 1e-3", 20.0..=23.5),
+        ("CHAN2:DISP ON;TIM:SCAL 2e-7", 19.0..=22.0),
         ("SYST:REM ON;TIM:SCAL 1e-6", 45.0..=63.0),
         ("SYST:REM ON;TIM:SCAL 1e-3", 20.0..=24.0),
-        ("SYST:REM ON;CHAN2:DISP ON;TIM:SCAL 2e-7", 23.0..=27.0),
+        ("SYST:REM ON;CHAN2:DISP ON;TIM:SCAL 2e-7", 32.0..=36.0),
     ] {
         let mut scpi = scope();
         // Above 1 kHz, so that the trigger is not waited for.
@@ -1141,15 +1224,17 @@ fn frames() {
         assert_eq!(frame.points.len(), 3072);
         assert_eq!(frame.preamble.points, 3072);
         assert!(close(frame.preamble.x_increment, 1e-5));
-        assert!(close(frame.preamble.x_origin, -0.01536));
+        assert_eq!(frame.preamble.x_origin, first.channels[0].preamble.x_origin);
     }
     assert!(close(first.channels[0].preamble.y_increment, 0.02));
     assert!(close(first.channels[1].preamble.y_increment, 0.04));
     assert_eq!(first.channels[1].preamble.y_origin, -25.0);
     // The trigger is on CH1, rising at 1 V.
     let ch1 = &first.channels[0];
-    assert!(ch1.preamble.volts(ch1.points[1535]) < 1.0);
-    assert!(ch1.preamble.volts(ch1.points[1537]) > 1.0);
+    let edge = (-ch1.preamble.x_origin / ch1.preamble.x_increment).round() as usize;
+    assert!((1534..=1536).contains(&edge), "{edge}");
+    assert!(ch1.preamble.volts(ch1.points[edge - 1]) < 1.0);
+    assert!(ch1.preamble.volts(ch1.points[edge + 1]) > 1.0);
     let mut last = first.sequence;
     for _ in 0..5 {
         let frame = scpi.query_frame_within(TIMEOUT).unwrap();

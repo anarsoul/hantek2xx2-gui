@@ -65,9 +65,18 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The virtual device is a scope with the open firmware: 500 mV/div, a
   trigger level of 1 V and at most 200 MSa/s after it is connected.
 - The virtual device captures as often as a 2C72 does: up to 62 times a
-  second with one channel and 26 with both while the program captures. Its
+  second with one channel and 35 with both while the program captures. Its
   bandwidth limit and its input bandwidth act on a sine wave too, and its
   generator has the frequency steps of the device, 0.058 Hz.
+- In the virtual device the trigger is no longer at the same sample in
+  every capture: the edge comes up to 3 samples early, as on a 2C72,
+  and the preamble tells where it is.
+- At 100 ms/div and slower the auto sweep of the virtual device waits
+  0.53 s for a trigger, as on a 2C72, and no longer the time of a whole
+  capture, 31 s at 1 s/div. A signal that is faster than the sample rate
+  triggers there too.
+- A slow signal with slow edges, as a sine wave of 2 Hz, triggers the
+  virtual device also while the program captures.
 - On Linux and macOS a scope is recognized by the USB manufacturer string
   of the firmware, `hantek2xx2-fw`, and no longer by the USB IDs, which
   other devices may have. Windows does not report the string, and the IDs

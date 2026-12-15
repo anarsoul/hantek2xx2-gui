@@ -16,6 +16,8 @@ pub(crate) const DEPTH: usize = 3072;
 const PRE: usize = 1536;
 /// The fewest samples before the trigger.
 const PRE_LEAST: usize = 40;
+/// The edge that triggered is looked for this many samples either way of
+/// where the trigger should be.
 const EDGE_WINDOW: usize = 16;
 const SLOW_SAMPLES_PER_COLUMN: i32 = 4;
 /// The byte of a sample in the middle of the screen.
@@ -47,30 +49,45 @@ const LIMITED_HZ: f64 = 22e6;
 /// How long the scope takes from a capture to the next, with one channel
 /// on and with both: from the beginning of one to that of the next at the
 /// least, and from its end. Made so that `WAV:FRAM?` gives as many frames
-/// a second as `docs/scpi.md` has them from a device: 20 of one channel
-/// and 17 of both, and 19 of one at 1 ms/div.
-const EVERY_SECS: [f64; 2] = [0.050, 0.059];
-const RESTART_SECS: f64 = 0.022;
-/// And in the remote mode, which draws no traces: up to 62 of one channel
-/// and 26 of both, and 23 of one at 1 ms/div.
-const REMOTE_EVERY_SECS: [f64; 2] = [0.016, 0.038];
-const REMOTE_RESTART_SECS: f64 = 0.0128;
+/// a second as were counted on a 2C72 with a signal that triggers and the
+/// firmware `384cded`: 23 of one channel and 21 of both, 22 and 21 at
+/// 1 ms/div, and 3 at 10 ms/div. The table of `docs/scpi.md` has fewer.
+const EVERY_SECS: [f64; 2] = [0.0435, 0.0475];
+const RESTART_SECS: f64 = 0.0138;
+/// And in the remote mode, which draws no traces: 57 to 62 of one channel
+/// and 35 of both, and 23 to 25 at 1 ms/div.
+const REMOTE_EVERY_SECS: [f64; 2] = [0.016, 0.0287];
+const REMOTE_RESTART_SECS: f64 = 0.012;
 /// How long an auto sweep waits for a trigger before it captures without
 /// one. The FPGA decides that, and the firmware has no number for it.
 /// Seen on a device at 1 ms/div: `TRIG:STAT?` answers `WAIT` 0.5 s after
 /// the trigger went away and `AUTO` from 1 s on.
 const AUTO_WAIT_SECS: f64 = 0.7;
-/// And how long after a capture that had none. A guess: `AUTO` stays, so
-/// the next one comes before `WAIT` would.
-const AUTO_AGAIN_LEAST_SECS: f64 = 0.02;
+/// The same from 100 ms/div on, after a capture without a trigger too: the
+/// FPGA went on 0.53 s after the samples before the trigger were taken,
+/// seen at 1 kS/s and at 500 S/s.
+const SCAN_AUTO_WAIT_SECS: f64 = 0.53;
+/// And how long after a capture that had none at the faster time bases, in
+/// samples and at the least. Seen at 1 ms/div: 18 ms. That it is a number
+/// of samples is a guess of `docs/fpga.md` of the firmware.
+const AUTO_AGAIN_SAMPLES: f64 = 1500.0;
+const AUTO_AGAIN_LEAST_SECS: f64 = 0.018;
 /// After the time a capture takes and this long without one,
 /// `TRIG:STAT?` says `WAIT`.
 const WAITING_AFTER_SECS: f64 = 0.3;
 /// From 100 ms/div on and in the roll the scope reads what there is of a
 /// capture four times a second.
 const PART_SECS: f64 = 0.25;
-/// How many samples a search for the trigger looks at, at the most.
+/// How many times a search for the trigger looks at the signal, at the
+/// most.
 const SEARCH_STEPS_MOST: usize = 20_000;
+/// How often the trigger looks at the signal, at the least: not only once
+/// a sample at the slow time bases. Seen on a device: 1 kHz triggers at
+/// 1 s/div, at 100 S/s.
+const LOOK_SECS: f64 = 1e-5;
+/// And which part of that, or of the time of a sample, it is: one that no
+/// signal has a whole number of periods in, or its edges were never seen.
+const LOOK_PART: f64 = 0.763_932_022_5;
 
 /// The time bases, as `src/timebase.rs` of the firmware has them: 34 of
 /// them, 5 ns/div to 500 s/div.
@@ -107,7 +124,8 @@ pub(crate) mod timebase {
         }
     }
 
-    fn divider(timebase: u8) -> u64 {
+    /// Of so many clocks of the ADC, and one more, one is kept.
+    pub(crate) fn divider(timebase: u8) -> u64 {
         match index(timebase) {
             0..8 => 0,
             8 => 1,
@@ -570,13 +588,62 @@ pub(crate) struct Capture {
     pub trigger: i32,
 }
 
+impl Capture {
+    /// Finds the edge that triggered, as `capture_to` in `src/fpga.rs` of
+    /// the firmware does: the one nearest to sample `pre`, where the
+    /// trigger is then, at the sample before or after the crossing that is
+    /// nearer to the level. Without one it is `pre`.
+    fn find_trigger(&mut self) {
+        let settings = &self.settings;
+        let pre = settings.pre();
+        let samples = &self.samples[settings.trigger_channel()];
+        let level = (MIDDLE + i32::from(settings.trigger.level)) as u8;
+        let crosses = |i: usize| {
+            let (before, after) = (samples[i - 1], samples[i]);
+            let rising = before < level && after >= level;
+            let falling = before > level && after <= level;
+            match settings.trigger.slope {
+                Slope::Rising => rising,
+                Slope::Falling => falling,
+                Slope::Either => rising || falling,
+            }
+        };
+        let edge = (pre - EDGE_WINDOW..pre + EDGE_WINDOW)
+            .filter(|&i| crosses(i))
+            .min_by_key(|&i| i.abs_diff(pre));
+        self.trigger = edge.map_or(pre, |i| {
+            let to_level = u16::from(level.abs_diff(samples[i - 1]));
+            let step = u16::from(samples[i].abs_diff(samples[i - 1]));
+            if to_level * 2 < step { i - 1 } else { i }
+        }) as i32;
+    }
+}
+
+/// How far the search for the trigger is.
+#[derive(Clone, Copy)]
+struct Search {
+    at: f64,
+    /// Whether the signal has been far enough below and above the level:
+    /// the hysteresis.
+    state: (bool, bool),
+}
+
+impl Search {
+    fn from(at: f64) -> Self {
+        Self {
+            at,
+            state: (false, false),
+        }
+    }
+}
+
 /// An acquisition that runs.
 struct Acquisition {
     settings: Settings,
     /// When it was started, in seconds of the signals.
     began: f64,
     /// Up to where the trigger was looked for.
-    searched: f64,
+    search: Search,
     /// When the trigger came, and whether it was one or the auto sweep
     /// gave up waiting. With it, the capture: the signals are known
     /// ahead, the points are given out as their time comes.
@@ -623,7 +690,7 @@ impl Scope {
             acquisition: Acquisition {
                 settings,
                 began: now,
-                searched: now,
+                search: Search::from(now),
                 triggered: None,
                 shown: None,
                 part: 0,
@@ -653,7 +720,7 @@ impl Scope {
         self.acquisition = Acquisition {
             settings: self.settings,
             began: now,
-            searched: now,
+            search: Search::from(now),
             triggered: None,
             shown: None,
             part: 0,
@@ -763,14 +830,19 @@ impl Scope {
     fn noise(&mut self) -> f64 {
         let mut sum = 0.0;
         for _ in 0..4 {
-            // xorshift64.
-            self.random ^= self.random << 13;
-            self.random ^= self.random >> 7;
-            self.random ^= self.random << 17;
-            sum += (self.random >> 11) as f64 / (1u64 << 53) as f64 - 0.5;
+            sum += self.uniform() - 0.5;
         }
         // Four of a variance of 1/12 each.
         sum * 3f64.sqrt()
+    }
+
+    /// A number from 0 to 1.
+    fn uniform(&mut self) -> f64 {
+        // xorshift64.
+        self.random ^= self.random << 13;
+        self.random ^= self.random >> 7;
+        self.random ^= self.random << 17;
+        (self.random >> 11) as f64 / (1u64 << 53) as f64
     }
 
     /// `count` samples of every channel that is on, the first at `from`.
@@ -801,27 +873,71 @@ impl Scope {
     }
 
     /// When the signal of the trigger channel crosses the level as the
-    /// slope wants it, between `from` and `to`.
-    fn crossing(&self, settings: &Settings, from: f64, to: f64, output: &Output) -> Option<f64> {
-        let step = settings.sample_secs();
-        let steps = ((to - from) / step) as usize;
-        // Not every sample of a long time at a fast time base: every
+    /// slope wants it, from where `search` is up to `to`. `search` goes on
+    /// with it: what the signal was before is known at the next call.
+    fn crossing(
+        &self,
+        settings: &Settings,
+        search: &mut Search,
+        to: f64,
+        output: &Output,
+    ) -> Option<f64> {
+        let step = settings.sample_secs().min(LOOK_SECS) * LOOK_PART;
+        let steps = ((to - search.at) / step) as usize;
+        // Not every step of a long time at a fast time base: every
         // so-manieth, and every one only between the two that the
         // signal crossed the level between. An edge of a signal that is
         // back before the next one looked at is missed so.
         let stride = steps.div_ceil(SEARCH_STEPS_MOST).max(1);
-        let mut state = (false, false);
         let coarse = step * stride as f64;
-        let (at, before) = self.crossing_in(settings, from, to, coarse, &mut state, output)?;
-        if stride == 1 {
-            return Some(at);
+        let from = search.at;
+        let found = self.crossing_in(settings, from, to, coarse, &mut search.state, output);
+        let Some((at, before)) = found else {
+            let looked = ((to - from) / coarse).max(0.0) as usize;
+            search.at = from + looked as f64 * coarse;
+            return None;
+        };
+        let at = if stride == 1 {
+            at
+        } else {
+            let mut state = before;
+            self.crossing_in(settings, at - coarse, at, step, &mut state, output)
+                .map_or(at, |(at, _)| at)
+        };
+        // Where between the last two looks: the samples are placed by it.
+        let source = settings.trigger_channel();
+        let level = f64::from(settings.trigger.level);
+        let above = |secs: f64| self.counts(settings, source, secs, output) >= level;
+        let (mut early, mut late) = (at - step, at);
+        let after = above(late);
+        for _ in 0..8 {
+            let middle = (early + late) / 2.0;
+            if above(middle) == after {
+                late = middle;
+            } else {
+                early = middle;
+            }
         }
-        let mut state = before;
-        let fine = self.crossing_in(settings, at - coarse, at, step, &mut state, output);
-        Some(fine.map_or(at, |(at, _)| at))
+        Some(late)
     }
 
-    /// The first sample from `from` to `to`, `step` apart, at which the
+    /// How far before sample `pre` the edge is that triggered, in samples.
+    ///
+    /// Seen on a 2C72, 300 captures at each of several time bases: up to
+    /// 1 us/div and at 10 us/div, where every sample of the ADC is kept,
+    /// anywhere from 1 to 3 samples with one channel on, of which the FPGA
+    /// takes pairs, and from 1 to 2 with both. At 2 us/div and 5 us/div,
+    /// where one of 2 and of 5 is kept, less. So the trigger is a clock of
+    /// the ADC late. At 100 kS/s that is next to nothing, and the edge at
+    /// `pre` or one before, as `docs/fpga.md` of the firmware has it.
+    fn edge_before(&mut self, settings: &Settings) -> f64 {
+        let both = settings.channels.iter().all(|c| c.on);
+        let per_pair = if both { 1.0 } else { 2.0 };
+        let delay = 1.0 / (timebase::divider(settings.timebase) + 1) as f64;
+        delay + per_pair * self.uniform()
+    }
+
+    /// The first time from `from` to `to`, `step` apart, at which the
     /// signal of the trigger's channel has crossed the level in the
     /// direction of the slope, and what `state` was a step before it.
     /// `state` is whether the signal has been far enough below and above
@@ -878,33 +994,36 @@ impl Scope {
             let armed = self.acquisition.began + pre as f64 * step;
             if now >= armed {
                 let auto = settings.trigger.sweep == Sweep::Auto;
-                let patience = if self.untriggered {
-                    window.max(AUTO_AGAIN_LEAST_SECS)
+                let patience = if settings.timebase >= timebase::SCAN_FROM {
+                    SCAN_AUTO_WAIT_SECS
+                } else if self.untriggered {
+                    (AUTO_AGAIN_SAMPLES * step).clamp(AUTO_AGAIN_LEAST_SECS, AUTO_WAIT_SECS)
                 } else {
-                    window.max(AUTO_WAIT_SECS)
+                    AUTO_WAIT_SECS
                 };
                 let give_up = armed + patience;
-                let from = self.acquisition.searched.max(armed);
+                let mut search = self.acquisition.search;
+                search.at = search.at.max(armed);
                 let to = if auto { now.min(give_up) } else { now };
                 let forced = self.acquisition.forced.map(|at| at.max(armed));
                 let to = forced.map_or(to, |at| to.min(at));
-                let found = match self.crossing(&settings, from, to, output) {
+                let found = match self.crossing(&settings, &mut search, to, output) {
                     Some(at) => Some((at, true)),
                     None if forced.is_some_and(|at| now >= at) => forced.map(|at| (at, false)),
                     None if auto && now >= give_up => Some((give_up, false)),
                     None => None,
                 };
-                // The last sample looked at is looked at again: a crossing
-                // is between two.
-                self.acquisition.searched = (to - step).max(from);
+                self.acquisition.search = search;
                 if let Some((at, real)) = found {
-                    let samples = self.samples(&settings, at - pre as f64 * step, DEPTH, output);
-                    let capture = Capture {
+                    let edge = pre as f64 - self.edge_before(&settings);
+                    let from = at - edge * step;
+                    let mut capture = Capture {
                         settings,
-                        samples,
+                        samples: self.samples(&settings, from, DEPTH, output),
                         points: DEPTH,
                         trigger: pre as i32,
                     };
+                    capture.find_trigger();
                     self.acquisition.triggered = Some((at, real, capture));
                 }
             }
@@ -975,6 +1094,10 @@ impl Scope {
                 return;
             }
             let points = (settings.pre() + ((read - at) / step) as usize).min(DEPTH);
+            // Not before the edge can be looked for.
+            if points < settings.pre() + EDGE_WINDOW {
+                return;
+            }
             let mut capture = capture.clone();
             capture.points = points;
             for samples in &mut capture.samples {

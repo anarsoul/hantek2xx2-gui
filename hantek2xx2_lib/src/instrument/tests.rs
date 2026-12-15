@@ -149,8 +149,10 @@ fn captures() {
     let low = volts.iter().copied().fold(f64::MAX, f64::min);
     let high = volts.iter().copied().fold(f64::MIN, f64::max);
     assert!(close(low, 0.0) && close(high, 2.0), "{low} {high}");
-    // The trigger is at 0 s, the middle of the capture.
-    assert!(close(one.preamble.seconds(1536), 0.0));
+    // The trigger is at 0 s, the middle of the capture, or a sample or two
+    // before that.
+    let before = one.preamble.seconds(1536) / one.preamble.x_increment;
+    assert!((-0.01..2.01).contains(&before), "{before}");
     let second = scope.frame().unwrap();
     assert_ne!(second.sequence, first.sequence);
     assert_eq!(scope.trigger_state().unwrap(), TriggerState::Triggered);
