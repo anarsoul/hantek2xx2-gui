@@ -1291,7 +1291,7 @@ fn tools() -> Value {
          `bandwidth_limit`. Time base: `time_scale` ({}), `time_position` (position of the \
          trigger point, divisions from the centre, -6 to 6), `time_roll` (true, false; roll \
          mode, at 100 ms/div and slower), `sample_rate_limit` (true: at most 200 MSa/s; \
-         false: 250 MSa/s; the device keeps it, a preset does not). Trigger: `trigger_source` (1, 2), \
+         false: 250 MSa/s, above the rated speed of the ADC; the device keeps it, a preset does not). Trigger: `trigger_source` (1, 2), \
          `trigger_slope` ({}), `trigger_mode` ({}), `trigger_level` (divisions from the centre \
          of the screen, not volts: -4 to 4). Display: `view` (time, xy, spectrum), `math`, \
          `smooth`, the cursors, `retain`, `measures`, the histogram and the spectrum, with the \

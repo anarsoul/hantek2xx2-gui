@@ -307,7 +307,8 @@ the virtual device, nor is `MEAS` in its `SYST:CAP?`: this program
 measures the samples itself. Its
 `WAV:RAW?` answers what `WAV:DATA?` does: it has no corrections to leave
 out. It was last
-compared with the firmware at its commit `a6e07d3`.
+compared with the firmware at its commit `a6e07d3`, and with the change
+after it that has the limit of the sample rate on at the start.
 
 `comments.md` and `responses.md`, where they lie in the repository, are
 letters between the session of this program and the one of the firmware:

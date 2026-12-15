@@ -338,6 +338,9 @@ fn generator() {
 fn limit_of_the_sample_rate() {
     let mut scope = device(true);
     scope.set_time_scale(50e-9).unwrap();
+    // It is on at first.
+    assert!(scope.scope_settings().unwrap().sample_rate_limit);
+    scope.set_sample_rate_limit(false).unwrap();
     let fast = scope.scope_settings().unwrap();
     assert!(!fast.sample_rate_limit);
     assert_eq!(fast.sample_rate, 250e6);

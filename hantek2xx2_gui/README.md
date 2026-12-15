@@ -217,16 +217,17 @@ voltages of both channels; in `Spectrum`, the frequency and the level.
 
 A capture has 3072 samples for each channel. At 1 µs/div and slower,
 1200 of them are on the screen, 100 per division, and the rest lie beyond
-its edges. At 500 ns/div the device samples at 200 MSa/s, and below that
-it does not sample any faster than one sample every 4 ns (250 MSa/s). The
-faster the time base, the fewer samples on the screen, down to fifteen at
-5 ns/div. With both channels enabled, each channel has half the rate at
-500 ns/div and faster. Each sample is marked with a dot when they are far
-enough apart.
+its edges. At 500 ns/div and faster the device takes one sample every 5 ns
+(200 MSa/s). The faster the time base, the fewer samples on the screen,
+down to twelve at 5 ns/div. With `Max sample rate` at 250 MSa/s, see
+[Settings](#settings), it takes one every 4 ns at 200 ns/div and faster.
+With both channels enabled, each channel has half the rate at 500 ns/div
+and faster. Each sample is marked with a dot when they are far enough
+apart.
 
 With `Smooth` on, the curve between the samples is drawn with sin(x)/x
 interpolation, which reconstructs the signal exactly if it had no content
-at 125 MHz and above. With `Smooth` off, the samples are joined by straight
+at half the sample rate and above. With `Smooth` off, the samples are joined by straight
 lines. The measurements are taken from the samples either way, except
 `Rise` and `Fall`, which use the curve.
 
@@ -290,7 +291,8 @@ flat and looks like a real signal.
 The screen header shows the sample rate. Wherever the Nyquist frequency is
 below the input bandwidth (70 MHz, 40 MHz on a 2x42, or 20 MHz with the
 `Bandwidth` `Limit` on), a signal can alias: at 70 MHz from 1 µs/div and
-slower, with the limit from 5 µs/div. That alone is not worth a warning.
+slower, or at any time base with both channels enabled, and with the limit
+from 5 µs/div. That alone is not worth a warning.
 Instead, the header shows `Aliasing likely` in place of the rate when
 consecutive samples of the capture are barely correlated, which a signal
 at or above the Nyquist frequency causes. Hover over either for the
@@ -463,10 +465,11 @@ chosen.
 
 `⚙` at the right of the toolbar opens the `Settings` window. `Device`
 shows the connected model and the version of its firmware.
-`Max sample rate` sets the highest sample rate of the device, `250 MSa/s`
-or `200 MSa/s`, which is used at 200 ns/div and faster. At 250 MSa/s the
-ADC skips some codes, and flat parts of a signal show spikes of 2 or 3 LSB.
-At 200 MSa/s these time bases have 20 % fewer samples. With both channels
+`Max sample rate` sets the highest sample rate of the device, `200 MSa/s`
+or `250 MSa/s (over spec)`, which is used at 200 ns/div and faster.
+250 MSa/s is above the rated speed of the ADC: it skips some codes then,
+and flat parts of a signal show spikes of 2 or 3 LSB. At 200 MSa/s, the
+default of the firmware, these time bases have 20 % fewer samples. With both channels
 enabled, each channel has half the rate. The device keeps this setting when
 it is turned off, and a preset does not change it.
 `Control` turns the MCP server on or off, see [MCP server](#mcp-server).

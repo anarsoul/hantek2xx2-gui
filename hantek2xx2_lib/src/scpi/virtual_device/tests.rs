@@ -165,6 +165,9 @@ fn keeps_what_it_is_set_to() {
     scpi.command("TIM:SCAL 500 ns").unwrap();
     assert_eq!(scpi.query_f64("ACQ:SRAT?").unwrap(), 200e6);
     scpi.command("TIM:SCAL 200 ns").unwrap();
+    // The limit is on at first.
+    assert_eq!(scpi.query("ACQ:SRAT?;ACQ:SRAT:LIM?").unwrap(), "2.0e+08;1");
+    scpi.command("ACQ:SRAT:LIM OFF").unwrap();
     assert_eq!(scpi.query_f64("ACQ:SRAT?").unwrap(), 250e6);
     scpi.command("CHAN2:DISP ON").unwrap();
     assert_eq!(scpi.query_f64("ACQ:SRAT?").unwrap(), 125e6);

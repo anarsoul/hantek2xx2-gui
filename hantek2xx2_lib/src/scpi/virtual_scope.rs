@@ -243,7 +243,7 @@ impl Settings {
         ],
         timebase: timebase::START,
         roll: false,
-        rate_limit: false,
+        rate_limit: true,
         xy: false,
         trigger: Trigger {
             source: 0,

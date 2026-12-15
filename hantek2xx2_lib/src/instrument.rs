@@ -808,10 +808,11 @@ impl<T: Read + Write> Instrument<T> {
 
     /// Limits the sample rate to 200 MSa/s with one channel on and to
     /// 100 MSa/s with two, or not. Without the limit the scope samples at
-    /// 250 MSa/s and at 125 MSa/s at 200 ns/div and faster, and its ADC
-    /// skips some codes at these rates: flat parts of a signal show
-    /// spikes of 2 or 3 counts. With it these time bases have 20 % fewer
-    /// points. The device keeps the setting when it is turned off.
+    /// 250 MSa/s and at 125 MSa/s at 200 ns/div and faster, which is above
+    /// the rated speed of its ADC, and that skips some codes then: flat
+    /// parts of a signal show spikes of 2 or 3 counts. With it these time
+    /// bases have 20 % fewer points. It is on after `*RST`, and the
+    /// device keeps the setting when it is turned off.
     pub fn set_sample_rate_limit(&mut self, on: bool) -> Result<()> {
         self.command(if on {
             "ACQ:SRAT:LIM ON"

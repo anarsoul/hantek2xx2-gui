@@ -22,10 +22,11 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   serial port, found by its USB IDs, on the simulated device, or on a TCP
   connection to `hantek2xx2_sim`.
 
-- `Max sample rate` in `Settings`: 250 MSa/s or 200 MSa/s as the highest
-  sample rate of the device, at 200 ns/div and faster. At 250 MSa/s the ADC
-  skips some codes. `sample_rate_limit` in the MCP server. Needs firmware
-  with `ACQ:SRAT:LIM`. Run on a 2C72.
+- `Max sample rate` in `Settings`: 200 MSa/s or 250 MSa/s as the highest
+  sample rate of the device, at 200 ns/div and faster. 250 MSa/s is above
+  the rated speed of the ADC, which skips some codes then.
+  `sample_rate_limit` in the MCP server. Needs firmware with
+  `ACQ:SRAT:LIM`. Run on a 2C72.
 - The arrow next to `Connect` opens a menu of what to connect to: the
   oscilloscopes found over USB, with their models, serial numbers and
   serial ports, `Virtual device`, which replaces the `Virtual` button, and
@@ -55,8 +56,8 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a scope with Hantek's firmware. It connects to the scope's serial
   port, which it finds by the USB IDs, and needs no driver. On Linux the
   user needs access to serial ports: the group `uucp` or `dialout`.
-- The virtual device is a scope with the open firmware: 500 mV/div and a
-  trigger level of 1 V after it is connected.
+- The virtual device is a scope with the open firmware: 500 mV/div, a
+  trigger level of 1 V and at most 200 MSa/s after it is connected.
 - On Linux and macOS a scope is recognized by the USB manufacturer string
   of the firmware, `hantek2xx2-fw`, and no longer by the USB IDs, which
   other devices may have. Windows does not report the string, and the IDs

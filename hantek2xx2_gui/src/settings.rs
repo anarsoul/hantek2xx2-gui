@@ -57,7 +57,8 @@ pub struct Settings {
     /// nothing waits for a trigger. The device has it from 100 ms/div on.
     pub roll: bool,
     /// The sample rate is limited to 200 MSa/s, where it is 250 MSa/s
-    /// without: a setting that the device keeps, and no part of a preset.
+    /// without, more than its ADC is made for: a setting that the device
+    /// keeps, and no part of a preset. The firmware starts with it on.
     pub rate_limit: bool,
 }
 
@@ -81,7 +82,7 @@ impl Default for Settings {
             trigger_mode: TriggerMode::Auto,
             trigger_level_div: 0.0,
             roll: false,
-            rate_limit: false,
+            rate_limit: true,
         }
     }
 }
