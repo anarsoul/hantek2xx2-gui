@@ -22,6 +22,11 @@ pub enum SerialError {
     #[error("no oscilloscope found. Connect it with the USB cable and turn it on")]
     NotFound,
 
+    #[error(
+        "no oscilloscope with the serial number {serial_number} found. Connect it with the USB cable and turn it on"
+    )]
+    NoDevice { serial_number: String },
+
     #[error("the serial port {path} does not exist")]
     NoPort { path: String },
 
@@ -43,8 +48,24 @@ pub enum SerialError {
 pub struct PortInfo {
     /// What it is opened by: `/dev/ttyACM0`, `COM3`.
     pub path: String,
-    /// The USB serial number, if the port tells one.
+    /// The serial number of the device, which is its USB serial number.
+    /// A device that has none tells none.
     pub serial_number: Option<String>,
+    /// The model, `2C72`, from the USB product string, `Hantek 2C72`.
+    /// Not known on Windows, which tells the name of its driver there,
+    /// nor with a firmware from before it told the model.
+    pub model: Option<String>,
+}
+
+/// The model in the product string of the firmware: `2C72` of
+/// `Hantek 2C72`, and nothing of another string.
+fn model_of(product: &str) -> Option<String> {
+    let model = product.strip_prefix("Hantek ")?;
+    let known = model.len() == 4
+        && model.starts_with('2')
+        && model.ends_with('2')
+        && model.chars().all(|c| c.is_ascii_alphanumeric());
+    known.then(|| model.to_string())
 }
 
 /// The ports that are devices with the firmware.
@@ -60,7 +81,8 @@ pub fn ports() -> Result<Vec<PortInfo>, SerialError> {
             {
                 Some(PortInfo {
                     path: port.port_name,
-                    serial_number: usb.serial_number,
+                    serial_number: usb.serial_number.filter(|number| !number.is_empty()),
+                    model: usb.product.as_deref().and_then(model_of),
                 })
             }
             _ => None,
@@ -144,5 +166,19 @@ impl Write for SerialPort {
 
     fn flush(&mut self) -> io::Result<()> {
         self.port.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_of_the_product_string() {
+        assert_eq!(model_of("Hantek 2C72").as_deref(), Some("2C72"));
+        assert_eq!(model_of("Hantek 2Dx2").as_deref(), Some("2Dx2"));
+        // Of the firmware before it told the model, and of Windows.
+        assert_eq!(model_of("Hantek 2xx2 oscilloscope"), None);
+        assert_eq!(model_of("USB Serial Device (COM3)"), None);
     }
 }
