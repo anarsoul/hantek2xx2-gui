@@ -6,12 +6,13 @@ use std::time::{Duration, Instant};
 use crate::cfg::{AwgType, DeviceFunction, DmmMode, Scale, TimeScale, TriggerMode};
 use eframe::egui::{self, Color32, RichText};
 use hantek2xx2_lib::models::VirtualSignal;
+use hantek2xx2_lib::serial::PortInfo;
 use remote::Remote;
 
 use crate::analysis::{self, Math, MathOp, Spectrum, SpectrumAverage, Volts, Window};
 use crate::cfg::{BANDWIDTH_LIMITED_HZ, model_bandwidth_hz};
 use crate::device::{
-    self, AcquireMode, Applied, Command, DeviceHandle, Event, TestSignal, default_signals,
+    self, AcquireMode, Applied, Command, DeviceHandle, Event, Target, TestSignal, default_signals,
 };
 use crate::export::{self, Saved};
 use crate::format::{format_math, format_scale, format_si, format_volts, pretty_unit};
@@ -28,6 +29,7 @@ use crate::settings::{
 use crate::state::State;
 
 mod awg;
+mod connect;
 mod controls;
 mod dmm;
 mod presets;
@@ -37,6 +39,7 @@ mod settings_window;
 mod spectrum;
 mod wheel;
 
+pub use connect::NETWORK_ADDRESS;
 use presets::PresetsState;
 pub use remote::Options as RemoteOptions;
 pub use spectrum::SPECTRUM_DB_PER_DIV;
@@ -338,9 +341,16 @@ pub struct ScopeApp {
     /// Whether the MCP server is on, as it is remembered, and the server.
     mcp: bool,
     remote: Remote,
-    /// Whether the device that is connected, or being connected to, is the
-    /// one made in the program.
-    virtual_device: bool,
+    /// What is connected, or being connected to, and through what: the
+    /// serial port or the address.
+    target: Target,
+    through: String,
+    /// What `Connect` connects to, the last that was chosen in its menu,
+    /// and the address in the menu: both remembered.
+    preferred: Target,
+    network_address: String,
+    /// The serial ports that are oscilloscopes, as the worker found them.
+    ports: Vec<PortInfo>,
     /// What its channels get, and what the worker was told of that.
     signals: [VirtualSignal; 2],
     sent_signals: [VirtualSignal; 2],
@@ -355,7 +365,7 @@ impl ScopeApp {
         cc: &eframe::CreationContext<'_>,
         state: State,
         start: Start,
-        virtual_device: bool,
+        target: Option<Target>,
         remote: RemoteOptions,
     ) -> Self {
         // For a fault of drawing: what draws, and with which driver.
@@ -495,7 +505,11 @@ impl ScopeApp {
             unavailable: Vec::new(),
             mcp: state.mcp,
             remote: Remote::new(remote),
-            virtual_device,
+            target: Target::Serial(None),
+            through: String::new(),
+            preferred: state.target.clone(),
+            network_address: state.network_address.clone(),
+            ports: Vec::new(),
             signals: default_signals(),
             sent_signals: default_signals(),
             rate_since: Instant::now(),
@@ -503,7 +517,7 @@ impl ScopeApp {
             rate: 0.0,
         };
         if start >= Start::Connect {
-            app.connect(virtual_device);
+            app.connect(target.unwrap_or(Target::Serial(None)));
         }
         // The worker starts once there is a device.
         if start == Start::Run {
@@ -518,7 +532,7 @@ impl ScopeApp {
 
     /// Whether the virtual device is the one connected.
     fn virtual_connected(&self) -> bool {
-        self.connected() && self.virtual_device
+        self.connected() && self.target == Target::Virtual
     }
 
     /// Tells the worker what the channels of the virtual device get, where
@@ -533,8 +547,8 @@ impl ScopeApp {
         }
     }
 
-    fn connect(&mut self, virtual_device: bool) {
-        self.virtual_device = virtual_device;
+    fn connect(&mut self, target: Target) {
+        self.target = target.clone();
         // Nothing would answer, and the window would wait for good.
         if self.device.gone() {
             self.error = Some(crate::device::failed());
@@ -544,7 +558,7 @@ impl ScopeApp {
         self.link = Link::Connecting;
         self.sent_acquire = None;
         self.sent_dmm_read = None;
-        self.device.send(Command::Connect { virtual_device });
+        self.device.send(Command::Connect(target));
     }
 
     fn disconnect(&mut self) {
@@ -555,8 +569,10 @@ impl ScopeApp {
         let events: Vec<Event> = self.device.poll().collect();
         for event in events {
             match event {
-                Event::Connected(info, raw, has_generator) => {
+                Event::Ports(ports) => self.ports = ports,
+                Event::Connected(info, raw, has_generator, through) => {
                     self.link = Link::Connected(info);
+                    self.through = through;
                     // Show what the device is set to. If that is not known,
                     // make the device match what is shown instead.
                     self.unavailable.clear();
@@ -864,26 +880,7 @@ impl ScopeApp {
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             match &self.link {
-                Link::Disconnected => {
-                    if ui
-                        .button("Connect")
-                        .on_hover_text("Connect to the oscilloscope over USB.")
-                        .clicked()
-                    {
-                        self.connect(false);
-                    }
-                    if ui
-                        .button("Virtual")
-                        .on_hover_text(
-                            "Connect to a simulated 2D72 with test signals on its \
-                             channels, to try the program without hardware.",
-                        )
-                        .clicked()
-                    {
-                        self.connect(true);
-                    }
-                    ui.colored_label(IDLE_COLOR, "Not connected");
-                }
+                Link::Disconnected => self.connect_controls(ui),
                 Link::Connecting => {
                     ui.add_enabled(false, egui::Button::new("Connect"));
                     ui.spinner();
@@ -893,7 +890,10 @@ impl ScopeApp {
                     if ui.button("Disconnect").clicked() {
                         self.disconnect();
                     }
-                    ui.colored_label(OK_COLOR, info);
+                    let name = ui.colored_label(OK_COLOR, info);
+                    if !self.through.is_empty() {
+                        name.on_hover_text(format!("Connected through {}.", self.through));
+                    }
                 }
             }
 
@@ -1167,6 +1167,8 @@ impl ScopeApp {
             cursors_level: self.cursors_level,
             export_dir: self.export_dir.clone(),
             mcp: self.mcp,
+            target: self.preferred.clone(),
+            network_address: self.network_address.clone(),
             retain: self.retain,
             retain_graded: self.retain_graded,
             histogram_on: self.histogram_on,
@@ -1313,8 +1315,8 @@ impl ScopeApp {
     fn state_hint(&self, ui: &mut egui::Ui) {
         if !self.connected() {
             ui.weak(
-                "Plug in a Hantek 2xx2 handheld oscilloscope and press Connect, or press \
-                 Virtual to try without one.",
+                "Plug in a Hantek 2xx2 handheld oscilloscope and press Connect. To try the \
+                 program without one, choose Virtual device in the menu next to Connect.",
             );
             return;
         }

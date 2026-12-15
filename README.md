@@ -26,6 +26,9 @@ The workspace has three crates:
       cargo run --release -p hantek2xx2_sim -- --verbose
       nc 127.0.0.1 5025
 
+  The oscilloscope program connects to it with `Network` in the menu next
+  to `Connect`, or with `--connect 127.0.0.1:5025`.
+
 ## Building from source
 
 You need Rust 1.96 or newer.

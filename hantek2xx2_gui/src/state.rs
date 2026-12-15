@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::analysis::Window;
-use crate::app::SPECTRUM_DB_PER_DIV;
+use crate::app::{NETWORK_ADDRESS, SPECTRUM_DB_PER_DIV};
+use crate::device::Target;
 use crate::measure::Measure;
 use crate::retain::Retain;
 
@@ -21,6 +22,10 @@ pub struct State {
     pub export_dir: Option<PathBuf>,
     /// Whether the MCP server is on.
     pub mcp: bool,
+    /// What `Connect` connects to: the last that was chosen in its menu.
+    pub target: Target,
+    /// The address in that menu, `host:port`.
+    pub network_address: String,
     pub retain: Retain,
     /// The retained traces in colours for how often they pass.
     pub retain_graded: bool,
@@ -54,6 +59,8 @@ impl Default for State {
             cursors_level: [-1.0, 1.0],
             export_dir: None,
             mcp: false,
+            target: Target::Serial(None),
+            network_address: NETWORK_ADDRESS.to_owned(),
             retain: Retain::default(),
             retain_graded: false,
             measures: Measure::DEFAULT.to_vec(),
@@ -104,6 +111,10 @@ impl State {
                 "cursors_level" => state.cursors_level = pair(value).unwrap_or(state.cursors_level),
                 "export_dir" if !value.is_empty() => state.export_dir = Some(PathBuf::from(value)),
                 "mcp" => state.mcp = value == "true",
+                "target" => state.target = Target::parse(value).unwrap_or(Target::Serial(None)),
+                "network_address" if !value.trim().is_empty() => {
+                    state.network_address = value.trim().to_owned()
+                }
                 "retain" => state.retain = Retain::from_name(value).unwrap_or(state.retain),
                 "retain_graded" => state.retain_graded = value == "true",
                 "measures_on" => state.measures_on = value != "false",
@@ -176,6 +187,13 @@ impl State {
             text += &format!("export_dir={}\n", dir);
         }
         text += &format!("mcp={}\n", self.mcp);
+        // Nothing for the first oscilloscope found.
+        if !self.target.text().contains('\n') {
+            text += &format!("target={}\n", self.target.text());
+        }
+        if !self.network_address.contains('\n') {
+            text += &format!("network_address={}\n", self.network_address);
+        }
         text += &format!("retain={}\n", self.retain.name());
         text += &format!("retain_graded={}\n", self.retain_graded);
         let measures: Vec<&str> = self.measures.iter().map(|measure| measure.name()).collect();
@@ -284,7 +302,10 @@ pub fn understood(key: &str, value: &str) -> bool {
 /// Whether a value is of a preset: how the capture is shown. Not what is
 /// of the program, the window and where files go.
 fn of_preset(key: &str) -> bool {
-    !matches!(key, "window" | "export_dir" | "mcp")
+    !matches!(
+        key,
+        "window" | "export_dir" | "mcp" | "target" | "network_address"
+    )
 }
 
 /// The most characters the name of a preset has.
@@ -488,6 +509,8 @@ mod tests {
             cursors_level: [0.04, 2.0],
             export_dir: Some(PathBuf::from("/home/user/my captures=1")),
             mcp: true,
+            target: Target::Network("scope.local:5025".to_owned()),
+            network_address: "scope.local:5025".to_owned(),
             retain: Retain::Secs5,
             retain_graded: true,
             measures: vec![Measure::Vpp, Measure::Duty],
@@ -505,6 +528,13 @@ mod tests {
             State::from_text(&State::default().to_text()),
             State::default()
         );
+        for target in [Target::Virtual, Target::Serial(Some("COM3".to_owned()))] {
+            let state = State {
+                target,
+                ..State::default()
+            };
+            assert_eq!(State::from_text(&state.to_text()), state);
+        }
     }
 
     #[test]

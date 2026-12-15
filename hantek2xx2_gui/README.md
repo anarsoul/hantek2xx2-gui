@@ -18,9 +18,13 @@ and Windows, built with [egui](https://github.com/emilk/egui).
 
 ## Command line
 
-    hantek2xx2_gui --connect     connect to the device on startup
-    hantek2xx2_gui --run         connect and start capturing
-    hantek2xx2_gui --virtual     use the virtual device instead of a real one
+    hantek2xx2_gui --connect     connect to the first oscilloscope found on startup
+    hantek2xx2_gui --connect TARGET
+                               connect to a serial port (/dev/ttyACM0, COM3),
+                               to a network address (127.0.0.1:5025), or to
+                               the virtual device (virtual)
+    hantek2xx2_gui --run         connect and start capturing; takes a TARGET too
+    hantek2xx2_gui --virtual     the same as --connect virtual
     hantek2xx2_gui --log FILE    write the log to FILE
     hantek2xx2_gui --mcp         enable the MCP server for this run
     hantek2xx2_gui --no-mcp      disable the MCP server for this run
@@ -39,8 +43,25 @@ problems](#logging-and-rendering-problems).
 
 ## Getting started
 
-`Connect` opens the device and switches it to the oscilloscope function.
-The controls then take over the device's current settings. `Scope`,
+`Connect` opens the oscilloscope and switches it to the oscilloscope
+function. The controls then take over the device's current settings.
+
+The arrow next to `Connect` opens a menu of what the program can connect
+to:
+
+- The oscilloscopes found over USB, each with its serial number and its
+  serial port. The list is updated while the menu is open.
+- `Virtual device`: see below.
+- `Network`: an oscilloscope or the simulator `hantek2xx2_sim` at a network
+  address, entered as `host:port`. A serial port that another computer
+  shares over TCP, with `ser2net` for example, works the same way.
+
+`Connect` itself connects to the last choice made in the menu, also after
+the program is restarted. If that was an oscilloscope that is no longer at
+its serial port, `Connect` takes the first oscilloscope found. The tooltip
+of `Connect` shows what it will connect to, and the tooltip of the device
+name shows the serial port or the address of the connection.
+ `Scope`,
 `Multimeter` and `Generator` in the toolbar switch the device's function.
 
 If settings are changed with the device's own keys afterwards, the program
@@ -55,8 +76,8 @@ show that it is no longer live.
 
 ### Virtual device
 
-`Virtual`, next to `Connect`, or the `--virtual` option, connects to a
-simulated 2D72 instead of a real device, for trying the program without
+`Virtual device`, in the menu next to `Connect`, or the `--virtual` option,
+connects to a simulated 2D72 instead of a real device, for trying the program without
 hardware. It has a sine wave on channel 1 and its generator output on
 channel 2. `Signals`, at the end of the control panel, sets each channel to
 `Sine`, `Square`, `Generator` or `Off`, with a frequency, an amplitude and
@@ -449,7 +470,8 @@ produce, computed the way the device computes it: it is not a measurement.
 The window size, the cursors, `Retain` with `Graded`,
 `Histogram` with `Log`, the measurements chosen in `Measure` and whether
 they are shown, the spectrum's `Window`, dB/div, `Top`, markers and level
-cursors, the folder of the last saved file, and whether the MCP server is
+cursors, the folder of the last saved file, the last choice in the menu
+next to `Connect` with the network address, and whether the MCP server is
 on are remembered for the next start. They are stored in
 `hantek2xx2-gui/gui.conf` in the system configuration folder (`~/.config` on
 Linux).
@@ -488,8 +510,8 @@ window answers nothing.
 
 | Tool | Description |
 | --- | --- |
-| `get_state` | The device, its function, whether it is capturing, the settings by name, the last error |
-| `connect`, `disconnect` | Connect to or disconnect from the device, or with `virtual` the virtual device |
+| `get_state` | The device, its function, whether it is capturing, the settings by name, the last error; without a device, the serial ports of the oscilloscopes found |
+| `connect`, `disconnect` | Connect to the first oscilloscope found, with `port` to the one at a serial port, with `address` to a network address, or with `virtual` to the virtual device; disconnect |
 | `set` | The function, scope settings by their preset names, the multimeter mode, the generator or the test signal, the signals of the virtual device |
 | `acquire` | `run`, `stop`, `single`, or `auto` like the device's Auto key |
 | `wait_for_capture` | Returns once a capture taken with the current settings has arrived |

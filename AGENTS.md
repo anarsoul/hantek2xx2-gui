@@ -69,8 +69,9 @@ What is to come:
    hold, relative and the statistics of the multimeter, the bandwidth
    limit as the device tells it for a model. Not `WAV:MEAS?`: it
    measures the same points the GUI has, and no more than the GUI does.
-4. `--connect` to a serial port by name, and to `hantek2xx2_sim`:
-   `Port` has the TCP connection, the GUI does not offer it.
+4. With an oscilloscope: the menu next to `Connect` and `--connect`
+   with a serial port. They were run on the virtual device and on
+   `hantek2xx2_sim` only.
 
 ## Layout
 
@@ -141,7 +142,8 @@ address than `127.0.0.1:5025`, `--verbose` to see what goes over.
 ### hantek2xx2_gui
 
 - `main.rs`: starts eframe with the remembered window size and the icon,
-  takes `--connect`, `--run`, `--virtual` and the other arguments, sets up
+  takes `--connect` and `--run`, each with what to connect to if it is
+  not the first device found, `--virtual` and the other arguments, sets up
   the log, to a file with `--log`, has eframe draw with glow in place of
   wgpu with `--renderer glow`, for a GPU of OpenGL ES 2.0 alone, and with
   `--fallback-adapter`, or once wgpu failed with the adapter it took, has
@@ -157,8 +159,11 @@ address than `127.0.0.1:5025`, `--verbose` to see what goes over.
   makes `VERSION` of what `git describe` says.
 - `device.rs`: the worker thread. It alone owns the device, an
   `Instrument<Port>`; the UI sends it `Command`s and gets `Event`s over
-  channels, and never blocks on the device. Connects to the virtual
-  device of the library as well, which its tests use.
+  channels, and never blocks on the device. `Target` is what it connects
+  to: a serial port, the virtual device of the library, which its tests
+  use, or an address, for `hantek2xx2_sim`. While there is no device it
+  looks every second for the serial ports that are devices and tells the
+  UI when they are others.
 - `cfg.rs`: what the controls let choose, as enums with the names that
   the presets and the MCP server know them by, and the steps of V/div and
   of the time base. `reading.rs`: the reading of the multimeter as the
@@ -172,7 +177,8 @@ address than `127.0.0.1:5025`, `--verbose` to see what goes over.
   `app/`, parts of `ScopeApp` that see its fields: `controls.rs`, the
   panel of the controls; `readout.rs`, the table of the measurements;
   `spectrum.rs`, the view of the spectrum; `awg.rs`, the `Generator` tab;
-  `dmm.rs`, the reading of the multimeter; `wheel.rs`, the wheel of the
+  `dmm.rs`, the reading of the multimeter; `connect.rs`, `Connect` and
+  the menu of what to connect to; `wheel.rs`, the wheel of the
   mouse; `presets.rs`, the menu of the presets and what it does;
   `settings_window.rs`, the `Settings` window.
 - `screen.rs`: drawing of the scope screen, traces, markers, cursors, and

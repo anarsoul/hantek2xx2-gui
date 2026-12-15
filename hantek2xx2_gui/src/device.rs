@@ -13,6 +13,7 @@ use hantek2xx2_lib::instrument::{
 };
 use hantek2xx2_lib::models::{VirtualSignal, VirtualWaveform};
 use hantek2xx2_lib::scpi::{Frame, ScpiError};
+use hantek2xx2_lib::serial::{self, PortInfo, SerialError};
 use log::{debug, warn};
 
 use crate::cfg::{DeviceFunction, DmmMode};
@@ -54,6 +55,9 @@ const WAIT_DELAY: Duration = Duration::from_millis(4);
 /// it waits. More than the quarter of a second between the parts of a slow
 /// capture.
 const WAITING_AFTER: Duration = Duration::from_millis(600);
+/// How often to look for the serial ports that are devices while none is
+/// connected.
+const PORTS_POLL: Duration = Duration::from_secs(1);
 /// Pause between multimeter readings; the meter itself updates a few times
 /// per second.
 const DMM_POLL: Duration = Duration::from_millis(200);
@@ -92,13 +96,59 @@ pub struct TestSignal {
     pub duty: u8,
 }
 
+/// What to connect to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// The device at the serial port of this path, or without one the
+    /// first that is found.
+    Serial(Option<String>),
+    /// The device made in the program.
+    Virtual,
+    /// What answers SCPI at this address, `host:port`: `hantek2xx2_sim`,
+    /// or a serial port that another computer has put on the network.
+    Network(String),
+}
+
+impl Target {
+    /// The target as it is written, in the command line and in what is
+    /// remembered: `virtual`, `host:port`, or else the path of a serial
+    /// port.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if text.is_empty() {
+            None
+        } else if text.eq_ignore_ascii_case("virtual") {
+            Some(Self::Virtual)
+        } else if is_address(text) {
+            Some(Self::Network(text.to_owned()))
+        } else {
+            Some(Self::Serial(Some(text.to_owned())))
+        }
+    }
+
+    /// What [`Target::parse`] reads; nothing for the first device found.
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Serial(None) => "",
+            Self::Serial(Some(path)) => path,
+            Self::Virtual => "virtual",
+            Self::Network(address) => address,
+        }
+    }
+}
+
+/// Whether `text` is `host:port`, and no path of a serial port: those
+/// have no colon before a number, `/dev/ttyACM0` and `COM3`.
+pub fn is_address(text: &str) -> bool {
+    text.rsplit_once(':').is_some_and(|(host, port)| {
+        !host.is_empty() && !host.contains(['/', '\\']) && port.parse::<u16>().is_ok()
+    })
+}
+
 pub enum Command {
     /// Leave the device in order and end.
     Quit,
-    /// To the device on the USB, or to the one made in the program.
-    Connect {
-        virtual_device: bool,
-    },
+    Connect(Target),
     /// What a channel of the virtual device gets, the first being 0:
     /// kept for it also while there is none.
     Signal(usize, VirtualSignal),
@@ -136,9 +186,14 @@ pub fn complete(frame: &Frame) -> bool {
 pub type Applied = u64;
 
 pub enum Event {
-    /// Device name, its current scope settings if they could be read, and
-    /// whether it has a generator if it tells.
-    Connected(String, Option<ScopeSettings>, Option<bool>),
+    /// Device name, its current scope settings if they could be read,
+    /// whether it has a generator if it tells, and what it is connected
+    /// through: the serial port or the address, nothing for the virtual
+    /// device.
+    Connected(String, Option<ScopeSettings>, Option<bool>, String),
+    /// The serial ports that are devices, told while none is connected,
+    /// when they are others than before.
+    Ports(Vec<PortInfo>),
     Disconnected,
     /// The version of the firmware of the device, sent after `Connected`.
     Firmware(String),
@@ -319,6 +374,10 @@ struct Worker {
     /// What the channels of the virtual device get, whether it is there or
     /// not.
     signals: [VirtualSignal; 2],
+    /// The serial ports that the window was told of, and when to look
+    /// for them again.
+    ports: Option<Vec<PortInfo>>,
+    next_ports: Instant,
 }
 
 impl Drop for Worker {
@@ -395,6 +454,8 @@ impl Worker {
             dmm: false,
             dmm_failing: false,
             signals: default_signals(),
+            ports: None,
+            next_ports: Instant::now(),
         }
     }
 
@@ -447,6 +508,17 @@ impl Worker {
                     Err(RecvTimeoutError::Timeout) => None,
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
+            } else if self.device.is_none() {
+                // No device: see which there are to connect to.
+                let wait = self.next_ports.saturating_duration_since(Instant::now());
+                match self.rx.recv_timeout(wait) {
+                    Ok(command) => Some(command),
+                    Err(RecvTimeoutError::Timeout) => {
+                        self.list_ports();
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
             } else {
                 // Not a word to the device without need: it throws away the
                 // first key pressed on it after every command.
@@ -478,6 +550,20 @@ impl Worker {
         // Dropping the worker leaves the device in order.
     }
 
+    /// Tells the window which serial ports are devices, if they are
+    /// others than it knows: each event has the window drawn anew.
+    fn list_ports(&mut self) {
+        self.next_ports = Instant::now() + PORTS_POLL;
+        let found = serial::ports().unwrap_or_else(|error| {
+            debug!("can not list the serial ports: {}", error);
+            Vec::new()
+        });
+        if self.ports.as_ref() != Some(&found) {
+            self.ports = Some(found.clone());
+            self.emit(Event::Ports(found));
+        }
+    }
+
     fn handle(&mut self, command: Command) {
         match command {
             // Ends the thread before it gets here.
@@ -492,11 +578,16 @@ impl Worker {
                     virtual_device.set_signal(channel + 1, signal);
                 }
             }
-            Command::Connect { virtual_device } => {
+            Command::Connect(target) => {
                 self.disconnect();
-                match self.connect(virtual_device) {
-                    Ok((info, settings)) => {
-                        self.emit(Event::Connected(info, settings, self.has_generator));
+                match self.connect(target) {
+                    Ok((info, settings, through)) => {
+                        self.emit(Event::Connected(
+                            info,
+                            settings,
+                            self.has_generator,
+                            through,
+                        ));
                         self.emit(Event::Firmware(self.firmware.clone()));
                         self.read_test_signal();
                     }
@@ -602,18 +693,35 @@ impl Worker {
 
     fn connect(
         &mut self,
-        virtual_device: bool,
-    ) -> Result<(String, Option<ScopeSettings>), InstrumentError> {
-        let mut device = if virtual_device {
-            let mut device = Device::virtual_any();
-            if let Some(virtual_device) = device.virtual_device() {
-                for (channel, signal) in self.signals.into_iter().enumerate() {
-                    virtual_device.set_signal(channel + 1, signal);
+        target: Target,
+    ) -> Result<(String, Option<ScopeSettings>, String), InstrumentError> {
+        let (maker, through, mut device) = match target {
+            Target::Virtual => {
+                let mut device = Device::virtual_any();
+                if let Some(virtual_device) = device.virtual_device() {
+                    for (channel, signal) in self.signals.into_iter().enumerate() {
+                        virtual_device.set_signal(channel + 1, signal);
+                    }
                 }
+                ("Virtual", String::new(), device)
             }
-            device
-        } else {
-            Device::open_any(None)?
+            Target::Serial(path) => {
+                // The first that is found, named: the window tells which
+                // port it is.
+                let path = match path {
+                    Some(path) => path,
+                    None => match serial::ports()?.into_iter().next() {
+                        Some(port) => port.path,
+                        None => return Err(SerialError::NotFound.into()),
+                    },
+                };
+                let device = Device::open_any(Some(&path))?;
+                ("Hantek", path, device)
+            }
+            Target::Network(address) => {
+                let device = Device::connect_any(&address)?;
+                ("Network", address, device)
+            }
         };
 
         // A program that was killed while it captured has left the device
@@ -631,11 +739,10 @@ impl Worker {
         let identity = device.identity();
         self.has_generator = Some(identity.generator);
         self.firmware = identity.firmware.clone();
-        let maker = if virtual_device { "Virtual" } else { "Hantek" };
         let name = format!("{maker} {}", identity.model);
         self.sequence = None;
         self.device = Some(device);
-        Ok((name, settings))
+        Ok((name, settings, through))
     }
 
     fn readback(&mut self) {
@@ -714,6 +821,8 @@ impl Worker {
     }
 
     fn disconnect(&mut self) {
+        // The device that was connected is among the ports again.
+        self.next_ports = Instant::now();
         self.dmm = false;
         self.has_generator = None;
         self.readback_pending = false;
@@ -850,10 +959,11 @@ mod tests {
     /// A worker connected to the virtual device, and what it sent of that.
     fn virtual_scope() -> (DeviceHandle, Vec<Event>) {
         let handle = DeviceHandle::spawn(egui::Context::default());
-        handle.send(Command::Connect {
-            virtual_device: true,
-        });
-        let events = events_until(&handle, |event| matches!(event, Event::Firmware(_)));
+        handle.send(Command::Connect(Target::Virtual));
+        let mut events = events_until(&handle, |event| matches!(event, Event::Firmware(_)));
+        // Which ports this computer has is told first, and is not of
+        // this.
+        events.retain(|event| !matches!(event, Event::Ports(_)));
         (handle, events)
     }
 
@@ -889,6 +999,51 @@ mod tests {
         );
     }
 
+    #[test]
+    fn targets_as_text() {
+        let serial = |path: &str| Some(Target::Serial(Some(path.to_owned())));
+        let network = |address: &str| Some(Target::Network(address.to_owned()));
+        assert_eq!(Target::parse("virtual"), Some(Target::Virtual));
+        assert_eq!(Target::parse("127.0.0.1:5025"), network("127.0.0.1:5025"));
+        assert_eq!(
+            Target::parse("scope.local:5025"),
+            network("scope.local:5025")
+        );
+        assert_eq!(Target::parse("[::1]:5025"), network("[::1]:5025"));
+        assert_eq!(Target::parse("/dev/ttyACM0"), serial("/dev/ttyACM0"));
+        assert_eq!(Target::parse("COM3"), serial("COM3"));
+        assert_eq!(
+            Target::parse("/dev/serial/by-id/usb:1"),
+            serial("/dev/serial/by-id/usb:1")
+        );
+        assert_eq!(Target::parse("host:port"), serial("host:port"));
+        assert_eq!(Target::parse(" "), None);
+        for text in ["virtual", "127.0.0.1:5025", "/dev/ttyACM0"] {
+            assert_eq!(Target::parse(text).unwrap().text(), text);
+        }
+    }
+
+    /// Nothing answers: the window is told, and there is no device.
+    #[test]
+    fn no_connection_is_an_error() {
+        let address = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().to_string()
+        };
+        let handle = DeviceHandle::spawn(egui::Context::default());
+        handle.send(Command::Connect(Target::Network(address.clone())));
+        let events = events_until(&handle, |event| matches!(event, Event::Error(_)));
+        let Some(Event::Error(message)) = events.last() else {
+            panic!("no error");
+        };
+        assert!(message.contains(&address));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::Connected(..)))
+        );
+    }
+
     fn acquire(mode: AcquireMode) -> Command {
         Command::Acquire(mode)
     }
@@ -896,9 +1051,10 @@ mod tests {
     #[test]
     fn connects_to_the_virtual_device() {
         let (_handle, events) = virtual_scope();
-        let Event::Connected(name, Some(settings), Some(true)) = &events[0] else {
+        let Event::Connected(name, Some(settings), Some(true), through) = &events[0] else {
             panic!("not connected");
         };
+        assert!(through.is_empty());
         assert_eq!(name, "Virtual 2D72");
         assert!(settings.state != TriggerState::Stopped && settings.channels[0].on);
         assert!(matches!(&events[1], Event::Firmware(version) if !version.is_empty()));

@@ -16,14 +16,20 @@ mod screen;
 mod settings;
 mod state;
 
-const USAGE: &str = "Usage: hantek2xx2_gui [--connect | --run] [--virtual] [--log FILE]
+const USAGE: &str = "Usage: hantek2xx2_gui [--connect [TARGET] | --run [TARGET]]
+                    [--virtual] [--log FILE]
                     [--mcp | --no-mcp] [--mcp-port PORT]
                     [--renderer wgpu|glow] [--fallback-adapter]
 
-  --connect           connect to the device at startup
-  --run               connect to the device and start capturing
+  --connect [TARGET]  connect to a device at startup. TARGET is a serial
+                      port (/dev/ttyACM0, COM3), a network address as
+                      HOST:PORT (127.0.0.1:5025), or `virtual`. Without
+                      TARGET, connect to the first oscilloscope found
+                      over USB
+  --run [TARGET]      connect as --connect does and start capturing
   --virtual           connect to a simulated device with generated
-                      signals: no hardware is needed
+                      signals: no hardware is needed. The same as
+                      --connect virtual
   --log FILE          write the log to FILE, overwriting it
   --mcp               enable the MCP server at http://127.0.0.1:2072/mcp
                       for this run, whatever the MCP server setting says
@@ -239,18 +245,29 @@ fn main() -> eframe::Result {
     let mut log = None;
     let mut fallback = false;
     let mut renderer = eframe::Renderer::Wgpu;
-    let mut virtual_device = false;
+    let mut target = None;
     let mut remote = app::RemoteOptions {
         forced: None,
         port: mcp::PORT,
     };
-    let mut arguments = std::env::args().skip(1);
+    let mut arguments = std::env::args().skip(1).peekable();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
-            "--connect" => start = start.max(app::Start::Connect),
-            "--run" => start = app::Start::Run,
+            "--connect" | "--run" => {
+                start = match argument.as_str() {
+                    "--run" => app::Start::Run,
+                    _ => start.max(app::Start::Connect),
+                };
+                // What follows is the target unless it is another option.
+                if let Some(named) = arguments.next_if(|next| !next.starts_with('-')) {
+                    match device::Target::parse(&named) {
+                        Some(named) => target = Some(named),
+                        None => refuse(&format!("{argument} needs a target, or none at all")),
+                    }
+                }
+            }
             "--virtual" => {
-                virtual_device = true;
+                target = Some(device::Target::Virtual);
                 start = start.max(app::Start::Connect);
             }
             "--log" => match arguments.next() {
@@ -300,16 +317,13 @@ fn main() -> eframe::Result {
     let state = state::State::load();
     let run = |fallback: bool| {
         let state = state.clone();
+        let target = target.clone();
         eframe::run_native(
             "hantek2xx2-gui",
             options(&state, renderer, fallback),
             Box::new(move |cc| {
                 Ok(Box::new(app::ScopeApp::new(
-                    cc,
-                    state,
-                    start,
-                    virtual_device,
-                    remote,
+                    cc, state, start, target, remote,
                 )))
             }),
         )

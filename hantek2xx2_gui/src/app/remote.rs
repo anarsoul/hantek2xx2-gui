@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Link, ScopeApp, VERSION};
 use crate::analysis::{self, MathOp, Spectrum};
-use crate::device::{AcquireMode, TestSignal, WAVEFORMS};
+use crate::device::{AcquireMode, Target, TestSignal, WAVEFORMS, is_address};
 use crate::export;
 use crate::mcp::{Answer, Call, Content, Server};
 use crate::measure::{self, Value as Measured};
@@ -227,17 +227,18 @@ impl ScopeApp {
         match tool {
             "get_state" => Ok(Reply::Now(text(&self.state_json()))),
             "connect" => {
-                let map = object(arguments, "connect", &["virtual", "timeout_s"])?;
-                let virtual_device = match map.get("virtual") {
-                    Some(value) => boolean(value, "virtual")?,
-                    None => false,
-                };
+                let map = object(
+                    arguments,
+                    "connect",
+                    &["virtual", "port", "address", "timeout_s"],
+                )?;
+                let target = connect_target(map)?;
                 if self.link != Link::Disconnected {
                     return Err(
                         "A device is already connected. Call `disconnect` first.".to_owned()
                     );
                 }
-                self.connect(virtual_device);
+                self.connect(target);
                 Ok(Reply::When(Wait::Linked))
             }
             "disconnect" => {
@@ -701,10 +702,20 @@ impl ScopeApp {
             state["error"] = json!(error);
         }
         let Link::Connected(name) = &self.link else {
+            // What there is to connect to.
+            let ports: Vec<Value> = self
+                .ports
+                .iter()
+                .map(|port| json!({"port": port.path, "serial_number": port.serial_number}))
+                .collect();
+            state["ports"] = json!(ports);
             return state;
         };
         state["device"] = json!(name);
-        state["virtual"] = json!(self.virtual_device);
+        state["virtual"] = json!(self.target == Target::Virtual);
+        if !self.through.is_empty() {
+            state["connected_through"] = json!(self.through);
+        }
         state["function"] = json!(name_of(&self.settings.function, &FUNCTIONS));
         state["finding_settings"] = json!(self.auto_setting);
         if self.mode != AcquireMode::Stop {
@@ -739,7 +750,7 @@ impl ScopeApp {
         if self.has_generator == Some(false) && self.test_signal_applied.is_some() {
             state["test_signal"] = test_signal_json(&self.test_signal);
         }
-        if self.virtual_device {
+        if self.target == Target::Virtual {
             let signals: Map<String, Value> = self
                 .signals
                 .iter()
@@ -1028,6 +1039,31 @@ fn values_hint(key: &str) -> String {
     }
 }
 
+/// What `connect` is to connect to: the first oscilloscope found unless
+/// it names another.
+fn connect_target(map: &Map<String, Value>) -> Result<Target, String> {
+    let virtual_device = match map.get("virtual") {
+        Some(value) => boolean(value, "virtual")?,
+        None => false,
+    };
+    let text = |key: &str| match map.get(key) {
+        None => Ok(None),
+        Some(Value::String(text)) if !text.trim().is_empty() => Ok(Some(text.trim().to_owned())),
+        Some(_) => Err(format!("{key} must be a string that is not empty.")),
+    };
+    let (port, address) = (text("port")?, text("address")?);
+    match (virtual_device, port, address) {
+        (false, None, None) => Ok(Target::Serial(None)),
+        (true, None, None) => Ok(Target::Virtual),
+        (false, Some(port), None) => Ok(Target::Serial(Some(port))),
+        (false, None, Some(address)) if is_address(&address) => Ok(Target::Network(address)),
+        (false, None, Some(_)) => {
+            Err("address must be host:port, for example 127.0.0.1:5025.".to_owned())
+        }
+        _ => Err("Give at most one of `virtual`, `port` and `address`.".to_owned()),
+    }
+}
+
 /// The shapes of the generator, by the names they are told with.
 const SHAPES: [(AwgType, &str); 4] = [
     (AwgType::Square, "square"),
@@ -1264,17 +1300,28 @@ fn tools() -> Value {
             "description": "Returns whether a device is connected and which one, its \
                 function, whether it is capturing and the number of captures so far, all \
                 scope settings by name, the multimeter reading, the virtual device's signals, \
-                and the last error.",
+                and the last error. While no device is connected, `ports` lists the serial \
+                ports of the oscilloscopes found over USB.",
             "inputSchema": nothing,
         },
         {
             "name": "connect",
-            "description": "Connects to the device over USB, or with `virtual` to a \
-                simulated 2D72 whose input signals are set with `set`. The settings are read \
-                from the device. Returns the state once connected.",
+            "description": "Connects to the first oscilloscope found over USB. With `port`, \
+                connects to the oscilloscope at that serial port; with `address`, to an \
+                oscilloscope or `hantek2xx2_sim` at a network address; with `virtual`, to a \
+                simulated 2D72 whose input signals are set with `set`. Give at most one of \
+                the three. The settings are read from the device. Returns the state once \
+                connected.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"virtual": {"type": "boolean"}, "timeout_s": timeout},
+                "properties": {
+                    "virtual": {"type": "boolean"},
+                    "port": {"type": "string", "description": "A serial port from \
+                        `ports` of `get_state`: `/dev/ttyACM0`, `COM3`."},
+                    "address": {"type": "string", "description": "`host:port`, for \
+                        example `127.0.0.1:5025`."},
+                    "timeout_s": timeout,
+                },
                 "additionalProperties": false,
             },
         },
