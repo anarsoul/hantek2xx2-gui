@@ -1014,19 +1014,33 @@ impl<T: Read + Write> Instrument<T> {
     /// high and falls, 100 % together at the most.
     pub fn set_trapezoid(&mut self, rise: f64, high: f64, fall: f64) -> Result<()> {
         // Each alone is refused if it does not fit to the other two as
-        // they are: make room first.
-        self.command("SOUR:TRAP:RISE 0;SOUR:TRAP:HIGH 0;SOUR:TRAP:FALL 0")?;
-        self.command(&format!(
-            "SOUR:TRAP:RISE {};SOUR:TRAP:HIGH {};SOUR:TRAP:FALL {}",
-            number(rise),
-            number(high),
-            number(fall)
-        ))
+        // they are. Those that get smaller go first and make the room:
+        // the output has no shape on the way that is neither the old
+        // one nor the new, as it had with all three set to 0 first.
+        let reply = self.query_line("SOUR:TRAP:RISE?;SOUR:TRAP:HIGH?;SOUR:TRAP:FALL?")?;
+        let mut fields = Fields::new(&reply);
+        let now = [fields.number()?, fields.number()?, fields.number()?];
+        let parts = [("RISE", rise), ("HIGH", high), ("FALL", fall)];
+        let line: Vec<String> = trapezoid_order(now, [rise, high, fall])
+            .into_iter()
+            .map(|part| format!("SOUR:TRAP:{} {}", parts[part].0, number(parts[part].1)))
+            .collect();
+        self.command(&line.join(";"))
     }
 
     pub fn set_output(&mut self, on: bool) -> Result<()> {
         self.command(&format!("OUTP {}", on_off(on)))
     }
+}
+
+/// The order to set the parts of the trapezoid in, from `now` to `new`:
+/// the one that gets smaller by the most first, so that the parts are
+/// 100 % together at the most after each, if they are in `now` and in
+/// `new`.
+fn trapezoid_order(now: [f64; 3], new: [f64; 3]) -> [usize; 3] {
+    let mut order = [0, 1, 2];
+    order.sort_by(|&a, &b| (new[a] - now[a]).total_cmp(&(new[b] - now[b])));
+    order
 }
 
 #[cfg(test)]

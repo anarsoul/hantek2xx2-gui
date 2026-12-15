@@ -278,7 +278,12 @@ fn generator() {
     generator.set_generator_offset(-0.5).unwrap();
     generator.set_duty_cycle(25.0).unwrap();
     generator.set_symmetry(80.0).unwrap();
-    generator.set_trapezoid(10.0, 50.0, 30.0).unwrap();
+    // From and to shapes that leave no room, either way.
+    for (rise, high, fall) in [(10.0, 50.0, 30.0), (0.0, 100.0, 0.0), (60.0, 0.0, 40.0)] {
+        generator.set_trapezoid(rise, high, fall).unwrap();
+        let read = generator.generator_settings().unwrap();
+        assert_eq!((read.rise, read.high, read.fall), (rise, high, fall));
+    }
     generator.set_trapezoid(40.0, 20.0, 40.0).unwrap();
     generator.set_output(true).unwrap();
     assert_eq!(
@@ -390,4 +395,35 @@ fn no_connection_is_told_with_the_address() {
         panic!("connected to nothing");
     };
     assert!(error.to_string().contains(&address));
+}
+
+/// On the way from one trapezoid to another the parts are never more than
+/// a period together, and none is outside of what it was and what it is
+/// to be.
+#[test]
+fn trapezoid_parts_in_order() {
+    let steps = [0.0, 25.0, 50.0, 75.0, 100.0];
+    let mut shapes = Vec::new();
+    for rise in steps {
+        for high in steps {
+            for fall in steps {
+                if rise + high + fall <= 100.0 {
+                    shapes.push([rise, high, fall]);
+                }
+            }
+        }
+    }
+    for &now in &shapes {
+        for &new in &shapes {
+            let mut parts = now;
+            for part in super::trapezoid_order(now, new) {
+                parts[part] = new[part];
+                assert!(
+                    parts.iter().sum::<f64>() <= 100.0,
+                    "{now:?} to {new:?}: {parts:?}"
+                );
+            }
+            assert_eq!(parts, new);
+        }
+    }
 }

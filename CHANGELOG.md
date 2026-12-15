@@ -69,6 +69,9 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A change of the generator's amplitude and offset together is no longer
   refused where the new amplitude did not fit the old offset. Run on the
   virtual device only.
+- A change of the generator's trapezoid no longer sets `Rise`, `High` and
+  `Fall` to 0 % on the way: the output keeps a shape between the old one
+  and the new one. Run on the virtual device only.
 
 ### Removed
 
