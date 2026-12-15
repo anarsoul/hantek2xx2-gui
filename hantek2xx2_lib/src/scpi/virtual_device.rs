@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use super::syntax::*;
 use super::virtual_measure::{Measured, measure};
+use super::virtual_reduce::{Mode, Reduction};
 use super::virtual_scope::{
     Capture, Coupling, DEPTH, Generator, Input, LEVEL_LIMIT, MIDDLE, Output, POSITION_LIMIT,
     PROBES, Parameter, SCALE_MV, SCALES, Scope, Settings, Slope, State, Sweep, TEST_PARAMETERS,
@@ -34,6 +35,11 @@ use crate::models::VirtualSignal;
 
 /// What `*IDN?` says of the firmware.
 const FIRMWARE_VERSION: &str = "0.1.0";
+/// What `SYST:CAP?` has after `DATA`.
+const MORE: &str = ",CODES=25,TIMEBASE=5e-9..500,\
+    VDIV=0.01;0.02;0.05;0.1;0.2;0.5;1;2;5;10,PROBE=1;10;100;1000,\
+    COUP=DC;AC;GND,BWL=20M,SLOPE=POS;NEG;RFAL,\
+    ROLL=MODE;0.1,REM=1,TRIGREC=FIXED";
 const SERIAL: &str = "VIRTUAL000000000-70";
 /// The longest `SYST:KEY` holds a key, in ms.
 const KEY_HOLD_MS: i64 = 10_000;
@@ -54,10 +60,15 @@ const BMP_HEADER: usize = 66;
 /// How long a read waits for a reply before it gives up, as a serial port
 /// does.
 const READ_TIMEOUT: Duration = Duration::from_millis(50);
-/// How long `WAV:FRAM?` and `WAV:SNAP` wait for another capture, besides
-/// the time one takes, and how often they look for it.
+/// How long `WAV:FRAM?`, `WAV:ENV?` and a query after `WAV:SNAP` wait for
+/// another capture, besides the time one takes, and how often they look
+/// for it.
 const FRESH_PATIENCE: Duration = Duration::from_secs(1);
 const FRESH_PERIOD: Duration = Duration::from_millis(2);
+/// What `WAV:POIN` takes besides 0, and `WAV:ENV?`, and what `WAV:ENV?`
+/// has without a number.
+const POINTS: std::ops::RangeInclusive<i64> = 100..=524_288;
+const ENVELOPE_POINTS: usize = 1500;
 /// How often `*OPC?` and `*WAI` look whether the single sweep is over
 /// while it has no trigger.
 const WAIT_PERIOD: Duration = Duration::from_millis(5);
@@ -586,6 +597,10 @@ enum Cmd {
     WaveFormat,
     WaveStart,
     WaveStop,
+    WavePoints,
+    WavePointsMode,
+    Envelope,
+    TriggerPosition,
     Preamble,
     Data,
     Frame,
@@ -633,7 +648,7 @@ enum Cmd {
 /// The headers, in the order of the firmware: the first that fits is
 /// taken. The capitals are the short form; `#` is where the number of a
 /// channel goes.
-const COMMANDS: [(&str, Cmd); 114] = [
+const COMMANDS: [(&str, Cmd); 118] = [
     ("*IDN", Cmd::Idn),
     ("*RST", Cmd::Rst),
     ("*CLS", Cmd::Cls),
@@ -665,6 +680,7 @@ const COMMANDS: [(&str, Cmd); 114] = [
     ("TIMebase:MAIN:SCALe", Cmd::TimeScale),
     ("TIMebase:OFFSet", Cmd::TimeOffset),
     ("TIMebase:MAIN:OFFSet", Cmd::TimeOffset),
+    ("TRIGger:POSition", Cmd::TriggerPosition),
     ("ACQuire:SRATe", Cmd::SampleRate),
     ("ACQuire:SRATe:LIMit", Cmd::RateLimit),
     ("ACQuire:MDEPth", Cmd::Depth),
@@ -679,10 +695,13 @@ const COMMANDS: [(&str, Cmd); 114] = [
     ("WAVeform:FORMat", Cmd::WaveFormat),
     ("WAVeform:STARt", Cmd::WaveStart),
     ("WAVeform:STOP", Cmd::WaveStop),
+    ("WAVeform:POINts", Cmd::WavePoints),
+    ("WAVeform:POINts:MODE", Cmd::WavePointsMode),
     ("WAVeform:PREamble", Cmd::Preamble),
     ("WAVeform:DATA", Cmd::Data),
     ("WAVeform:RAW", Cmd::RawData),
     ("WAVeform:FRAMe", Cmd::Frame),
+    ("WAVeform:ENVelope", Cmd::Envelope),
     ("WAVeform:SEQuence", Cmd::Sequence),
     ("WAVeform:SNAPshot", Cmd::Snap),
     ("WAVeform:MEASure", Cmd::WaveMeasure),
@@ -799,6 +818,15 @@ enum Wait {
     },
 }
 
+/// What a capture is waited for.
+enum Fresh {
+    Frame,
+    /// The least and the greatest samples of so many buckets.
+    Envelope(usize),
+    /// A command that is executed then.
+    Unit(String),
+}
+
 /// What is done when the wait is over.
 enum Then {
     Nothing,
@@ -806,11 +834,11 @@ enum Then {
     Finish(Reply),
     OperationComplete,
     Reading,
-    /// The frame of the capture that was waited for, or nothing more
-    /// than that it is there.
+    /// With the capture that was waited for: its frame, or the query
+    /// that follows a `WAV:SNAP`.
     Fresh {
         than: Option<u32>,
-        frame: bool,
+        what: Fresh,
     },
 }
 
@@ -841,8 +869,15 @@ pub struct VirtualScpi {
     wave_source: usize,
     wave_start: usize,
     wave_stop: usize,
+    /// How many points these are made into at the most, 0 for all of
+    /// them as they are, and how.
+    wave_points: usize,
+    wave_points_mode: Mode,
     /// The number of the capture `WAV:FRAM?` sent last.
     frame_sent: Option<u32>,
+    /// That of the capture there was at `WAV:SNAP`, until a query waited
+    /// for another.
+    snapped: Option<u32>,
     logging: bool,
     beeper: bool,
     /// 1 to 10.
@@ -893,6 +928,9 @@ impl VirtualScpi {
             wave_start: 1,
             wave_stop: DEPTH,
             frame_sent: None,
+            wave_points: 0,
+            wave_points_mode: Mode::Stride,
+            snapped: None,
             logging: false,
             beeper: true,
             backlight: 10,
@@ -973,6 +1011,14 @@ impl VirtualScpi {
         self.replied = false;
         // Closing the port ends the remote mode.
         self.scope.remote = false;
+        self.begin_session();
+    }
+
+    /// Forgets what a program that opens the port may not know of.
+    fn begin_session(&mut self) {
+        self.wave_points = 0;
+        self.wave_points_mode = Mode::Stride;
+        self.snapped = None;
     }
 
     /// Seconds of the signals at `now`.
@@ -1221,30 +1267,45 @@ impl VirtualScpi {
         self.scope.capture(secs, &output)
     }
 
-    /// The points of a channel that `WAV:STAR` and `WAV:STOP` choose, of
-    /// the capture that is held now.
-    fn waveform(
-        &mut self,
-        now: Instant,
-        channel: usize,
-    ) -> Result<(Capture, std::ops::Range<usize>), i16> {
+    /// The capture that is held now, if it has the channel and a point
+    /// at the least.
+    fn waveform(&mut self, now: Instant, channel: usize) -> Result<Capture, i16> {
         // None yet, or the channel was off when it was taken.
         let capture = self.capture(now).ok_or(NO_DATA)?;
-        if !capture.settings.channels[channel].on {
+        if !capture.settings.channels[channel].on || capture.points == 0 {
             return Err(NO_DATA);
         }
-        let range = self.wave_start - 1..self.wave_stop.min(capture.points);
+        Ok(capture)
+    }
+
+    /// Those of `points` points that `WAV:STAR` and `WAV:STOP` choose.
+    fn window(&self, points: usize) -> Result<std::ops::Range<usize>, i16> {
+        let range = self.wave_start - 1..self.wave_stop.min(points);
         if range.is_empty() {
             return Err(NO_DATA);
         }
-        Ok((capture, range))
+        Ok(range)
+    }
+
+    /// What `WAV:DATA?` and `WAV:FRAM?` send of `points` points.
+    fn reduction(&self, points: usize) -> Result<Reduction, i16> {
+        let range = self.window(points)?;
+        Ok(Reduction::new(
+            range,
+            self.wave_points,
+            self.wave_points_mode,
+        ))
     }
 
     /// Measures the points of a channel of the capture that is held: all
     /// of them, or those that `WAV:STAR` and `WAV:STOP` choose.
     fn measure(&mut self, now: Instant, channel: usize, record: bool) -> Result<Measurement, i16> {
-        let (capture, range) = self.waveform(now, channel)?;
-        let range = if record { 0..capture.points } else { range };
+        let capture = self.waveform(now, channel)?;
+        let range = if record {
+            0..capture.points
+        } else {
+            self.window(capture.points)?
+        };
         let input = &capture.settings.channels[channel];
         let zero = MIDDLE + i32::from(input.position);
         Ok(Measurement {
@@ -1255,22 +1316,23 @@ impl VirtualScpi {
         })
     }
 
-    /// The preamble of the points `range` of a channel of a capture. As
-    /// a Rigol DS1000Z has it: format (0 is a byte a point), type (2 is
-    /// raw), points, count, then the time between two points, the time
-    /// of the first from the trigger and the reference of the time, then
-    /// the volts of a count and the offset and the reference of the
+    /// The preamble of what `points` gives of a channel of a capture: the
+    /// fields of a Rigol DS1000Z with the type of OpenOSC. Format (always
+    /// 0), type, points, count, then the time between two points, the
+    /// time of the first from the trigger and the reference of the time,
+    /// then the volts of a count and the offset and the reference of the
     /// counts.
-    fn preamble(capture: &Capture, range: &std::ops::Range<usize>, channel: usize) -> String {
+    fn preamble(capture: &Capture, points: &Reduction, channel: usize) -> String {
         let period = capture.settings.sample_period() as i64;
-        let first = (range.start as i64 - i64::from(capture.trigger)) * period;
+        let first = (points.range.start as i64 - i64::from(capture.trigger)) * period;
         let input = capture.settings.channels[channel];
         // 25 counts to a division: 40 uV for every mV/div.
         let count = i64::from(input.division_mv()) * 40;
         format!(
-            "0,2,{},1,{},{},0,{},{},{}",
-            range.len(),
-            Sci(period, -12),
+            "0,{},{},1,{},{},0,{},{},{}",
+            points.mode.kind(),
+            points.count(),
+            Sci(period * points.stride as i64, -12),
             Sci(first, -12),
             Sci(count, -6),
             input.position,
@@ -1295,27 +1357,39 @@ impl VirtualScpi {
     /// The capture that is held, as OpenOSC sends it: a block with a line
     /// of the number of the capture and the number of channels, a line
     /// for each channel with its name and its preamble, and then the
-    /// points of each.
-    fn frame(&mut self, now: Instant) -> Reply {
+    /// points of each: those of `WAV:DATA?`, or of the whole capture the
+    /// least and the greatest of `envelope` buckets at the most.
+    fn frame(&mut self, now: Instant, envelope: Option<usize>) -> Reply {
         let capture = self.capture(now).ok_or(NO_DATA)?;
-        let range = self.wave_start - 1..self.wave_stop.min(capture.points);
-        if range.is_empty() {
-            return Err(NO_DATA);
-        }
+        let points = match envelope {
+            _ if capture.points == 0 => return Err(NO_DATA),
+            Some(buckets) => Reduction::new(0..capture.points, buckets, Mode::Peak),
+            None => self.reduction(capture.points)?,
+        };
         let sequence = self.scope.sequence();
         let channels: Vec<usize> = (0..2)
             .filter(|&channel| capture.settings.channels[channel].on)
             .collect();
         let mut bytes = format!("{},{}\n", sequence, channels.len()).into_bytes();
         for &channel in &channels {
-            let preamble = Self::preamble(&capture, &range, channel);
+            let preamble = Self::preamble(&capture, &points, channel);
             bytes.extend(format!("CHAN{},{}\n", channel + 1, preamble).bytes());
         }
         for &channel in &channels {
-            bytes.extend_from_slice(&capture.samples[channel][range.clone()]);
+            bytes.extend(Self::reduced(&capture.samples[channel], &points));
         }
         self.frame_sent = Some(sequence);
         Ok(Some(Self::block(&bytes)))
+    }
+
+    /// What `points` gives of `samples`.
+    fn reduced(samples: &[u8], points: &Reduction) -> Vec<u8> {
+        if points.is_none() {
+            return samples[points.range.clone()].to_vec();
+        }
+        let mut bytes = vec![0; points.bytes()];
+        points.fill(samples, 0, &mut bytes);
+        bytes
     }
 
     /// A block of IEEE 488.2: `#9`, the number of bytes in nine digits,
@@ -1388,7 +1462,7 @@ impl VirtualScpi {
             // `PIN` is a square wave of which only the frequency and the
             // duty cycle can be set.
             (Cmd::Capabilities, true) => text(format!(
-                "MODEL={},FW={FIRMWARE_VERSION},CHAN=2,GEN={},DATA=FRAM;MEAS",
+                "MODEL={},FW={FIRMWARE_VERSION},CHAN=2,GEN={},DATA=WAVE;ENV;FRAM;MEAS{MORE}",
                 self.model(),
                 if self.present() { "AWG" } else { "PIN" }
             )),
@@ -1397,6 +1471,7 @@ impl VirtualScpi {
                 self.wave_source = 0;
                 self.wave_start = 1;
                 self.wave_stop = DEPTH;
+                self.begin_session();
                 self.suspend(now, false, self.generator_mode);
                 let takes = self.set_function(now, Function::DcV);
                 self.ask_generator(now, GeneratorSet::Mode(false))?;
@@ -1702,6 +1777,22 @@ impl VirtualScpi {
                 let ps = -i64::from(settings.position) * column;
                 text(Sci(ps, -12).to_string())
             }
+            // In percent of ten divisions, 50 in the middle.
+            (Cmd::TriggerPosition, false) => {
+                let tenths = number(value()?, &PERCENT, -1)?;
+                if !(0..=1000).contains(&tenths) {
+                    return Err(OUT_OF_RANGE);
+                }
+                let position = div_round(tenths - 500, 4);
+                self.set_scope(now, None, |new| {
+                    new.position = position as i16;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::TriggerPosition, true) => {
+                text(Sci(500 + 4 * i64::from(settings.position), -1).to_string())
+            }
             (Cmd::SampleRate, true) => {
                 let period = settings.sample_period().max(1) as i64;
                 text(Sci(1_000_000_000_000_000_000 / period, -6).to_string())
@@ -1865,28 +1956,77 @@ impl VirtualScpi {
             }
             (Cmd::WaveStart, true) => text(self.wave_start.to_string()),
             (Cmd::WaveStop, true) => text(self.wave_stop.to_string()),
+            (Cmd::WavePoints, false) => {
+                let points = number(value()?, &[], 0)?;
+                if points != 0 && !POINTS.contains(&points) {
+                    return Err(OUT_OF_RANGE);
+                }
+                self.wave_points = points as usize;
+                Ok(None)
+            }
+            (Cmd::WavePoints, true) => text(self.wave_points.to_string()),
+            (Cmd::WavePointsMode, false) => {
+                let arg = value()?;
+                self.wave_points_mode = [
+                    ("STRide", Mode::Stride),
+                    ("PEAK", Mode::Peak),
+                    ("MEAN", Mode::Mean),
+                ]
+                .iter()
+                .find(|(name, _)| keyword(name, arg).is_some())
+                .ok_or(ILLEGAL_VALUE)?
+                .1;
+                Ok(None)
+            }
+            (Cmd::WavePointsMode, true) => word(self.wave_points_mode.name()),
+            // That of the bytes of `WAV:DATA?` after a `WAV:POIN`, and
+            // that of the whole capture without one.
             (Cmd::Preamble, true) => {
-                let (capture, range) = self.waveform(now, self.wave_source)?;
-                text(Self::preamble(&capture, &range, self.wave_source))
+                let capture = self.waveform(now, self.wave_source)?;
+                let points = if self.wave_points == 0 {
+                    Reduction::none(0..capture.points)
+                } else {
+                    self.reduction(capture.points)?
+                };
+                text(Self::preamble(&capture, &points, self.wave_source))
             }
             // `WAV:RAW?` of the firmware has the bytes without its
-            // corrections. This device has none to leave out.
+            // corrections, which this device has not, and every one.
             (Cmd::Data | Cmd::RawData, true) => {
-                let (capture, range) = self.waveform(now, self.wave_source)?;
-                Ok(Some(Self::block(&capture.samples[self.wave_source][range])))
+                let capture = self.waveform(now, self.wave_source)?;
+                let points = if cmd == Cmd::RawData {
+                    Reduction::none(self.window(capture.points)?)
+                } else {
+                    self.reduction(capture.points)?
+                };
+                let samples = &capture.samples[self.wave_source];
+                Ok(Some(Self::block(&Self::reduced(samples, &points))))
             }
             // A capture that `WAV:FRAM?` did not send yet, while the
             // scope runs: it is waited for as long as one takes and a
             // little more.
             (Cmd::Frame, true) => {
-                let than = self.frame_sent;
-                self.wait_fresh(now, than, true, query);
+                let than = self.snapped.or(self.frame_sent);
+                self.wait_fresh(now, than, Fresh::Frame, query);
+                Ok(None)
+            }
+            (Cmd::Envelope, true) => {
+                let buckets = if arg.is_empty() {
+                    ENVELOPE_POINTS
+                } else {
+                    let buckets = number(arg, &[], 0)?;
+                    if !POINTS.contains(&buckets) {
+                        return Err(OUT_OF_RANGE);
+                    }
+                    buckets as usize
+                };
+                let than = self.snapped.or(self.frame_sent);
+                self.wait_fresh(now, than, Fresh::Envelope(buckets), query);
                 Ok(None)
             }
             (Cmd::Sequence, true) => text(self.scope.sequence().to_string()),
             (Cmd::Snap, false) => {
-                let than = Some(self.scope.sequence());
-                self.wait_fresh(now, than, false, query);
+                self.snapped = Some(self.scope.sequence());
                 Ok(None)
             }
             (Cmd::WaveMeasure, true) => {
@@ -2220,12 +2360,12 @@ impl VirtualScpi {
 
     /// Has the command that is executed wait for a capture other than
     /// the one numbered `than`.
-    fn wait_fresh(&mut self, now: Instant, than: Option<u32>, frame: bool, query: bool) {
+    fn wait_fresh(&mut self, now: Instant, than: Option<u32>, what: Fresh, query: bool) {
         let capture_ps = self.scope.settings.sample_period() * DEPTH as u64;
         let until = now + FRESH_PATIENCE + Duration::from_nanos(capture_ps / 1000);
         self.wait(
             Wait::Fresh { than, until },
-            Then::Fresh { than, frame },
+            Then::Fresh { than, what },
             query,
         );
     }
@@ -2235,8 +2375,6 @@ impl VirtualScpi {
         self.waiting = Some((wait, then, query));
     }
 
-    /// Whether what a command waits for is there, and if not, when to
-    /// look again at the latest.
     /// No single sweep is being taken.
     fn swept(&self) -> bool {
         let single = self.scope.settings.trigger.sweep == Sweep::Single;
@@ -2249,6 +2387,8 @@ impl VirtualScpi {
         !self.line.is_empty() || line_ends.is_some_and(|at| at + 1 < self.units.len())
     }
 
+    /// Whether what a command waits for is there, and if not, when to
+    /// look again at the latest.
     fn waited(&mut self, wait: &Wait, now: Instant) -> Result<(), Instant> {
         match *wait {
             Wait::Until(until) if now >= until => Ok(()),
@@ -2293,6 +2433,19 @@ impl VirtualScpi {
             None => (header, false),
         };
         let result = match find(&COMMANDS, header) {
+            // The first query of a capture after a `WAV:SNAP`.
+            Some((
+                Cmd::Preamble
+                | Cmd::Data
+                | Cmd::RawData
+                | Cmd::Sequence
+                | Cmd::WaveMeasure
+                | Cmd::Item,
+                _,
+            )) if query && self.snapped.is_some() => {
+                self.wait_fresh(now, self.snapped, Fresh::Unit(unit.to_string()), query);
+                return;
+            }
             Some((cmd, n)) => self.execute(now, cmd, n, query, arg),
             None => Err(UNDEFINED_HEADER),
         };
@@ -2325,10 +2478,20 @@ impl VirtualScpi {
                         self.esr |= ESR_OPERATION_COMPLETE;
                     }
                     Then::OperationComplete => {}
-                    Then::Fresh { than, frame } => {
-                        let result = match self.fresh(now, than) {
-                            Some(Ok(())) if frame => self.frame(now),
-                            Some(Ok(())) => Ok(None),
+                    Then::Fresh { than, what } => {
+                        let fresh = self.fresh(now, than);
+                        if fresh == Some(Ok(())) {
+                            self.snapped = None;
+                        }
+                        let result = match fresh {
+                            Some(Ok(())) => match what {
+                                Fresh::Frame => self.frame(now, None),
+                                Fresh::Envelope(buckets) => self.frame(now, Some(buckets)),
+                                Fresh::Unit(unit) => {
+                                    self.unit(now, &unit);
+                                    continue;
+                                }
+                            },
                             Some(Err(code)) => Err(code),
                             // The time is up: a normal sweep without a
                             // trigger ends so.

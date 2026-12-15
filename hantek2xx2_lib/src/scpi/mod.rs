@@ -27,6 +27,7 @@ mod frame;
 mod syntax;
 mod virtual_device;
 mod virtual_measure;
+mod virtual_reduce;
 mod virtual_scope;
 
 use std::borrow::Cow;

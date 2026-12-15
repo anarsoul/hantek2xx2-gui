@@ -56,7 +56,7 @@ fn preamble(scpi: &mut Scpi<VirtualScpi>) -> Preamble {
     // A byte a point, raw, one capture, no reference of the time.
     assert_eq!(
         (fields[0], fields[1], fields[3], fields[6]),
-        (0.0, 2.0, 1.0, 0.0)
+        (0.0, 0.0, 1.0, 0.0)
     );
     Preamble {
         points: fields[2] as usize,
@@ -334,10 +334,19 @@ fn both_channels_of_one_capture() {
 
     // A part of it.
     scpi.command("WAV:STAR 101;WAV:STOP 200").unwrap();
-    let (part, few) = volts(&mut scpi, 2);
-    assert_eq!(part.points, 100);
-    assert!(close(part.x_origin, second.x_origin + 100e-6));
+    let part = scpi.query_frame_within(TIMEOUT).unwrap();
+    let part = part.channel(2).unwrap();
+    assert_eq!(part.preamble.points, 100);
+    assert!(close(part.preamble.x_origin, second.x_origin + 100e-6));
+    let few: Vec<f64> = part
+        .points
+        .iter()
+        .map(|&p| part.preamble.volts(p))
+        .collect();
     assert_eq!(few[..], sine[100..200]);
+    assert_eq!(scpi.query_block("WAV:DATA?").unwrap(), part.points);
+    // The preamble of `WAV:PRE?` is still that of the whole.
+    assert_eq!(preamble(&mut scpi).points, 3072);
     assert_eq!(
         scpi.query("WAV:STAR?;WAV:STOP?;WAV:SOUR?").unwrap(),
         "101;200;CHAN2"
@@ -1129,7 +1138,9 @@ fn enable_register_and_capabilities() {
     assert_eq!(code(scpi.command("*ESE -1")), -222);
     assert_eq!(
         scpi.query("SYST:CAP?").unwrap(),
-        "MODEL=2D72,FW=0.1.0,CHAN=2,GEN=AWG,DATA=FRAM;MEAS"
+        "MODEL=2D72,FW=0.1.0,CHAN=2,GEN=AWG,DATA=WAVE;ENV;FRAM;MEAS,CODES=25,TIMEBASE=5e-9..500,\
+         VDIV=0.01;0.02;0.05;0.1;0.2;0.5;1;2;5;10,PROBE=1;10;100;1000,\
+         COUP=DC;AC;GND,BWL=20M,SLOPE=POS;NEG;RFAL,ROLL=MODE;0.1,REM=1,TRIGREC=FIXED"
     );
     let mut without = VirtualScpi::without_generator();
     without.set_quick(true);
@@ -1138,8 +1149,13 @@ fn enable_register_and_capabilities() {
         without
             .query("SYST:CAP?;SYST:AWG:FORC ON;SYST:CAP?")
             .unwrap(),
-        "MODEL=2C72,FW=0.1.0,CHAN=2,GEN=PIN,DATA=FRAM;MEAS;\
-         MODEL=2C72,FW=0.1.0,CHAN=2,GEN=AWG,DATA=FRAM;MEAS"
+        "MODEL=2C72,FW=0.1.0,CHAN=2,GEN=PIN,DATA=WAVE;ENV;FRAM;MEAS,\
+         CODES=25,TIMEBASE=5e-9..500,\
+         VDIV=0.01;0.02;0.05;0.1;0.2;0.5;1;2;5;10,PROBE=1;10;100;1000,\
+         COUP=DC;AC;GND,BWL=20M,SLOPE=POS;NEG;RFAL,ROLL=MODE;0.1,REM=1,TRIGREC=FIXED;\
+         MODEL=2C72,FW=0.1.0,CHAN=2,GEN=AWG,DATA=WAVE;ENV;FRAM;MEAS,CODES=25,TIMEBASE=5e-9..500,\
+         VDIV=0.01;0.02;0.05;0.1;0.2;0.5;1;2;5;10,PROBE=1;10;100;1000,\
+         COUP=DC;AC;GND,BWL=20M,SLOPE=POS;NEG;RFAL,ROLL=MODE;0.1,REM=1,TRIGREC=FIXED"
     );
 }
 
@@ -1277,7 +1293,8 @@ fn frames() {
     scpi.command("STOP").unwrap();
     let held = scpi.query_frame_within(TIMEOUT).unwrap();
     assert_eq!(scpi.query_frame_within(TIMEOUT).unwrap(), held);
-    // `WAV:SNAP` waits for another one while the scope runs.
+    // The query after `WAV:SNAP` waits for another one while the scope
+    // runs.
     scpi.command("RUN").unwrap();
     let sequence = scpi.query_i64("WAV:SEQ?").unwrap();
     scpi.command("WAV:SNAP").unwrap();
@@ -1297,10 +1314,88 @@ fn frames() {
         (Duration::from_millis(1000)..Duration::from_millis(1500)).contains(&took),
         "{took:?}"
     );
-    assert_eq!(code(scpi.command("WAV:SNAP")), -230);
+    // `WAV:SNAP` does not wait itself, the query after it does.
+    scpi.command("WAV:SNAP").unwrap();
+    assert_eq!(code(scpi.query_text("WAV:PRE?")), -230);
     // Stopped, the capture of before is still held.
     scpi.command("STOP").unwrap();
     assert_eq!(scpi.query_frame_within(TIMEOUT).unwrap(), before);
+}
+
+#[test]
+fn fewer_points() {
+    let mut scpi = scope();
+    scpi.command("CHAN2:DISP ON;SING").unwrap();
+    scpi.query("*OPC?").unwrap();
+    assert_eq!(scpi.query("WAV:POIN?;WAV:POIN:MODE?").unwrap(), "0;STR");
+    let whole = scpi.query_frame_within(TIMEOUT).unwrap();
+    let points = &whole.channels[0].points;
+
+    // Without `WAV:POIN` the preamble is that of the whole capture.
+    scpi.command("WAV:SOUR CHAN1;WAV:STAR 101;WAV:STOP 1100")
+        .unwrap();
+    let whole_preamble = scpi.query_text("WAV:PRE?").unwrap();
+    assert!(whole_preamble.starts_with("0,0,3072,1,1.0e-05,"));
+    assert_eq!(scpi.query_block("WAV:DATA?").unwrap(), points[100..1100]);
+
+    // 1000 points as 300 at the most: every fourth.
+    scpi.command("WAV:POIN 300").unwrap();
+    let preamble = scpi.query_text("WAV:PRE?").unwrap();
+    assert!(preamble.starts_with("0,0,250,1,4.0e-05,"), "{preamble}");
+    let every: Vec<u8> = points[100..1100].iter().step_by(4).copied().collect();
+    assert_eq!(scpi.query_block("WAV:DATA?").unwrap(), every);
+    assert_eq!(scpi.query_block("WAV:RAW?").unwrap(), points[100..1100]);
+
+    scpi.command("WAV:POIN:MODE PEAK").unwrap();
+    let pairs = scpi.query_frame_within(TIMEOUT).unwrap();
+    for (pairs, whole) in pairs.channels.iter().zip(&whole.channels) {
+        let buckets = whole.points[100..1100].chunks(4);
+        let lows: Vec<u8> = buckets.clone().map(|b| *b.iter().min().unwrap()).collect();
+        let highs: Vec<u8> = buckets.map(|b| *b.iter().max().unwrap()).collect();
+        assert_eq!((&pairs.points, &pairs.highs), (&lows, &highs));
+        assert!(close(
+            pairs.preamble.x_origin,
+            whole.preamble.x_origin + 100.0 * whole.preamble.x_increment
+        ));
+    }
+    scpi.command("WAV:POIN:MODE MEAN").unwrap();
+    assert_eq!(scpi.query_block("WAV:DATA?").unwrap().len(), 1000);
+    assert!(scpi.query_text("WAV:PRE?").unwrap().starts_with("0,2,250,"));
+
+    // The envelope is of the whole capture, whatever is set.
+    let envelope = crate::scpi::Frame::parse(&scpi.query_block("WAV:ENV?").unwrap()).unwrap();
+    assert_eq!(envelope.sequence, whole.sequence);
+    assert_eq!(envelope.channels[1].preamble.points, 1024);
+    let envelope = crate::scpi::Frame::parse(&scpi.query_block("WAV:ENV? 100").unwrap()).unwrap();
+    assert_eq!(envelope.channels[0].highs.len(), 100);
+
+    assert_eq!(code(scpi.command("WAV:POIN 99")), -222);
+    assert_eq!(code(scpi.command("WAV:POIN 524289")), -222);
+    assert_eq!(code(scpi.command("WAV:POIN:MODE NORM")), -224);
+    assert_eq!(code(scpi.query_block("WAV:ENV? 99")), -222);
+    assert_eq!(scpi.query("WAV:POIN?;WAV:POIN:MODE?").unwrap(), "300;MEAN");
+    // The next program gets every point.
+    scpi.port_mut().reopen();
+    assert_eq!(scpi.query("WAV:POIN?;WAV:POIN:MODE?").unwrap(), "0;STR");
+}
+
+#[test]
+fn the_trigger_in_percent() {
+    let mut scpi = scope();
+    scpi.command("TIM:SCAL 1e-3").unwrap();
+    for (percent, seconds) in [(0.0, 5e-3), (25.0, 2.5e-3), (50.0, 0.0), (100.0, -5e-3)] {
+        scpi.command(&format!("TRIG:POS {percent}")).unwrap();
+        let offset = scpi.query_f64("TIM:OFFS?").unwrap();
+        // To the nearest column, 1/25 of a division.
+        assert!((offset - seconds).abs() <= 2.1e-5, "{percent}: {offset}");
+        let position = scpi.query_f64("TRIG:POS?").unwrap();
+        assert!(close(offset, (0.5 - position / 100.0) * 1e-2));
+    }
+    assert_eq!(code(scpi.command("TRIG:POS 100.1")), -222);
+    assert_eq!(code(scpi.command("TRIG:POS -1")), -222);
+    // `TIM:OFFS` goes further.
+    scpi.command("TIM:OFFS -0.009").unwrap();
+    assert_eq!(scpi.query_f64("TRIG:POS?").unwrap(), 140.0);
 }
 
 #[test]

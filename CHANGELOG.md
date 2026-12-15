@@ -59,6 +59,10 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Lib: `Instrument::dmm_statistics` gives the count, the mean and the
   number of the last reading too, as `DmmStatistics`. Needs firmware from
   `a6e07d3` on.
+- `hantek2xx2_sim` and the virtual device answer `TRIG:POS`, `WAV:POIN`,
+  `WAV:POIN:MODE` and `WAV:ENV?`, and `SYST:CAP?` with what can be set, as
+  the firmware does. `WAV:PRE?` and `WAV:SNAP` are those of OpenOSC, as
+  in the firmware.
 - Lib: `Instrument::set_sample_rate_limit` and
   `ScopeSettings::sample_rate_limit`, and `ACQ:SRAT:LIM` and `WAV:RAW?` in
   the virtual device.
