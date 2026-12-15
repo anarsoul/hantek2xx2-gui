@@ -820,8 +820,21 @@ fn multimeter() {
         .unwrap();
     assert_eq!(
         scpi.query("SYST:DMM:HOLD?;SYST:DMM:REL?;MEAS?").unwrap(),
-        "1;1;0.0e+00"
+        "1;1;7.07e-01"
     );
+    // The difference is that of the next reading, which a hold keeps away.
+    scpi.command("SYST:DMM:HOLD OFF").unwrap();
+    assert_eq!(scpi.query("READ?").unwrap(), "0.0e+00");
+    assert!(
+        scpi.query("SYST:DMM:READ?").unwrap().starts_with("0,"),
+        "not a difference"
+    );
+    // The frame is that of the chip, which does not know of it.
+    assert_eq!(
+        frame_digits(&scpi.query("SYST:DMM:PACK?").unwrap()),
+        (vec![0, 7, 0, 7], 3)
+    );
+    scpi.command("SYST:DMM:HOLD ON").unwrap();
     // A new function ends the hold and the relative mode.
     scpi.command("CONF:VOLT:DC").unwrap();
     assert_eq!(

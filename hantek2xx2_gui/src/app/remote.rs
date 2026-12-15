@@ -712,7 +712,14 @@ impl ScopeApp {
                         "Reading the multimeter stopped before a reading arrived.".to_owned()
                     })));
                 }
-                self.dmm_reading.is_some()
+                // The one there was is told with the new relative mode until
+                // the next comes, the first in the statistics: those began
+                // anew. Not waited for where it is not counted.
+                self.dmm_reading.as_ref().is_some_and(|reading| {
+                    reading.hold
+                        || reading.value().is_none()
+                        || self.dmm_stats.is_none_or(|it| it.count > 0)
+                })
             }
             // A device that has none refuses, and is the scope again.
             Wait::Generator => {

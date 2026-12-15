@@ -45,6 +45,12 @@ of the protocol of Hantek's firmware is left in the library.
   frame has all of the capture already.
 - The statistics of the multimeter are the device's, `SYST:DMM:STAT?`:
   the GUI asks five times a second, the chip sends three readings.
+  After a change of the relative mode the device tells the reading there
+  was, with the new mode, until the next comes: seen on a 2C72.
+  `Hold`, also by the `Run/Stop` key of the device, `Relative`, `Reset`
+  and the statistics were run there, with a battery and a resistor. The
+  firmware counts the readings from before the chip has found its range
+  too, so the minimum and the mean may be wrong until a `Reset`.
 - The worker does not stop the scope, after a single capture neither,
   and does not put back whether it ran: it starts a scope that is
   stopped when the GUI begins to capture, and that is all.
@@ -78,8 +84,7 @@ of the protocol of Hantek's firmware is left in the library.
 
 What is to come:
 
-1. On a device: `Hold`, `Relative` and the statistics of the multimeter.
-2. The menu next to `Connect` with two oscilloscopes, with one that
+1. The menu next to `Connect` with two oscilloscopes, with one that
    has no serial number, and on Windows and macOS: it was run on Linux
    with one 2C72, on the virtual device and on `hantek2xx2_sim`.
 

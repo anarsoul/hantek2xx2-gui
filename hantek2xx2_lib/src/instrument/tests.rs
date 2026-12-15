@@ -269,7 +269,8 @@ fn multimeter() {
     meter.set_dmm_hold(false).unwrap();
     meter.set_dmm_relative(true).unwrap();
     assert!(meter.dmm_relative().unwrap());
-    assert_eq!(meter.dmm_value().unwrap(), Some(0.0));
+    // The next reading is the first that is a difference.
+    assert_eq!(meter.dmm_next_value().unwrap(), Some(0.0));
     meter.set_dmm_relative(false).unwrap();
 
     // Nothing between the leads.

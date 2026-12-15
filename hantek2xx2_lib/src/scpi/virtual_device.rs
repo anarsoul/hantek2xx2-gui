@@ -399,6 +399,10 @@ struct Meter {
     /// was when it was turned on. That one never changes here, so the
     /// difference is 0.
     relative: bool,
+    /// The readings there were when the relative mode was changed last, and
+    /// whether the last of them is a difference: it stays as it is until
+    /// the next one comes. Seen on a device.
+    changed: (u32, bool),
 }
 
 impl Meter {
@@ -450,8 +454,29 @@ impl Meter {
         self.since = now;
         self.hold = None;
         self.relative = false;
+        self.changed = (0, false);
         self.skipped = 0;
         self.uncounted = 0;
+    }
+
+    /// Whether the last reading is a difference.
+    fn is_difference(&self, now: Instant) -> bool {
+        let (before, was) = self.changed;
+        if self.taken(now) > before {
+            self.relative
+        } else {
+            was
+        }
+    }
+
+    /// Turns the relative mode on or off, which starts the statistics anew.
+    fn set_relative(&mut self, now: Instant, relative: bool) {
+        // The readings before and after are not to be compared.
+        if self.relative != relative {
+            self.changed = (self.taken(now), self.is_difference(now));
+            self.relative = relative;
+            self.uncounted = self.taken(now);
+        }
     }
 
     /// The reading as it is shown, if there is one: `None` inside for
@@ -459,7 +484,7 @@ impl Meter {
     fn reading(&self, now: Instant) -> Option<Option<(i32, i32)>> {
         (self.taken(now) > 0).then(|| {
             let (value, exponent) = self.function.value()?;
-            Some((if self.relative { 0 } else { value }, exponent))
+            Some((if self.is_difference(now) { 0 } else { value }, exponent))
         })
     }
 
@@ -502,8 +527,7 @@ impl Meter {
         let segments: [u8; 4] = match digits {
             None => [0, SEGMENTS[0], SEGMENTS_L, 0],
             Some(digits) => {
-                let shown = if self.relative { 0 } else { digits };
-                [1000, 100, 10, 1].map(|place| SEGMENTS[usize::from(shown / place % 10)])
+                [1000, 100, 10, 1].map(|place| SEGMENTS[usize::from(digits / place % 10)])
             }
         };
         for (n, segments) in segments.into_iter().enumerate() {
@@ -890,6 +914,7 @@ impl VirtualScpi {
                 before: 0,
                 uncounted: 0,
                 relative: false,
+                changed: (0, false),
             },
             interleave: [None; 2],
         }
@@ -1576,7 +1601,7 @@ impl VirtualScpi {
                 let function = self.meter.function;
                 let shown = function.display();
                 let digits = match shown.digits {
-                    Some(_) if self.meter.relative => "0".to_string(),
+                    Some(_) if self.meter.is_difference(now) => "0".to_string(),
                     Some(digits) => digits.to_string(),
                     None => "OL".to_string(),
                 };
@@ -2143,11 +2168,7 @@ impl VirtualScpi {
                 if relative && !matches!(self.meter.reading(now), Some(Some(_))) {
                     return Err(NO_DATA);
                 }
-                // The readings before and after are not to be compared.
-                if self.meter.relative != relative {
-                    self.meter.relative = relative;
-                    self.meter.uncounted = self.meter.taken(now);
-                }
+                self.meter.set_relative(now, relative);
                 Ok(None)
             }
             (Cmd::Relative, true) => flag(self.meter.relative),
