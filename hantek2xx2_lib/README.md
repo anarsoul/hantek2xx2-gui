@@ -9,7 +9,7 @@ oscilloscopes (2C42, 2C72, 2D42, 2D72) with the open firmware
 ```rust
 use hantek2xx2_lib::instrument::{Instrument, Sweep};
 
-// The first device that is found by its USB IDs. `Some("/dev/ttyACM0")`
+// The first device that is found over USB. `Some("/dev/ttyACM0")`
 // or `Some("COM3")` names the serial port instead.
 let mut scope = Instrument::open(None)?;
 println!("{} {}", scope.identity().model, scope.identity().firmware);

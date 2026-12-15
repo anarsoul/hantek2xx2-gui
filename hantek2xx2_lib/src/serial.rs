@@ -6,8 +6,13 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-/// The USB IDs of the firmware: a test number of pid.codes, which will
-/// change before a release of the firmware.
+/// The USB manufacturer string of the firmware, by which its devices are
+/// known: it stays the same when the USB IDs change.
+pub const USB_MANUFACTURER: &str = "hantek2xx2-fw";
+/// The USB IDs of the firmware: a test number of pid.codes, which other
+/// devices may have too and which will change before a release of the
+/// firmware. They tell a device only where its manufacturer string is not
+/// known.
 pub const USB_VENDOR_ID: u16 = 0x1209;
 pub const USB_PRODUCT_ID: u16 = 0x0001;
 
@@ -43,7 +48,9 @@ pub enum SerialError {
     List { message: String },
 }
 
-/// A serial port that is a device with the firmware, by its USB IDs.
+/// A serial port that is a device with the firmware, by its USB
+/// manufacturer string, or by its USB IDs on Windows, which does not tell
+/// that string.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortInfo {
     /// What it is opened by: `/dev/ttyACM0`, `COM3`.
@@ -68,6 +75,15 @@ fn model_of(product: &str) -> Option<String> {
     known.then(|| model.to_string())
 }
 
+/// Whether a USB device has the firmware. `manufacturer` is its
+/// manufacturer string, `None` if that is not known.
+fn has_firmware(ids: (u16, u16), manufacturer: Option<&str>) -> bool {
+    match manufacturer {
+        Some(manufacturer) => manufacturer == USB_MANUFACTURER,
+        None => ids == (USB_VENDOR_ID, USB_PRODUCT_ID),
+    }
+}
+
 /// The ports that are devices with the firmware.
 pub fn ports() -> Result<Vec<PortInfo>, SerialError> {
     let all = serialport::available_ports().map_err(|error| SerialError::List {
@@ -77,7 +93,11 @@ pub fn ports() -> Result<Vec<PortInfo>, SerialError> {
         .into_iter()
         .filter_map(|port| match port.port_type {
             serialport::SerialPortType::UsbPort(usb)
-                if (usb.vid, usb.pid) == (USB_VENDOR_ID, USB_PRODUCT_ID) =>
+                if has_firmware(
+                    (usb.vid, usb.pid),
+                    // Windows gives the maker of its driver for it.
+                    usb.manufacturer.as_deref().filter(|_| !cfg!(windows)),
+                ) =>
             {
                 Some(PortInfo {
                     path: port.port_name,
@@ -172,6 +192,18 @@ impl Write for SerialPort {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firmware_by_the_manufacturer_string() {
+        let ids = (USB_VENDOR_ID, USB_PRODUCT_ID);
+        assert!(has_firmware(ids, Some("hantek2xx2-fw")));
+        // The IDs will change, and others may have those of now.
+        assert!(has_firmware((0x1209, 0x4853), Some("hantek2xx2-fw")));
+        assert!(!has_firmware(ids, Some("Generic")));
+        // Where the string is not known there are only the IDs.
+        assert!(has_firmware(ids, None));
+        assert!(!has_firmware((0x0483, 0x5740), None));
+    }
 
     #[test]
     fn model_of_the_product_string() {

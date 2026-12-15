@@ -503,7 +503,7 @@ pub struct Instrument<T> {
 
 impl Instrument<SerialPort> {
     /// Opens the device at the serial port `path`, or without one the
-    /// first that is found by its USB IDs.
+    /// first that is found.
     pub fn open(path: Option<&str>) -> Result<Self> {
         let port = match path {
             Some(path) => SerialPort::open(path)?,

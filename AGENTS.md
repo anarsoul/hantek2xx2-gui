@@ -125,10 +125,12 @@ A cargo workspace of three crates, edition 2024, all of the same version.
   from 100 ms/div on and the roll, read four times a second, the number
   of the capture, the auto set.
 - `serial.rs`: the serial port, `SerialPort`, and `ports`, which finds
-  the devices by their USB IDs. The only place where the `serialport`
+  the devices by the manufacturer string of the firmware, and on Windows,
+  which does not tell it, by their USB IDs. The only place where the `serialport`
   crate is used: the library shows only its own types, so that what is
   underneath can be changed without changing the API. It is built without
-  libudev, which it does not need to tell the USB IDs of a port. It sets
+  libudev, which it does not need to tell the USB IDs and strings of a
+  port. It sets
   DTR, by which the firmware knows that a program has the port.
 - `instrument.rs`: `Instrument`, the device: `open` (serial port),
   `open_virtual`, `connect` (TCP), then a method for each thing the
@@ -227,13 +229,15 @@ it leaves a question open: the firmware is young and the code is what
 answers. What matters most for this program:
 
 - The device is a CDC ACM serial port, `1209:0001` (a test number of
-  pid.codes, which will change before a release of the firmware: keep it in
-  one place). No driver is needed, and the baud rate does not matter.
+  pid.codes, which other devices may have and which will change before a
+  release of the firmware: keep it in one place). Its manufacturer string,
+  `hantek2xx2-fw`, will stay: that is what tells the firmware. No driver
+  is needed, and the baud rate does not matter.
 - The USB device descriptor has the model as the product string,
   `Hantek 2C72`, and the serial number of the device as its serial
   number string, none if the device has none: `serial::ports` tells
-  both without opening a port. Windows gives the name of its driver for
-  the product string.
+  both without opening a port. Windows gives the name and the maker of
+  its driver for the product and the manufacturer string.
 - A line ends with LF, has 128 characters at the most, and `;` between its
   commands, each written in full. The replies of a line come in one line.
 - Numbers come back in s, V and Hz, as `1.0e-03`. A query that fails

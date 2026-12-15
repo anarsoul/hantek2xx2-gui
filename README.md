@@ -41,7 +41,9 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed.
 
 The scope with the open firmware is a USB serial port (CDC ACM,
 `1209:0001`). Current operating systems need no driver for it: the port
-appears as `/dev/ttyACM0` on Linux and as a COM port on Windows.
+appears as `/dev/ttyACM0` on Linux and as a COM port on Windows. The
+program recognizes the scope by its USB manufacturer string,
+`hantek2xx2-fw`, and on Windows by the USB IDs.
 
 > **The USB port is not isolated from the inputs.** The probe ground is
 > connected to the computer's ground through the cable. Do not measure a

@@ -57,6 +57,10 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   user needs access to serial ports: the group `uucp` or `dialout`.
 - The virtual device is a scope with the open firmware: 500 mV/div and a
   trigger level of 1 V after it is connected.
+- On Linux and macOS a scope is recognized by the USB manufacturer string
+  of the firmware, `hantek2xx2-fw`, and no longer by the USB IDs, which
+  other devices may have. Windows does not report the string, and the IDs
+  are used there.
 - The `Settings` window shows the version of the device's firmware.
 - At 100 ms/div and slower the trace is drawn while the device captures
   it, in place of a count of the seconds until the capture is complete.
