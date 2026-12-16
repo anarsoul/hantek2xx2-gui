@@ -113,6 +113,21 @@ What is to come:
 2. The menu next to `Connect` with two oscilloscopes, with one that
    has no serial number, and on Windows and macOS: it was run on Linux
    with one 2C72, on the virtual device and on `hantek2xx2_sim`.
+3. No setting is to be written that the user did not make. Now a failed
+   read is taken for a device that does not tell: if `scope_settings`
+   fails on connecting, `sync` sends all the settings the window has
+   (`diff(None)`), and a failed read of the generator or of the test
+   signal sends those of the window too. A failed read is to leave them
+   unknown, to be read again, with nothing sent until they are known.
+4. The MCP tools `single` and `auto` answer as done when the scope has
+   stopped or `Auto` is over, after an error of the device too: the error
+   is then only in the state they answer. They are to answer with the
+   error. And a test of a batch of settings of which the second fails:
+   the readback after it should bring the window back to the device.
+5. Later, if at all: the transitions of the connection and the capture out
+   of `ScopeApp`, to be tested without a window; the emulator of OpenOSC in
+   one job of the CI, at a pinned commit, which fails without it. The
+   number of channels in `Capabilities` comes with the ZT702S (item 1).
 
 ## Layout
 
