@@ -222,7 +222,7 @@ fn multimeter() {
     let mut meter = device(true);
     assert_eq!(code(meter.dmm_reading()), -230);
     meter.set_mode(Mode::Multimeter).unwrap();
-    for &function in DmmFunction::ALL {
+    for &function in meter.capabilities().dmm_functions {
         meter.set_dmm_function(function).unwrap();
         assert_eq!(meter.dmm_function().unwrap(), function);
     }
@@ -236,6 +236,8 @@ fn multimeter() {
             digits: Some(1250),
             negative: false,
             decimals: 1,
+            places: 4,
+            leading_zeros: true,
             prefix: -3,
             unit: "V".to_string(),
             flags: vec!["DC".to_string(), "AUTO".to_string()],

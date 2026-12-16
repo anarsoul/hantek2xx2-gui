@@ -297,12 +297,16 @@ pub enum DmmMode {
     AcMa,
     DcMa,
     DcMv,
+    /// OpenOSC only.
+    AcMv,
     DcV,
     AcV,
     Capacitance,
     Resistance,
     Continuity,
     Diode,
+    /// OpenOSC only, and chosen at the device.
+    Temperature,
 }
 
 impl DmmMode {
@@ -337,12 +341,14 @@ impl DmmMode {
             Self::AcMa => DmmFunction::AcMilliamperes,
             Self::DcMa => DmmFunction::DcMilliamperes,
             Self::DcMv => DmmFunction::DcMillivolts,
+            Self::AcMv => DmmFunction::AcMillivolts,
             Self::DcV => DmmFunction::DcVolts,
             Self::AcV => DmmFunction::AcVolts,
             Self::Capacitance => DmmFunction::Capacitance,
             Self::Resistance => DmmFunction::Resistance,
             Self::Continuity => DmmFunction::Continuity,
             Self::Diode => DmmFunction::Diode,
+            Self::Temperature => DmmFunction::Temperature,
         }
     }
 
@@ -353,12 +359,14 @@ impl DmmMode {
             DmmFunction::AcMilliamperes => Self::AcMa,
             DmmFunction::DcMilliamperes => Self::DcMa,
             DmmFunction::DcMillivolts => Self::DcMv,
+            DmmFunction::AcMillivolts => Self::AcMv,
             DmmFunction::DcVolts => Self::DcV,
             DmmFunction::AcVolts => Self::AcV,
             DmmFunction::Capacitance => Self::Capacitance,
             DmmFunction::Resistance => Self::Resistance,
             DmmFunction::Continuity => Self::Continuity,
             DmmFunction::Diode => Self::Diode,
+            DmmFunction::Temperature => Self::Temperature,
         }
     }
 }

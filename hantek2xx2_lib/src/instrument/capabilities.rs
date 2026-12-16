@@ -1,6 +1,6 @@
 //! What a device can be set to, for a program to offer that and no more.
 
-use super::{Coupling, Firmware, Slope, openosc};
+use super::{Coupling, DmmFunction, Firmware, Slope, openosc};
 
 /// What the scope of a device has. The steps are those that the device
 /// takes: hantek2xx2-fw sets another value to the nearest, OpenOSC refuses
@@ -45,6 +45,9 @@ pub struct Capabilities {
     /// device. One that has either may still be without them here.
     pub multimeter: bool,
     pub generator: bool,
+    /// The functions of the multimeter that can be set from here. The
+    /// device may be in another that was chosen at it.
+    pub dmm_functions: &'static [DmmFunction],
 }
 
 impl Capabilities {
@@ -79,6 +82,19 @@ const HANTEK2XX2: Capabilities = Capabilities {
     sample_rate_limit: true,
     multimeter: true,
     generator: true,
+    dmm_functions: &[
+        DmmFunction::DcVolts,
+        DmmFunction::AcVolts,
+        DmmFunction::DcMillivolts,
+        DmmFunction::DcAmperes,
+        DmmFunction::AcAmperes,
+        DmmFunction::DcMilliamperes,
+        DmmFunction::AcMilliamperes,
+        DmmFunction::Resistance,
+        DmmFunction::Continuity,
+        DmmFunction::Diode,
+        DmmFunction::Capacitance,
+    ],
 };
 
 const OPENOSC: Capabilities = Capabilities {
@@ -103,4 +119,20 @@ const OPENOSC: Capabilities = Capabilities {
     sample_rate_limit: false,
     multimeter: false,
     generator: false,
+    // The temperature is refused from a program: it is chosen at the
+    // device, where the thermocouple is set too.
+    dmm_functions: &[
+        DmmFunction::DcVolts,
+        DmmFunction::AcVolts,
+        DmmFunction::DcMillivolts,
+        DmmFunction::AcMillivolts,
+        DmmFunction::DcAmperes,
+        DmmFunction::AcAmperes,
+        DmmFunction::DcMilliamperes,
+        DmmFunction::AcMilliamperes,
+        DmmFunction::Resistance,
+        DmmFunction::Continuity,
+        DmmFunction::Diode,
+        DmmFunction::Capacitance,
+    ],
 };

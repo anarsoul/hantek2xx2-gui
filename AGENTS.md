@@ -161,7 +161,9 @@ A cargo workspace of three crates, edition 2024, all of the same version.
 - `instrument/openosc.rs`, `instrument/capabilities.rs`: what is different
   with OpenOSC, the firmware of the ZOYI ZT703S and ZT706S, of which
   hantek2xx2-fw took its commands and frames, and what each of the two can
-  be set to. The scope only. `Instrument` asks `*IDN?` and `SYST:CAP?`
+  be set to. The scope and, in `instrument/openosc/meter.rs`, the
+  multimeter, whose commands but `SYST:DMM:...` have `DMM:` in front in
+  the parallel mode. `Instrument` asks `*IDN?` and `SYST:CAP?`
   which it is. There a line of queries has a line for each reply
   (`scpi::Replies`), `WAV:SEQ?` keeps a capture, so `ACQ:FRAM?` is asked,
   a record has up to 512K samples, of which the part on the screen is

@@ -476,6 +476,21 @@ impl ScopeApp {
                     .to_owned(),
             );
         }
+        if let Some(mode) = dmm_mode
+            && !self.settings.can.dmm_functions.contains(&mode.function())
+        {
+            let names: Vec<&str> = DMM_MODES
+                .iter()
+                .filter(|(mode, _)| self.settings.can.dmm_functions.contains(&mode.function()))
+                .map(|(_, name)| *name)
+                .collect();
+            return Err(format!(
+                "multimeter_mode `{}` cannot be set on this device. Select it on the device, \
+                 or choose one of: {}.",
+                name_of(&mode, &DMM_MODES),
+                names.join(", ")
+            ));
+        }
 
         let mut dmm_actions: Vec<Action> = Vec::new();
         if let Some(value) = map.get("multimeter") {
@@ -1049,18 +1064,20 @@ const FUNCTIONS: [(DeviceFunction, &str); 3] = [
     (DeviceFunction::AWG, "generator"),
 ];
 
-const DMM_MODES: [(DmmMode, &str); 11] = [
+const DMM_MODES: [(DmmMode, &str); 13] = [
     (DmmMode::AcA, "ac_a"),
     (DmmMode::DcA, "dc_a"),
     (DmmMode::AcMa, "ac_ma"),
     (DmmMode::DcMa, "dc_ma"),
     (DmmMode::DcMv, "dc_mv"),
+    (DmmMode::AcMv, "ac_mv"),
     (DmmMode::DcV, "dc_v"),
     (DmmMode::AcV, "ac_v"),
     (DmmMode::Capacitance, "capacitance"),
     (DmmMode::Resistance, "resistance"),
     (DmmMode::Continuity, "continuity"),
     (DmmMode::Diode, "diode"),
+    (DmmMode::Temperature, "temperature"),
 ];
 
 fn name_of<T: PartialEq>(value: &T, all: &[(T, &'static str)]) -> &'static str {
@@ -1471,12 +1488,16 @@ fn tools() -> Value {
                         "additionalProperties": {"type": ["string", "number", "boolean"]},
                     },
                     "multimeter_mode": {
-                        "enum": ["ac_a", "dc_a", "ac_ma", "dc_ma", "dc_mv", "dc_v", "ac_v",
-                            "capacitance", "resistance", "continuity", "diode"],
+                        "enum": ["ac_a", "dc_a", "ac_ma", "dc_ma", "dc_mv", "ac_mv", "dc_v",
+                            "ac_v", "capacitance", "resistance", "continuity", "diode",
+                            "temperature"],
                         "description": "What the multimeter measures. Needs the function \
                             `multimeter`, set before or in the same call. Connect the test \
                             leads to the sockets for that mode. With `acquire` mode `run`, \
-                            `get_state` shows the reading once it is in the new mode.",
+                            `get_state` shows the reading once it is in the new mode. \
+                            `ac_mv` is available with OpenOSC only. `temperature` is only \
+                            reported: select it on the device, which also sets the \
+                            thermocouple type.",
                     },
                     "multimeter": {
                         "type": "object",

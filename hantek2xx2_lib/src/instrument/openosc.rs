@@ -1,9 +1,11 @@
 //! What is different with OpenOSC: what `SYST:CAP?` and `ACQ:SETT?` tell,
-//! and which part of a record is read.
+//! which part of a record is read, and the multimeter.
 //!
 //! From `src/scpi` of the firmware, version 0.23.28, and tried on the
 //! emulator that `tests.rs` names, which runs that code of 0.23.10. Nothing
 //! of it was seen on a device.
+
+pub(super) mod meter;
 
 use super::{
     ChannelSettings, Coupling, Fields, Result, ScopeSettings, Slope, Sweep, TimeMode, TriggerState,

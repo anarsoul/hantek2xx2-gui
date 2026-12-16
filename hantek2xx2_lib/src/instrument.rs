@@ -2,9 +2,9 @@
 //! be asked of it and told to it, in volts, seconds and hertz.
 //!
 //! A ZOYI ZT703S or ZT706S with OpenOSC is one too, as far as its scope
-//! goes: see [`Firmware`] and [`Capabilities`]. What it does not have it
-//! refuses, with an error of its own. Its multimeter and its generator are
-//! not for the methods here yet.
+//! and its multimeter go: see [`Firmware`] and [`Capabilities`]. What it
+//! does not have it refuses, with an error of its own. Its generator is not
+//! for the methods here yet.
 //!
 //! [`Instrument`] sits on [`Scpi`], which sits on a serial port, on the
 //! virtual device or on a TCP connection to a simulated one. It keeps no
@@ -22,7 +22,9 @@ use thiserror::Error;
 
 pub use capabilities::Capabilities;
 
-use crate::scpi::{Frame, FrameChannel, Preamble, Replies, Scpi, ScpiError, VirtualScpi};
+use crate::scpi::{
+    DeviceError, Frame, FrameChannel, Preamble, Replies, Scpi, ScpiError, VirtualScpi,
+};
 use crate::serial::{SerialError, SerialPort};
 
 /// What every reply but the slow ones comes within.
@@ -31,6 +33,9 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 const AUTO_SET_TIMEOUT: Duration = Duration::from_secs(8);
 /// A function of the multimeter takes up to 2 s, and so does the mode.
 const MODE_TIMEOUT: Duration = Duration::from_secs(5);
+/// OpenOSC holds the line that sets a function of the multimeter until
+/// the meter shows it, 8 s at the most.
+const OPENOSC_DMM_TIMEOUT: Duration = Duration::from_secs(10);
 /// `READ?` waits 2 s for a reading at the most.
 const READING_TIMEOUT: Duration = Duration::from_secs(4);
 /// `WAV:FRAM?` waits for the time a capture takes and this long, and the
@@ -48,6 +53,8 @@ pub const DEPTH: usize = 3072;
 const OUT_OF_RANGE: i32 = -222;
 /// What `MEAS?` answers for a reading over the range.
 const OVER_RANGE: f64 = 9.0e37;
+/// The error of the device for a reading that is not there.
+const NO_DATA: i32 = -230;
 
 #[derive(Error, Debug)]
 pub enum InstrumentError {
@@ -302,6 +309,10 @@ words! {
         AcAmperes => "CURR:AC",
         DcMilliamperes => "MCUR:DC",
         AcMilliamperes => "MCUR:AC",
+        /// OpenOSC only.
+        AcMillivolts => "MVOL:AC",
+        /// OpenOSC only, and chosen at the device.
+        Temperature => "TEMP",
     }
 }
 words! {
@@ -389,7 +400,12 @@ pub struct DmmReading {
     pub decimals: u32,
     /// The power of ten of the prefix of the unit: -3 for m, 6 for M.
     pub prefix: i32,
-    /// `V`, `A`, `Ohm`, `F`, `Hz`, `%` or empty.
+    /// How many digits the screen has: 4, with OpenOSC 5.
+    pub places: u32,
+    /// The screen shows the zeros before the first other digit: hantek2xx2-fw
+    /// does, OpenOSC does not.
+    pub leading_zeros: bool,
+    /// `V`, `A`, `Ohm`, `F`, `Hz`, `%`, `°C` or empty.
     pub unit: String,
     /// `DC`, `AC`, `AUTO`, `HOLD`, `REL`, `DIOD`, `CONT`, `BAT`.
     pub flags: Vec<String>,
@@ -403,8 +419,8 @@ pub struct DmmStatistics {
     /// Of the readings that were counted, in V, A, ohm or F; `None` if
     /// there are none.
     pub values: Option<DmmExtremes>,
-    /// The number of the last reading, which is another for every new one
-    /// and stands while the reading is held.
+    /// The number of the last reading, which is another for every new one.
+    /// It stands while the reading is held, with OpenOSC not.
     pub sequence: u32,
 }
 
@@ -465,6 +481,8 @@ impl DmmReading {
             digits,
             negative,
             decimals,
+            places: 4,
+            leading_zeros: true,
             prefix,
             unit,
             flags,
@@ -475,7 +493,14 @@ impl DmmReading {
     /// over the range.
     pub fn value(&self) -> Option<f64> {
         let digits = f64::from(self.digits?);
-        let value = digits * 10f64.powi(self.prefix - self.decimals as i32);
+        // Divided, for 5012 with three decimals to be 5.012 and not a bit
+        // more.
+        let power = self.prefix - self.decimals as i32;
+        let value = if power < 0 {
+            digits / 10f64.powi(-power)
+        } else {
+            digits * 10f64.powi(power)
+        };
         Some(if self.negative { -value } else { value })
     }
 
@@ -560,6 +585,8 @@ pub struct Instrument<T> {
     /// The last frame of OpenOSC was of a record that rolls and is not as
     /// long as the screen yet.
     partial: bool,
+    /// The multimeter of OpenOSC.
+    meter: Option<openosc::meter::Meter>,
 }
 
 impl Instrument<SerialPort> {
@@ -623,6 +650,7 @@ impl<T: Read + Write> Instrument<T> {
         scpi.send("")?;
         scpi.discard_input(QUIET)?;
         let idn = scpi.query("*IDN?")?;
+        let mut meter = None;
         let identity = match Identity::parse(&idn) {
             Some(identity) => identity,
             None if idn.starts_with("OpenOSC,") => {
@@ -635,6 +663,8 @@ impl<T: Read + Write> Instrument<T> {
                     let model = format!("the {} with its one channel", identity.model);
                     return Err(InstrumentError::NotSupported(model));
                 }
+                let counts = openosc::capability(&capabilities, "DMM");
+                meter = Some(openosc::meter::Meter::of(counts));
                 identity
             }
             None => return Err(InstrumentError::NotThisFirmware { idn }),
@@ -648,6 +678,7 @@ impl<T: Read + Write> Instrument<T> {
             stale: false,
             window: None,
             partial: false,
+            meter,
         };
         // OpenOSC as a multimeter has no scope to ask, and is asked before
         // a frame.
@@ -1189,34 +1220,77 @@ impl<T: Read + Write> Instrument<T> {
 
     // The multimeter.
 
+    /// What the multimeter measures. With OpenOSC the error -230 before
+    /// the meter has sent a reading.
     pub fn dmm_function(&mut self) -> Result<DmmFunction> {
+        if self.is_openosc() {
+            // `FUNC?` there tells mV as V and mA as A.
+            let reply = self.ask(|scpi| scpi.query_text("SYST:DMM:RES?"))?;
+            return match openosc::meter::function(&reply) {
+                Some(Some(function)) => Ok(function),
+                Some(None) => Err(ScpiError::Device(DeviceError {
+                    code: NO_DATA,
+                    message: "No reading of the multimeter yet".to_string(),
+                })
+                .into()),
+                None => Err(ScpiError::Unexpected { reply }.into()),
+            };
+        }
         self.query_word("FUNC?", DmmFunction::parse)
     }
 
-    /// Selects a function. In the mode of the scope it is set when the
-    /// multimeter is selected.
+    /// Selects a function: one of [`Capabilities::dmm_functions`]. In the
+    /// mode of the scope it is set when the multimeter is selected.
     pub fn set_dmm_function(&mut self, function: DmmFunction) -> Result<()> {
-        self.command_within(&format!("CONF:{}", function.word()), MODE_TIMEOUT)
+        let line = format!("{}CONF:{}", self.dmm_prefix(), function.word());
+        let timeout = if self.is_openosc() {
+            OPENOSC_DMM_TIMEOUT
+        } else {
+            MODE_TIMEOUT
+        };
+        self.command_within(&line, timeout)
     }
 
     /// The last reading as the screen shows it. The error -230 of the
     /// device if there is none: in another mode, or just after the
     /// function changed.
     pub fn dmm_reading(&mut self) -> Result<DmmReading> {
+        if let Some(meter) = self.meter {
+            let reply = self.query_line(openosc::meter::READING)?;
+            return openosc::meter::reading(meter, &reply)
+                .ok_or_else(|| ScpiError::Unexpected { reply }.into());
+        }
         self.query_word("SYST:DMM:READ?", DmmReading::parse)
     }
 
-    /// The last reading in V, A, ohm or F; `None` over the range.
+    /// The last reading in V, A, ohm, F or °C; `None` over the range.
     pub fn dmm_value(&mut self) -> Result<Option<f64>> {
-        let value = self.query_number("MEAS?")?;
-        Ok((value < OVER_RANGE).then_some(value))
+        let value = self.query_number(&format!("{}MEAS?", self.dmm_prefix()))?;
+        Ok((value < self.over_range()).then_some(value))
+    }
+
+    /// What `MEAS?` and `READ?` answer for a reading over the range.
+    fn over_range(&self) -> f64 {
+        if self.is_openosc() {
+            openosc::meter::OVERLOAD
+        } else {
+            OVER_RANGE
+        }
+    }
+
+    /// What the commands of the multimeter that are not `SYST:DMM:...`
+    /// begin with: OpenOSC, which [`Self::set_mode`] has in its parallel
+    /// mode, takes them so in whatever mode it is.
+    fn dmm_prefix(&self) -> &'static str {
+        if self.is_openosc() { "DMM:" } else { "" }
     }
 
     /// Waits for the next reading, 2 s at the most, and gives it as
     /// [`Self::dmm_value`] does.
     pub fn dmm_next_value(&mut self) -> Result<Option<f64>> {
+        let line = format!("{}READ?", self.dmm_prefix());
         let value = self.ask(|scpi| {
-            let reply = scpi.query_within("READ?", READING_TIMEOUT)?;
+            let reply = scpi.query_within(&line, READING_TIMEOUT)?;
             match reply.trim() {
                 "NAN" => Err(match scpi.next_error()? {
                     Some(error) => ScpiError::Device(error),
@@ -1227,7 +1301,7 @@ impl<T: Read + Write> Instrument<T> {
                     .map_err(|_| ScpiError::Unexpected { reply }),
             }
         })?;
-        Ok((value < OVER_RANGE).then_some(value))
+        Ok((value < self.over_range()).then_some(value))
     }
 
     pub fn dmm_hold(&mut self) -> Result<bool> {

@@ -209,6 +209,8 @@ mod tests {
                 digits,
                 negative: flags.contains("NEG"),
                 decimals,
+                places: 4,
+                leading_zeros: true,
                 prefix,
                 unit: unit.to_string(),
                 flags: flags.split_whitespace().map(str::to_string).collect(),

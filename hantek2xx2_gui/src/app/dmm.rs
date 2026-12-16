@@ -19,12 +19,14 @@ fn dmm_mode_label(mode: DmmMode) -> &'static str {
         DmmMode::AcMa => "AC mA",
         DmmMode::DcMa => "DC mA",
         DmmMode::DcMv => "DC mV",
+        DmmMode::AcMv => "AC mV",
         DmmMode::DcV => "DC V",
         DmmMode::AcV => "AC V",
         DmmMode::Capacitance => "Capacitance",
         DmmMode::Resistance => "Resistance",
         DmmMode::Continuity => "Continuity",
         DmmMode::Diode => "Diode",
+        DmmMode::Temperature => "Temperature",
     }
 }
 
@@ -60,7 +62,9 @@ impl ScopeApp {
     pub(super) fn dmm_view(&mut self, ui: &mut egui::Ui) {
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
-            for mode in DmmMode::my_iter() {
+            // Others than these the device may be in, set on it.
+            let can = self.settings.can.dmm_functions;
+            for mode in DmmMode::my_iter().filter(|mode| can.contains(&mode.function())) {
                 if ui
                     .selectable_value(&mut self.dmm_mode, mode, dmm_mode_label(mode))
                     .clicked()

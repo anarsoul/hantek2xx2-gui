@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
 use hantek2xx2_lib::instrument::{
-    Coupling, Firmware, Instrument, InstrumentError, Mode, Slope, Sweep, TimeMode, TriggerState,
+    Coupling, DmmFunction, DmmReading, Firmware, Instrument, InstrumentError, Mode, Slope, Sweep,
+    TimeMode, TriggerState,
 };
 use hantek2xx2_lib::scpi::{Frame, ScpiError};
 
@@ -358,4 +359,122 @@ fn another_mode_keeps_the_connection() {
     // The remote mode is not for a program to change there.
     scope.set_remote(true).unwrap();
     assert!(!scope.remote().unwrap());
+}
+
+/// The reading of the multimeter, once there is one of `function`: there
+/// is none before the meter has sent its first.
+fn reading_of(meter: &mut Instrument<TcpStream>, function: DmmFunction) -> DmmReading {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match meter.dmm_function() {
+            Ok(now) if now == function => return meter.dmm_reading().unwrap(),
+            Ok(_) => {}
+            Err(error) if error.code() == Some(-230) => {}
+            Err(error) => panic!("{error}"),
+        }
+        assert!(Instant::now() < deadline, "no reading of {function:?}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Waits up to 5 s for `what` to be true.
+fn eventually(
+    meter: &mut Instrument<TcpStream>,
+    what: impl Fn(&mut Instrument<TcpStream>) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !what(meter) {
+        assert!(Instant::now() < deadline, "not in time");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The emulator measures 5.0123 V DC, 4712 ohm and 1 uF, with a noise of
+/// 2e-4 of the value.
+#[test]
+fn multimeter() {
+    let Some(emulator) = Emulator::start() else {
+        return;
+    };
+    let mut meter = emulator.connect();
+    meter.set_mode(Mode::Multimeter).unwrap();
+
+    let volts = reading_of(&mut meter, DmmFunction::DcVolts);
+    assert!((volts.value().unwrap() - 5.0123).abs() < 3e-3, "{volts:?}");
+    // The ZT703S counts to 25000, the ZT706S to 66000.
+    let decimals = if meter.identity().model == "ZT706S" {
+        4
+    } else {
+        3
+    };
+    assert_eq!(
+        (volts.decimals, volts.places, volts.unit.as_str()),
+        (decimals, 5, "V")
+    );
+    assert!(volts.has("DC") && volts.has("AUTO"));
+    assert!((meter.dmm_value().unwrap().unwrap() - 5.0123).abs() < 3e-3);
+
+    // A function is set when the meter shows it.
+    meter.set_dmm_function(DmmFunction::Resistance).unwrap();
+    assert_eq!(meter.dmm_function().unwrap(), DmmFunction::Resistance);
+    let ohms = reading_of(&mut meter, DmmFunction::Resistance);
+    assert!((ohms.value().unwrap() - 4712.0).abs() < 3.0, "{ohms:?}");
+    assert_eq!((ohms.prefix, ohms.unit.as_str()), (3, "Ohm"));
+    meter.set_dmm_function(DmmFunction::Capacitance).unwrap();
+    let farads = reading_of(&mut meter, DmmFunction::Capacitance);
+    // In the range of nF or of uF: the meter finds its range.
+    assert!((farads.value().unwrap() - 1e-6).abs() < 1e-8, "{farads:?}");
+    assert_eq!(farads.unit, "F");
+    // `FUNC?` tells mV AC as V AC: the function is not asked so.
+    meter.set_dmm_function(DmmFunction::AcMillivolts).unwrap();
+    assert_eq!(meter.dmm_function().unwrap(), DmmFunction::AcMillivolts);
+    // The temperature is chosen at the device.
+    assert_eq!(
+        meter
+            .set_dmm_function(DmmFunction::Temperature)
+            .unwrap_err()
+            .code(),
+        Some(-221)
+    );
+
+    meter.set_dmm_function(DmmFunction::DcVolts).unwrap();
+    reading_of(&mut meter, DmmFunction::DcVolts);
+    // The meter tells hold and relative with its next reading.
+    meter.set_dmm_hold(true).unwrap();
+    eventually(&mut meter, |meter| meter.dmm_hold().unwrap());
+    assert!(meter.dmm_reading().unwrap().has("HOLD"));
+    // The readings go on, and are not counted.
+    let held = meter.dmm_statistics().unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    let later = meter.dmm_statistics().unwrap();
+    assert!(later.sequence > held.sequence);
+    assert_eq!(later.count, held.count);
+    meter.set_dmm_hold(false).unwrap();
+    eventually(&mut meter, |meter| !meter.dmm_hold().unwrap());
+
+    meter.set_dmm_relative(true).unwrap();
+    eventually(&mut meter, |meter| meter.dmm_relative().unwrap());
+    eventually(&mut meter, |meter| meter.dmm_reading().unwrap().has("REL"));
+    let relative = meter.dmm_reading().unwrap();
+    assert!(relative.value().unwrap().abs() < 3e-3, "{relative:?}");
+    meter.set_dmm_relative(false).unwrap();
+    eventually(&mut meter, |meter| !meter.dmm_relative().unwrap());
+
+    meter.reset_dmm_statistics().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let statistics = loop {
+        let statistics = meter.dmm_statistics().unwrap();
+        if statistics.count >= 2 {
+            break statistics;
+        }
+        assert!(Instant::now() < deadline, "no statistics");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let values = statistics.values.unwrap();
+    assert!(values.min <= values.mean && values.mean <= values.max);
+    assert!((values.mean - 5.0123).abs() < 3e-3, "{statistics:?}");
+
+    meter.set_mode(Mode::Scope).unwrap();
+    meter.frame().unwrap();
+    assert!(meter.errors().unwrap().is_empty());
 }
