@@ -1509,3 +1509,18 @@ fn highest_sample_rate() {
     scpi.command("CHAN2:DISP ON").unwrap();
     assert!(near(rate(&mut scpi, "5ns"), 5e8 / 13.0));
 }
+
+#[test]
+fn lost_reply() {
+    let mut scpi = scope();
+    scpi.set_timeout(Duration::from_millis(100));
+    scpi.port_mut().set_read_timeout(Duration::from_millis(10));
+    scpi.port_mut().lose_reply("TIM:SCAL");
+    assert!(matches!(
+        scpi.query("TIM:SCAL 1e-3;TIM:SCAL?"),
+        Err(ScpiError::Timeout)
+    ));
+    // The line was executed, and the next reply is lost no more.
+    assert_eq!(scpi.query_f64("TIM:SCAL?").unwrap(), 1e-3);
+    assert_eq!(scpi.query_f64("TIM:SCAL?").unwrap(), 1e-3);
+}

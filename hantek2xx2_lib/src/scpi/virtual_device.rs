@@ -862,6 +862,10 @@ pub struct VirtualScpi {
     units: VecDeque<Option<String>>,
     /// A reply was written for the line that is executed.
     replied: bool,
+    /// Of each line in `units`, whether its reply is to be lost.
+    losing: VecDeque<bool>,
+    /// What a line has in it whose reply is to be lost, once each.
+    lose: Vec<String>,
     waiting: Option<(Wait, Then, bool)>,
     /// What is there to be read.
     replies: VecDeque<u8>,
@@ -928,6 +932,8 @@ impl VirtualScpi {
             too_long: false,
             units: VecDeque::new(),
             replied: false,
+            losing: VecDeque::new(),
+            lose: Vec::new(),
             waiting: None,
             replies: VecDeque::new(),
             read_timeout: READ_TIMEOUT,
@@ -986,6 +992,14 @@ impl VirtualScpi {
         self.quick = quick;
     }
 
+    /// Loses the reply of the next line that has `text` in it, as a
+    /// serial line may: the line is executed, but nothing of what it
+    /// answers is read, and the program waiting for it times out. For
+    /// tests of what a program does then.
+    pub fn lose_reply(&mut self, text: &str) {
+        self.lose.push(text.to_string());
+    }
+
     /// How long a read waits for a reply that is not there yet.
     pub fn set_read_timeout(&mut self, timeout: Duration) {
         self.read_timeout = timeout;
@@ -1018,6 +1032,7 @@ impl VirtualScpi {
         self.line.clear();
         self.too_long = false;
         self.units.clear();
+        self.losing.clear();
         self.waiting = None;
         self.replies.clear();
         self.replied = false;
@@ -1093,6 +1108,10 @@ impl VirtualScpi {
 
     /// Writes a reply: after a `;` if it is not the first of its line.
     fn answer(&mut self, reply: &[u8]) {
+        if self.losing.front() == Some(&true) {
+            self.replied = false;
+            return;
+        }
         if self.replied {
             self.replies.push_back(b';');
         }
@@ -2557,6 +2576,7 @@ impl VirtualScpi {
                         self.replies.push_back(b'\n');
                     }
                     self.replied = false;
+                    self.losing.pop_front();
                 }
                 None => return None,
             }
@@ -2583,6 +2603,14 @@ impl VirtualScpi {
         }
         if self.units.len() != before {
             self.units.push_back(None);
+            let lost = self
+                .lose
+                .iter()
+                .position(|lose| text.contains(lose.as_str()));
+            if let Some(lost) = lost {
+                self.lose.remove(lost);
+            }
+            self.losing.push_back(lost.is_some());
         }
     }
 }
