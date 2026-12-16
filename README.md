@@ -67,4 +67,6 @@ This program is derived from
 license, the GPL version 3: see [LICENSE](LICENSE). hanteker is a Rust port
 of the C application at https://github.com/lucaoli/Hantek.
 
-For developers and their agents: [AGENTS.md](AGENTS.md).
+For developers and their agents: [AGENTS.md](AGENTS.md), with how the
+program is built in [ARCHITECTURE.md](ARCHITECTURE.md) and what is to come
+in [PLAN.md](PLAN.md).
