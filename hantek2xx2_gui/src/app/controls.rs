@@ -277,7 +277,21 @@ impl ScopeApp {
                 ui.horizontal(|ui| {
                     for ch in 1..=NUM_CHANNELS {
                         let text = RichText::new(format!("CH{}", ch)).color(CHANNEL_COLORS[ch - 1]);
-                        ui.selectable_value(&mut settings.trigger_source, ch, text);
+                        let selected = settings.trigger_source == ch;
+                        // The device refuses a channel that is off. While
+                        // the source is off it triggers on the other one,
+                        // and goes back when the source is turned on.
+                        let on = settings.channels[ch - 1].enabled;
+                        let button = egui::Button::new(text).selected(selected);
+                        if ui
+                            .add_enabled(on || selected, button)
+                            .on_disabled_hover_text(format!(
+                                "CH{ch} is off. Turn it on to trigger on it."
+                            ))
+                            .clicked()
+                        {
+                            settings.trigger_source = ch;
+                        }
                     }
                 });
                 ui.end_row();

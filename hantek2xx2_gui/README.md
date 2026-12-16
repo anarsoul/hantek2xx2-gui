@@ -234,6 +234,11 @@ Double-clicking a marker centres it. Hovering over or dragging a marker
 shows its value: a channel's position in divisions and in volts, or the
 trigger level in volts of its source channel.
 
+`Source` under `Trigger` offers only a channel that is on. While the
+source channel is off, the scope triggers on the other channel and
+`Source` shows that one; when the channel is turned on again, the trigger
+goes back to it.
+
 `Level` under `Trigger` is in volts of the trigger source channel, and
 accepts typed values such as `1.5` or `500 mV`. Its range is the screen
 at that channel's scale and position. When the source channel is moved or

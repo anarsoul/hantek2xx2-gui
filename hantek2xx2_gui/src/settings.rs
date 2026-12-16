@@ -537,7 +537,13 @@ impl Settings {
         }
         if changed!(trigger_source) {
             let v = self.trigger_source as u8;
-            actions.push(Box::new(move |d| d.set_trigger_source(v)));
+            actions.push(Box::new(move |d| match d.set_trigger_source(v) {
+                // A channel that is off, as a preset may have it: the
+                // device triggers on the other, and what is read back
+                // tells so.
+                Err(error) if error.code() == Some(SETTINGS_CONFLICT) => Ok(()),
+                other => other,
+            }));
         }
         if changed!(trigger_slope) {
             let v = self.trigger_slope.library();
@@ -1017,6 +1023,25 @@ mod tests {
             );
             applied = next;
         }
+    }
+
+    /// A preset that triggers on a channel that is off: the device
+    /// refuses it and triggers on the other, and that is no failure.
+    #[test]
+    fn trigger_source_that_is_off() {
+        let mut device = Device::virtual_any();
+        let mut applied = Settings::default();
+        applied.apply(&device.scope_settings().unwrap());
+        assert!(!applied.channels[1].enabled);
+        let preset = Settings {
+            trigger_source: 2,
+            ..applied.clone()
+        };
+        for action in preset.diff(Some(&applied)) {
+            action(&mut device).unwrap();
+        }
+        assert_eq!(device.scope_settings().unwrap().trigger.source, 1);
+        assert!(device.errors().unwrap().is_empty());
     }
 
     #[test]

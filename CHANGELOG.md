@@ -143,6 +143,10 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `WAV:STAR` or `WAV:STOP` on the scope. Before, every capture was shown
   as incomplete then, and `Single` did not end. Run on the virtual device
   only.
+- `Source` under `Trigger` no longer offers a channel that is off. A
+  preset that triggers on such a channel no longer stops the capture with
+  `Settings conflict (-221)`: the scope triggers on the other channel.
+  Run on the virtual device only.
 
 ### Removed
 
