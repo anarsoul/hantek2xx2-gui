@@ -395,6 +395,11 @@ impl ScopeApp {
         if self.auto_setting {
             return Err("Auto is running on the device. Wait for it to finish.".to_owned());
         }
+        if self.applied.is_none() {
+            return Err(
+                "The device has not reported its settings yet. Retry in a moment.".to_owned(),
+            );
+        }
         let function = match map.get("function") {
             Some(value) => Some(choice(value, "function", &FUNCTIONS)?),
             None => None,
@@ -830,7 +835,8 @@ impl ScopeApp {
                 state["captures_per_s"] = json!(round(self.rate as f64, 1));
             }
         }
-        if self.settings.function == DeviceFunction::Scope {
+        // Until the device has told them, those of the window are not its.
+        if self.settings.function == DeviceFunction::Scope && self.applied.is_some() {
             state["settings"] = Value::Object(self.settings_json());
         }
         if self.settings.function == DeviceFunction::DMM {
@@ -1436,7 +1442,8 @@ fn tools() -> Value {
             "name": "get_state",
             "description": "Returns whether a device is connected and which one, its \
                 function, whether it is capturing and the number of captures so far, all \
-                scope settings by name, the multimeter reading, the virtual device's signals, \
+                scope settings by name once the device has reported them, the multimeter \
+                reading, the virtual device's signals, \
                 and the last error. While no device is connected, `ports` lists the serial \
                 ports of the oscilloscopes found over USB, with the serial number and the \
                 model where the port reports them.",

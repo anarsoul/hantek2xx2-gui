@@ -74,6 +74,11 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- When the settings of the scope, of the generator or of the test signal
+  cannot be read from the device, the program no longer sends its own in
+  their place. It reads them again every second, and its controls stay
+  disabled until it has them; the MCP tool `set` answers with an error
+  meanwhile, and `get_state` leaves out what is not known.
 - The trigger level keeps its voltage when its source channel is moved or
   its scale changes: its marker moves with the trace, up to the edge of
   the screen. The firmware does the same from now on, and so does the

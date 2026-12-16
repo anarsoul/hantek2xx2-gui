@@ -202,6 +202,10 @@ pub enum Command {
     Sync,
     /// Have the device find its settings by itself, as its Auto key does.
     AutoSet,
+    /// Lose the reply of the next line to the virtual device that has
+    /// this in it, as a serial line may.
+    #[cfg(test)]
+    LoseReply(&'static str),
 }
 
 pub struct Capture {
@@ -221,7 +225,8 @@ pub struct Capture {
 pub type Applied = u64;
 
 pub enum Event {
-    /// Device name, its current scope settings if they could be read,
+    /// Device name, its current scope settings if they could be read (if
+    /// not, they are read again, and [`Event::Settings`] brings them),
     /// whether it has a generator if it tells, and what it is connected
     /// through: the serial port or the address, nothing for the virtual
     /// device. Last what the device has to set.
@@ -244,11 +249,11 @@ pub enum Event {
     /// The function the device is in, read along with the settings.
     Function(DeviceFunction, Applied),
     /// The generator settings, read while the device is switched to the
-    /// generator. `None` if the device does not tell them.
-    Awg(Option<GeneratorSettings>, Applied),
+    /// generator. Not sent while they cannot be read.
+    Awg(GeneratorSettings, Applied),
     /// The square that a device without a generator puts out instead.
-    /// `None` if the device does not tell it.
-    TestSignal(Option<TestSignal>, Applied),
+    /// Not sent while it cannot be read.
+    TestSignal(TestSignal, Applied),
     /// The device refused to switch to this function: it does not have it.
     FunctionUnavailable(DeviceFunction),
     Capture(Capture),
@@ -380,6 +385,23 @@ impl DeviceHandle {
     }
 }
 
+/// Settings that could not be read. The window does not know them then,
+/// and sends nothing of them until they are read: a read that failed,
+/// as one that timed out, is no reason to change what the device is set
+/// to.
+#[derive(Default)]
+struct Unread {
+    scope: bool,
+    generator: bool,
+    test_signal: bool,
+}
+
+impl Unread {
+    fn any(&self) -> bool {
+        self.scope || self.generator || self.test_signal
+    }
+}
+
 struct Worker {
     rx: Receiver<Command>,
     tx: Sender<Event>,
@@ -395,6 +417,11 @@ struct Worker {
     acquire: AcquireMode,
     /// Settings were changed and not read back yet.
     readback_pending: bool,
+    /// What could not be read and is to be read again.
+    unread: Unread,
+    /// The replies the next virtual device is to lose.
+    #[cfg(test)]
+    lose: Vec<&'static str>,
     /// [`Event::Waiting`] was sent, and no capture since.
     told_waiting: bool,
     /// When the last capture came, or when it was begun to wait for one.
@@ -487,6 +514,9 @@ impl Worker {
             sequence: None,
             acquire: AcquireMode::Stop,
             readback_pending: false,
+            unread: Unread::default(),
+            #[cfg(test)]
+            lose: Vec::new(),
             told_waiting: false,
             capture_at: Instant::now(),
             applied: 0,
@@ -570,6 +600,18 @@ impl Worker {
                     }
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
+            } else if self.unread.any() {
+                // Until then the window shows nothing to change: that is
+                // need enough for the key the device throws away.
+                let wait = self.next_poll.saturating_duration_since(Instant::now());
+                match self.rx.recv_timeout(wait) {
+                    Ok(command) => Some(command),
+                    Err(RecvTimeoutError::Timeout) => {
+                        self.readback_pending = true;
+                        None
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
             } else {
                 // Not a word to the device without need: it throws away the
                 // first key pressed on it after every command.
@@ -584,9 +626,10 @@ impl Worker {
                 Some(command) => self.handle(command),
                 // Once per burst of changes, not once per change.
                 None if self.readback_pending => self.readback(),
-                // The keys of this one work while it captures.
+                // The keys of this one work while it captures; of another
+                // only what could not be read is to be read.
                 None if self.acquiring()
-                    && self.can().keys_while_capturing
+                    && (self.can().keys_while_capturing || self.unread.any())
                     && Instant::now() >= self.next_poll =>
                 {
                     self.readback()
@@ -624,6 +667,13 @@ impl Worker {
         match command {
             // Ends the thread before it gets here.
             Command::Quit => {}
+            #[cfg(test)]
+            Command::LoseReply(text) => {
+                match self.device.as_mut().and_then(Device::virtual_device) {
+                    Some(virtual_device) => virtual_device.lose_reply(text),
+                    None => self.lose.push(text),
+                }
+            }
             Command::Signal(channel, signal) => {
                 let Some(kept) = self.signals.get_mut(channel) else {
                     return;
@@ -759,6 +809,10 @@ impl Worker {
                     for (channel, signal) in self.signals.into_iter().enumerate() {
                         virtual_device.set_signal(channel + 1, signal);
                     }
+                    #[cfg(test)]
+                    for text in self.lose.drain(..) {
+                        virtual_device.lose_reply(text);
+                    }
                 }
                 ("Virtual", String::new(), device)
             }
@@ -798,6 +852,10 @@ impl Worker {
                 None
             }
         };
+        self.unread = Unread {
+            scope: settings.is_none(),
+            ..Unread::default()
+        };
         let identity = device.identity();
         // Not told of one that the generator is not supported of: it is not
         // without one, and has no test signal in place of it.
@@ -830,6 +888,7 @@ impl Worker {
         };
         match device.scope_settings() {
             Ok(settings) => {
+                self.unread.scope = false;
                 if let Ok(function) = function
                     && has_function(can, &function)
                 {
@@ -837,13 +896,20 @@ impl Worker {
                 }
                 self.emit(Event::Settings(settings, self.applied));
             }
+            // Told once: it is tried again.
+            Err(error) if self.unread.scope && !is_gone(&error) => {
+                debug!("can not read the device settings: {}", error);
+            }
             Err(error) => return self.fail(error),
         }
+        // Not to be read in another function.
+        self.unread.generator = false;
         match awg {
-            Some(Ok(awg)) => self.emit(Event::Awg(Some(awg), self.applied)),
+            Some(Ok(awg)) => self.emit(Event::Awg(awg, self.applied)),
+            Some(Err(error)) if is_gone(&error) => return self.fail(error),
             Some(Err(error)) => {
                 debug!("can not read the generator: {}", error);
-                self.emit(Event::Awg(None, self.applied));
+                self.unread.generator = true;
             }
             None => {}
         }
@@ -862,10 +928,12 @@ impl Worker {
             frequency_hz: frequency.round() as u32,
             duty: duty.round() as u8,
         });
-        if let Err(error) = &read {
-            debug!("can not read the test signal: {}", error);
+        self.unread.test_signal = read.is_err();
+        match read {
+            Ok(read) => self.emit(Event::TestSignal(read, self.applied)),
+            Err(error) if is_gone(&error) => self.fail(error),
+            Err(error) => debug!("can not read the test signal: {}", error),
         }
-        self.emit(Event::TestSignal(read.ok(), self.applied));
     }
 
     fn read_dmm(&mut self) {
@@ -911,6 +979,7 @@ impl Worker {
         self.dmm = false;
         self.has_generator = None;
         self.readback_pending = false;
+        self.unread = Unread::default();
         if self.acquire != AcquireMode::Stop
             && let Err(error) = self.end_acquiring()
         {
@@ -1084,6 +1153,36 @@ mod tests {
             "the worker did not send what was waited for, but {} events, {captures} captures",
             events.len()
         );
+    }
+
+    /// A read that fails on connecting leaves the settings unknown, and
+    /// they are read again without being asked for.
+    #[test]
+    fn settings_read_again() {
+        let handle = DeviceHandle::spawn(egui::Context::default());
+        handle.send(Command::LoseReply("CHAN1:DISP?"));
+        handle.send(Command::Connect(Target::Virtual));
+        let events = events_until(&handle, |event| matches!(event, Event::Connected(..)));
+        assert!(matches!(events.last(), Some(Event::Connected(_, None, ..))));
+        let events = events_until(&handle, |event| matches!(event, Event::Settings(..)));
+        assert!(!events.iter().any(|event| matches!(event, Event::Error(_))));
+    }
+
+    /// The same of the generator: nothing comes of it until it is read.
+    #[test]
+    fn generator_read_again() {
+        let (handle, _) = virtual_scope();
+        handle.send(Command::LoseReply("SOUR:FUNC?"));
+        handle.send(Command::Apply(vec![Box::new(|device| {
+            device.set_mode(Mode::Generator)
+        })]));
+        let events = events_until(&handle, |event| matches!(event, Event::Awg(..)));
+        // The first readback lost it, so a second is needed.
+        let readbacks = events
+            .iter()
+            .filter(|event| matches!(event, Event::Settings(..)))
+            .count();
+        assert_eq!(readbacks, 2);
     }
 
     #[test]

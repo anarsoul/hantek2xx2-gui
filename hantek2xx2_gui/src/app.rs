@@ -552,7 +552,7 @@ impl ScopeApp {
                     self.link = Link::Connected(info);
                     self.through = through;
                     // Show what the device is set to. If that is not known,
-                    // make the device match what is shown instead.
+                    // nothing is sent until it is: see `sync`.
                     self.unavailable.clear();
                     self.has_generator = has_generator;
                     self.test_signal_applied = None;
@@ -613,30 +613,28 @@ impl ScopeApp {
                     // As with the settings: not while a change is on its way.
                     if self.device.is_current(applied) {
                         self.settings.function = function;
-                        self.applied = Some(self.settings.clone());
+                        // The settings that come next make them known.
+                        if self.applied.is_some() {
+                            self.applied = Some(self.settings.clone());
+                        }
                     }
                 }
-                Event::Awg(read, applied) => match (read, &self.awg_applied) {
-                    (Some(read), None) => {
+                Event::Awg(read, applied) => match &self.awg_applied {
+                    None => {
                         self.awg = AwgSettings::from_readback(&read);
                         self.awg_applied = Some(self.awg.clone());
                         self.awg_output = Some(read.output);
                     }
                     // Not while a change made here is still on its way.
-                    (Some(read), Some(_)) if self.device.is_current(applied) => {
+                    Some(_) if self.device.is_current(applied) => {
                         self.awg.follow(&read);
                         self.awg_applied = Some(self.awg.clone());
                         self.awg_output = Some(read.output);
                     }
-                    // The device does not tell: make it match what is shown.
-                    (None, None) => {
-                        self.device.send(Command::Apply(self.awg.diff(None)));
-                        self.awg_applied = Some(self.awg.clone());
-                    }
-                    _ => {}
+                    Some(_) => {}
                 },
                 // Not while a change made here is still on its way.
-                Event::TestSignal(Some(read), applied) => {
+                Event::TestSignal(read, applied) => {
                     if self.test_signal_applied.is_none() || self.device.is_current(applied) {
                         // As far as the controls go: what they would
                         // bring within would be sent to the device as a
@@ -651,18 +649,6 @@ impl ScopeApp {
                         self.test_signal_applied = Some(read);
                     }
                 }
-                // The device does not tell: make it match what is shown.
-                Event::TestSignal(None, _) => {
-                    if self.test_signal_applied.is_none() {
-                        let signal = self.test_signal;
-                        let actions: Vec<Action> = vec![
-                            Box::new(move |d| d.set_frequency(f64::from(signal.frequency_hz))),
-                            Box::new(move |d| d.set_duty_cycle(f64::from(signal.duty))),
-                        ];
-                        self.device.send(Command::Apply(actions));
-                        self.test_signal_applied = Some(signal);
-                    }
-                }
                 Event::FunctionUnavailable(function) => {
                     self.unavailable.push(function.clone());
                     self.error = Some(format!(
@@ -675,7 +661,12 @@ impl ScopeApp {
                     // controls or as a consequence of a change made here:
                     // moving a channel moves its trigger level along. Not
                     // while a change made here is still on its way, though.
-                    if self.device.is_current(applied) {
+                    if self.applied.is_none() {
+                        // The first that could be read: whatever was
+                        // changed in the window meanwhile was not sent.
+                        self.settings.apply(&raw);
+                        self.applied = Some(self.settings.clone());
+                    } else if self.device.is_current(applied) {
                         self.settings.follow(&raw);
                         self.applied = Some(self.settings.clone());
                     }
@@ -772,28 +763,27 @@ impl ScopeApp {
         if !self.connected() {
             return;
         }
-
+        // Until the device has told its settings there is nothing to
+        // compare with: to send all of them would change what the user
+        // did not change.
         if let Some(applied) = &self.applied {
             self.settings.carry_trigger_level(applied);
-        }
-        let actions = self.settings.diff(self.applied.as_ref());
-        if !actions.is_empty() {
+            let actions = self.settings.diff(Some(applied));
             let rescales =
-                self.applied.as_ref().is_some_and(|applied| {
-                    applied.time_scale != self.settings.time_scale
-                        || applied.channels.iter().zip(&self.settings.channels).any(
-                            |(applied, now)| {
-                                applied.scale != now.scale || applied.probe != now.probe
-                            },
-                        )
-                });
-            self.device.send(Command::Apply(actions));
-            if rescales {
-                self.rescaled_at = self.device.applies();
+                applied.time_scale != self.settings.time_scale
+                    || applied.channels.iter().zip(&self.settings.channels).any(
+                        |(applied, now)| applied.scale != now.scale || applied.probe != now.probe,
+                    );
+            let changed = *applied != self.settings;
+            if !actions.is_empty() {
+                self.device.send(Command::Apply(actions));
+                if rescales {
+                    self.rescaled_at = self.device.applies();
+                }
             }
-        }
-        if self.applied.as_ref() != Some(&self.settings) {
-            self.applied = Some(self.settings.clone());
+            if changed {
+                self.applied = Some(self.settings.clone());
+            }
         }
 
         if self.settings.function == DeviceFunction::AWG
@@ -1322,6 +1312,10 @@ impl ScopeApp {
                 "Plug in a Hantek 2xx2 handheld oscilloscope and press Connect. To try the \
                  program without one, choose Virtual device in the menu next to Connect.",
             );
+            return;
+        }
+        if self.applied.is_none() {
+            ui.weak("Reading the settings from the device.");
             return;
         }
         let stopped = self.mode == AcquireMode::Stop;
@@ -2379,10 +2373,14 @@ impl eframe::App for ScopeApp {
                 .resizable(false)
                 .exact_size(300.0)
                 .show(ui, |ui| {
-                    // Nothing gets through to the device while it is busy.
-                    ui.add_enabled_ui(!self.auto_setting, |ui| match self.settings.function {
-                        DeviceFunction::AWG => self.awg_controls(ui),
-                        _ => self.controls(ui),
+                    // Nothing gets through to the device while it is busy,
+                    // nor before it has told its settings.
+                    let known = self.applied.is_some() || !self.connected();
+                    ui.add_enabled_ui(!self.auto_setting && known, |ui| {
+                        match self.settings.function {
+                            DeviceFunction::AWG => self.awg_controls(ui),
+                            _ => self.controls(ui),
+                        }
                     });
                 });
         }

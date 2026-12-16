@@ -607,7 +607,7 @@ window answers nothing.
 
 | Tool | Description |
 | --- | --- |
-| `get_state` | The device, its function, whether it is capturing, the settings by name, the last error; without a device, the serial ports of the oscilloscopes found |
+| `get_state` | The device, its function, whether it is capturing, the settings by name once the device has reported them, the last error; without a device, the serial ports of the oscilloscopes found |
 | `connect`, `disconnect` | Connect to the first oscilloscope found, with `serial_number` or `port` to a certain one, with `address` to a network address, or with `virtual` to the virtual device; disconnect |
 | `set` | The function, scope settings by their preset names, the multimeter mode, the multimeter's hold and relative mode, the generator or the test signal, the signals of the virtual device |
 | `acquire` | `run`, `stop`, `single`, or `auto` like the device's Auto key |
