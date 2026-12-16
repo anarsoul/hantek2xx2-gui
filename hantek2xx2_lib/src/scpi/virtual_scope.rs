@@ -106,10 +106,6 @@ pub(crate) mod timebase {
     /// Below 1 us/div one channel that is on alone is sampled twice as
     /// fast.
     pub(crate) const INTERLEAVED_BELOW: u8 = 7;
-    /// The first of the time bases whose clock is not the fastest:
-    /// 500 ns/div. With the limit of the sample rate the faster ones have
-    /// its clock.
-    pub(crate) const FAST_BELOW: u8 = 6;
 
     fn index(index: u8) -> usize {
         (index as usize).min(COUNT - 1)
@@ -121,7 +117,9 @@ pub(crate) mod timebase {
         [1, 2, 5][step % 3] * 10u64.pow(step as u32 / 3)
     }
 
-    fn clock(timebase: u8) -> u64 {
+    /// What the 500 MHz clock is divided by, less one, for each half of
+    /// the ADC.
+    pub(crate) fn clock(timebase: u8) -> u64 {
         match index(timebase) {
             0..6 => 3,
             6..10 => 4,
@@ -139,9 +137,10 @@ pub(crate) mod timebase {
         }
     }
 
-    /// Time from one sample of a channel to the next in ps.
-    pub(crate) fn sample_period(timebase: u8, interleaved: bool) -> u64 {
-        let period = 2000 * (clock(timebase) + 1) * (divider(timebase) + 1);
+    /// Time from one sample of a channel to the next in ps with the two
+    /// dividers of the clock; half of it with the interleaved sampling.
+    pub(crate) fn period(clock: u64, divider: u64, interleaved: bool) -> u64 {
+        let period = 2000 * (clock + 1) * (divider + 1);
         if interleaved { period / 2 } else { period }
     }
 }
@@ -230,6 +229,45 @@ pub(crate) enum State {
     Roll,
 }
 
+/// How fast each half of the ADC may be clocked, by the grades of the
+/// AD9288, as the firmware's `RateLimit`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RateLimit {
+    /// No limit: 125 MSa/s for each half below 500 ns/div.
+    Off,
+    /// 100 MSa/s for each half: 200 MSa/s with one channel.
+    Grade100,
+    /// 71.4 MSa/s for each half (500 MHz / 7): 142.9 MSa/s.
+    Grade80,
+    /// 38.5 MSa/s for each half (500 MHz / 13): 76.9 MSa/s.
+    Grade40,
+}
+
+impl RateLimit {
+    /// The fastest first.
+    pub(crate) const ALL: [Self; 4] = [Self::Off, Self::Grade100, Self::Grade80, Self::Grade40];
+
+    /// The least that the 500 MHz clock is divided by, both dividers
+    /// together, for a half of the ADC.
+    const fn least_division(self) -> u64 {
+        match self {
+            Self::Off => 1,
+            Self::Grade100 => 5,
+            Self::Grade80 => 7,
+            Self::Grade40 => 13,
+        }
+    }
+
+    /// The highest sample rate with one channel, in Sa/s: 250 MSa/s
+    /// without a limit, the fastest time base.
+    pub(crate) const fn max_rate(self) -> i64 {
+        match self {
+            Self::Off => 250_000_000,
+            _ => 1_000_000_000 / self.least_division() as i64,
+        }
+    }
+}
+
 /// What can be set of the scope.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Settings {
@@ -237,9 +275,8 @@ pub(crate) struct Settings {
     /// Time base, as `timebase` counts them: 16 is 1 ms/div.
     pub timebase: u8,
     pub roll: bool,
-    /// The sample rate is limited to 200 MSa/s with one channel on and
-    /// to 100 MSa/s with two, where it is 250 MSa/s and 125 MSa/s.
-    pub rate_limit: bool,
+    /// How fast each half of the ADC may be clocked.
+    pub rate_limit: RateLimit,
     pub xy: bool,
     pub trigger: Trigger,
     /// Where the trigger is on the screen, in columns right of the
@@ -272,7 +309,7 @@ impl Settings {
         ],
         timebase: timebase::START,
         roll: false,
-        rate_limit: true,
+        rate_limit: RateLimit::Grade100,
         xy: false,
         trigger: Trigger {
             source: 0,
@@ -337,15 +374,25 @@ impl Settings {
         !self.channels.iter().all(|c| c.on) && self.timebase < timebase::INTERLEAVED_BELOW
     }
 
+    /// The two dividers of the clock: those of the time base, or, where
+    /// they would clock a half of the ADC faster than `rate_limit` lets
+    /// it, the divider of the limit and no second one, as the firmware's
+    /// `Settings::clock`.
+    pub(crate) fn clock(&self) -> (u64, u64) {
+        let clock = timebase::clock(self.timebase);
+        let divider = timebase::divider(self.timebase);
+        let least = self.rate_limit.least_division();
+        if (clock + 1) * (divider + 1) < least {
+            (least - 1, 0)
+        } else {
+            (clock, divider)
+        }
+    }
+
     /// Time from one sample of a channel to the next in ps.
     pub(crate) fn sample_period(&self) -> u64 {
-        // The time base whose clock the ADC has.
-        let clock = if self.rate_limit {
-            self.timebase.max(timebase::FAST_BELOW)
-        } else {
-            self.timebase
-        };
-        timebase::sample_period(clock, self.interleaved())
+        let (clock, divider) = self.clock();
+        timebase::period(clock, divider, self.interleaved())
     }
 
     fn sample_secs(&self) -> f64 {
@@ -971,7 +1018,7 @@ impl Scope {
     fn edge_before(&mut self, settings: &Settings) -> f64 {
         let both = settings.channels.iter().all(|c| c.on);
         let per_pair = if both { 1.0 } else { 2.0 };
-        let delay = 1.0 / (timebase::divider(settings.timebase) + 1) as f64;
+        let delay = 1.0 / (settings.clock().1 + 1) as f64;
         delay + per_pair * self.uniform()
     }
 

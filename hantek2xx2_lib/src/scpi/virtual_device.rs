@@ -28,8 +28,8 @@ use super::virtual_measure::{Measured, measure};
 use super::virtual_reduce::{Mode, Reduction};
 use super::virtual_scope::{
     Capture, Coupling, DEPTH, Generator, Input, LEVEL_LIMIT, MIDDLE, Output, POSITION_LIMIT,
-    PROBES, Parameter, SCALE_MV, SCALES, Scope, Settings, Slope, State, Sweep, TEST_PARAMETERS,
-    VERTICAL_LIMIT, Wave, timebase,
+    PROBES, Parameter, RateLimit, SCALE_MV, SCALES, Scope, Settings, Slope, State, Sweep,
+    TEST_PARAMETERS, VERTICAL_LIMIT, Wave, timebase,
 };
 use crate::models::VirtualSignal;
 
@@ -52,7 +52,14 @@ const READ_WAIT: Duration = Duration::from_secs(2);
 /// What the firmware takes its time for.
 const FUNCTION_TIME: Duration = Duration::from_millis(500);
 const AUTO_SET_TIME: Duration = Duration::from_millis(1500);
-const ZERO_TIME: Duration = Duration::from_secs(10);
+/// The zero calibration: a pass of one channel alone, with the halves of
+/// the ADC measured at each sample rate, and one of both channels. With
+/// one channel on, one of each, 26 s on a 2C72; how the 26 s divide
+/// between the two is a guess.
+const ZERO_ALONE_TIME: Duration = Duration::from_secs(19);
+const ZERO_BOTH_TIME: Duration = Duration::from_secs(7);
+/// The sample rates that the halves of the ADC are measured at.
+const RATES: usize = RateLimit::ALL.len();
 const SCREEN_TIME: Duration = Duration::from_secs(1);
 /// The screen: pixels, and the header of the BMP file it is sent as.
 const SCREEN: (u32, u32) = (320, 240);
@@ -585,6 +592,7 @@ enum Cmd {
     SampleRate,
     Depth,
     RateLimit,
+    MaxRate,
     RawData,
     Roll,
     TimeMode,
@@ -648,7 +656,7 @@ enum Cmd {
 /// The headers, in the order of the firmware: the first that fits is
 /// taken. The capitals are the short form; `#` is where the number of a
 /// channel goes.
-const COMMANDS: [(&str, Cmd); 118] = [
+const COMMANDS: [(&str, Cmd); 119] = [
     ("*IDN", Cmd::Idn),
     ("*RST", Cmd::Rst),
     ("*CLS", Cmd::Cls),
@@ -683,6 +691,7 @@ const COMMANDS: [(&str, Cmd); 118] = [
     ("TRIGger:POSition", Cmd::TriggerPosition),
     ("ACQuire:SRATe", Cmd::SampleRate),
     ("ACQuire:SRATe:LIMit", Cmd::RateLimit),
+    ("ACQuire:SRATe:MAXimum", Cmd::MaxRate),
     ("ACQuire:MDEPth", Cmd::Depth),
     ("ACQuire:ROLL", Cmd::Roll),
     ("TIMebase:MODE", Cmd::TimeMode),
@@ -897,8 +906,11 @@ pub struct VirtualScpi {
     generator_mode: bool,
     meter: Meter,
     /// What the zero calibration found of the interleaved sampling, in
-    /// tenths of a count: for each channel, at 250 MS/s and 200 MS/s.
-    interleave: [Option<[[i16; 2]; 2]>; 2],
+    /// tenths of a count: for each channel, what is added to the even and
+    /// to the odd samples at each sample rate of `RateLimit::ALL`. The
+    /// firmware keeps them by V/div as well; here they are the same at
+    /// every V/div, the halves of the virtual ADC being alike.
+    interleave: [Option<[[i16; 2]; RATES]>; 2],
 }
 
 impl Default for VirtualScpi {
@@ -1801,12 +1813,35 @@ impl VirtualScpi {
             (Cmd::RateLimit, false) => {
                 let on = on_off(value()?)?;
                 self.set_scope(now, None, |new| {
-                    new.rate_limit = on;
+                    new.rate_limit = if on {
+                        RateLimit::Grade100
+                    } else {
+                        RateLimit::Off
+                    };
                     Ok(())
                 })
                 .map(|()| None)
             }
-            (Cmd::RateLimit, true) => flag(settings.rate_limit),
+            (Cmd::RateLimit, true) => flag(settings.rate_limit != RateLimit::Off),
+            (Cmd::MaxRate, false) => {
+                // The fastest limit that is not above the rate asked for;
+                // the slowest one if all are. The query's reply has seven
+                // digits, cut off, which leaves it up to a millionth below
+                // the rate: that much is allowed, so that the reply sent
+                // back sets the same limit.
+                let asked = number(value()?, &[], 0)?;
+                let allowed = asked.saturating_add(asked / 1_000_000);
+                let limit = RateLimit::ALL
+                    .into_iter()
+                    .find(|l| l.max_rate() <= allowed)
+                    .unwrap_or(RateLimit::Grade40);
+                self.set_scope(now, None, |new| {
+                    new.rate_limit = limit;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::MaxRate, true) => text(Sci(settings.rate_limit.max_rate(), 0).to_string()),
             (Cmd::Roll, false) => {
                 let on = on_off(value()?)?;
                 self.set_scope(now, None, |new| set_roll(new, on))
@@ -2157,18 +2192,20 @@ impl VirtualScpi {
             // Nothing is saved.
             (Cmd::Storage, true) => word("blank,blank,blank,blank"),
             (Cmd::Stack, true) => word("20000"),
-            // Of the channels that are on, with their inputs at 0 V. It
-            // measures the two halves of the ADC of a channel that is on
-            // alone, too.
+            // Of the channels that are on, with their inputs at 0 V: each
+            // of them alone, which measures the two halves of its ADC as
+            // well, then both.
             (Cmd::Zero, false) => {
                 let output = self.output();
                 let on: Vec<usize> = (0..2).filter(|&ch| settings.channels[ch].on).collect();
                 let grounded = on.iter().all(|&ch| self.scope.grounded(ch, &output));
-                if grounded && let [alone] = on[..] {
-                    self.interleave[alone] = Some([[0; 2]; 2]);
+                if grounded {
+                    for &ch in &on {
+                        self.interleave[ch] = Some([[0; 2]; RATES]);
+                    }
                 }
                 self.scope.forget();
-                let takes = self.takes(ZERO_TIME * on.len() as u32);
+                let takes = self.takes(ZERO_ALONE_TIME * on.len() as u32 + ZERO_BOTH_TIME);
                 let result = if grounded {
                     Ok(None)
                 } else {
@@ -2185,10 +2222,9 @@ impl VirtualScpi {
                 let found: Vec<String> = self
                     .interleave
                     .iter()
-                    .flat_map(|ch| {
-                        ch.map_or([None; 4], |f| {
-                            [f[0][0], f[0][1], f[1][0], f[1][1]].map(Some)
-                        })
+                    .flat_map(|ch| match ch {
+                        Some(found) => found.as_flattened().iter().map(|&t| Some(t)).collect(),
+                        None => vec![None; 2 * RATES],
                     })
                     .map(|tenths| match tenths {
                         Some(t) => format!(

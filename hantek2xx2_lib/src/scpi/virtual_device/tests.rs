@@ -1202,10 +1202,13 @@ fn the_rest() {
     );
     assert_eq!(scpi.query("*IDN?").unwrap().split(',').count(), 4);
 
-    // The zero calibration needs the inputs at 0 V.
+    // The zero calibration needs the inputs at 0 V. It measures the
+    // halves of the ADC at four sample rates, of each channel that is on.
+    let none = "NAN,NAN,NAN,NAN,NAN,NAN,NAN,NAN";
+    let found = "0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0";
     assert_eq!(
         scpi.query("CAL:ZERO:INT?").unwrap(),
-        "NAN,NAN,NAN,NAN,NAN,NAN,NAN,NAN"
+        format!("{none},{none}")
     );
     assert_eq!(code(scpi.command("CAL:ZERO")), -340);
     scpi.port_mut()
@@ -1213,12 +1216,20 @@ fn the_rest() {
     scpi.command("CAL:ZERO").unwrap();
     assert_eq!(
         scpi.query("CAL:ZERO:INT?").unwrap(),
-        "0.0,0.0,0.0,0.0,NAN,NAN,NAN,NAN"
+        format!("{found},{none}")
     );
     scpi.command("CAL:ZERO:CLE").unwrap();
     assert_eq!(
         scpi.query("CAL:ZERO:INT?").unwrap(),
-        "NAN,NAN,NAN,NAN,NAN,NAN,NAN,NAN"
+        format!("{none},{none}")
+    );
+    scpi.port_mut()
+        .set_signal(2, quiet(VirtualWaveform::Off, 0.0, 0.0, 0.0));
+    scpi.command("CHAN2:DISP ON").unwrap();
+    scpi.command("CAL:ZERO").unwrap();
+    assert_eq!(
+        scpi.query("CAL:ZERO:INT?").unwrap(),
+        format!("{found},{found}")
     );
 }
 
@@ -1449,4 +1460,52 @@ fn what_came_later() {
         without.query("*IDN?").unwrap().split(',').nth(1),
         Some("2C72")
     );
+}
+
+#[test]
+fn highest_sample_rate() {
+    let mut scpi = scope();
+    assert_eq!(scpi.query("ACQ:SRAT:MAX?").unwrap(), "2.0e+08");
+    // The fastest that is not above the value, the slowest below all.
+    scpi.command("ACQ:SRAT:MAX 150e6").unwrap();
+    assert_eq!(
+        scpi.query("ACQ:SRAT:MAX?;ACQ:SRAT:LIM?").unwrap(),
+        "1.428571e+08;1"
+    );
+    scpi.command("ACQ:SRAT:MAX 1").unwrap();
+    assert_eq!(scpi.query("ACQ:SRAT:MAX?").unwrap(), "7.692307e+07");
+    scpi.command("ACQ:SRAT:MAX 1e9").unwrap();
+    assert_eq!(
+        scpi.query("ACQ:SRAT:MAX?;ACQ:SRAT:LIM?").unwrap(),
+        "2.5e+08;0"
+    );
+    scpi.command("ACQ:SRAT:LIM ON").unwrap();
+    assert_eq!(scpi.query("ACQ:SRAT:MAX?").unwrap(), "2.0e+08");
+    // What the query answers sets the same again, though it is below.
+    for reply in ["1.428571e+08", "7.692307e+07"] {
+        scpi.command(&format!("ACQ:SRAT:MAX {reply}")).unwrap();
+        assert_eq!(scpi.query("ACQ:SRAT:MAX?").unwrap(), reply);
+    }
+    // But nothing above what is asked for.
+    scpi.command("ACQ:SRAT:MAX 199.9e6").unwrap();
+    assert_eq!(scpi.query("ACQ:SRAT:MAX?").unwrap(), "1.428571e+08");
+
+    // 500 MHz / 7 for each half from 1 us/div down, 500 MHz / 13 from
+    // 2 us/div down; the slower time bases are as they were.
+    scpi.command("ACQ:SRAT:MAX 142857143").unwrap();
+    // The reply has seven digits.
+    let near = |a: f64, b: f64| (a / b - 1.0).abs() < 1e-6;
+    let rate = |scpi: &mut Scpi<VirtualScpi>, scale: &str| {
+        scpi.command(&format!("TIM:SCAL {scale}")).unwrap();
+        scpi.query_f64("ACQ:SRAT?").unwrap()
+    };
+    assert!(near(rate(&mut scpi, "5ns"), 1e9 / 7.0));
+    assert!(near(rate(&mut scpi, "1us"), 5e8 / 7.0));
+    assert_eq!(rate(&mut scpi, "2us"), 50e6);
+    scpi.command("ACQ:SRAT:MAX 76.9e6").unwrap();
+    assert!(near(rate(&mut scpi, "5ns"), 1e9 / 13.0));
+    assert!(near(rate(&mut scpi, "2us"), 5e8 / 13.0));
+    assert_eq!(rate(&mut scpi, "5us"), 20e6);
+    scpi.command("CHAN2:DISP ON").unwrap();
+    assert!(near(rate(&mut scpi, "5ns"), 5e8 / 13.0));
 }

@@ -352,7 +352,7 @@ GUI has its own measurements and does not ask for these. Of the keys,
 answers what `WAV:DATA?` does: there are no corrections to leave out. How
 many captures there are a second was counted on a 2C72: more than the
 table of `docs/scpi.md` has. It was last compared with the firmware at its
-commit `384cded`. The edge that triggers is up to 3 samples before `pre`,
+commit `457cc52`. The edge that triggers is up to 3 samples before `pre`,
 another number in every capture, as measured on a 2C72: see
 `Scope::edge_before`.
 
