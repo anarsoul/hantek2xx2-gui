@@ -384,6 +384,35 @@ impl Settings {
         self.trigger_level_div = if top { -span } else { span };
     }
 
+    /// Moves the trigger level with its channel, as the firmware does: where
+    /// the position or V/div of the trigger source is another than in
+    /// `applied` and the level is not, the level keeps its voltage, up to
+    /// the edge of the screen. `diff` then sends it, which OpenOSC and the
+    /// firmware before this was done need: they keep the level as a place
+    /// on the screen.
+    pub fn carry_trigger_level(&mut self, applied: &Settings) {
+        let span = V_DIVS / 2.0;
+        let per_div = self.units_per_div();
+        let units = |div: f32| div_to_units(div, span, per_div);
+        if self.trigger_source != applied.trigger_source
+            || units(self.trigger_level_div) != units(applied.trigger_level_div)
+        {
+            return;
+        }
+        let source = self.trigger_source.clamp(1, NUM_CHANNELS) - 1;
+        let (old, new) = (&applied.channels[source], &self.channels[source]);
+        if units(old.offset_div) == units(new.offset_div) && old.scale == new.scale {
+            return;
+        }
+        // In units, rounded half way away from 0, as the firmware does.
+        let above = ((units(applied.trigger_level_div) - units(old.offset_div))
+            * old.scale.raw_value()
+            / new.scale.raw_value())
+        .round();
+        let level = (units(new.offset_div) + above) / per_div - span;
+        self.trigger_level_div = level.clamp(-span, span);
+    }
+
     /// Device commands needed to get from `old` to `self`. With `old == None`
     /// everything is sent.
     pub fn diff(&self, old: Option<&Settings>) -> Vec<Action> {
@@ -853,6 +882,42 @@ mod tests {
         let before = hantek.clone();
         hantek.fit();
         assert!(hantek == before);
+    }
+
+    #[test]
+    fn trigger_level_moves_with_its_channel() {
+        let applied = Settings {
+            trigger_level_div: 1.0,
+            ..Settings::default()
+        };
+        // A move of the source: the level goes with it, and is sent.
+        let mut settings = applied.clone();
+        settings.channels[0].offset_div = -2.0;
+        settings.carry_trigger_level(&applied);
+        assert_eq!(settings.trigger_level_div, -1.0);
+        assert_eq!(settings.diff(Some(&applied)).len(), 2);
+        // Up to the edge of the screen.
+        let mut settings = applied.clone();
+        settings.channels[0].offset_div = 3.6;
+        settings.carry_trigger_level(&applied);
+        assert_eq!(settings.trigger_level_div, V_DIVS / 2.0);
+        // Another V/div: the level keeps its voltage, 1 V, two divisions
+        // at 500 mV/div.
+        let mut settings = applied.clone();
+        settings.channels[0].scale = Scale::mv500;
+        settings.carry_trigger_level(&applied);
+        assert_eq!(settings.trigger_level_div, 2.0);
+        // Not when the level was moved too, as by a preset, nor with the
+        // other channel.
+        let mut settings = applied.clone();
+        settings.channels[0].offset_div = -2.0;
+        settings.trigger_level_div = 0.0;
+        settings.carry_trigger_level(&applied);
+        assert_eq!(settings.trigger_level_div, 0.0);
+        let mut settings = applied.clone();
+        settings.channels[1].offset_div = -2.0;
+        settings.carry_trigger_level(&applied);
+        assert_eq!(settings.trigger_level_div, 1.0);
     }
 
     #[test]

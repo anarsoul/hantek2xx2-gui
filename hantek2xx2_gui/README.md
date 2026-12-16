@@ -235,9 +235,10 @@ shows its value: a channel's position in divisions and in volts, or the
 trigger level in volts of its source channel.
 
 `Level` under `Trigger` is in volts of the trigger source channel, and
-accepts typed values such as `1.5` or `500 mV`. The device stores the
-level as a position on the screen: its range is the screen at that
-channel's scale and position, and it moves along with them. `50 %`, or the
+accepts typed values such as `1.5` or `500 mV`. Its range is the screen
+at that channel's scale and position. When the source channel is moved or
+its scale changes, the level keeps its voltage and its marker moves with
+the trace, up to the edge of the screen, where it stops. `50 %`, or the
 `T` key, sets it halfway between the minimum and maximum of that channel
 on the screen.
 

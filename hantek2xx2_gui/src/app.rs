@@ -773,6 +773,9 @@ impl ScopeApp {
             return;
         }
 
+        if let Some(applied) = &self.applied {
+            self.settings.carry_trigger_level(applied);
+        }
         let actions = self.settings.diff(self.applied.as_ref());
         if !actions.is_empty() {
             let rescales =

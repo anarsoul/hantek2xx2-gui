@@ -74,6 +74,11 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The trigger level keeps its voltage when its source channel is moved or
+  its scale changes: its marker moves with the trace, up to the edge of
+  the screen. The firmware does the same from now on, and so does the
+  virtual device; with OpenOSC and an older firmware the program sends the
+  level again.
 - The program is for the open firmware, hantek2xx2-fw, and no longer opens
   a scope with Hantek's firmware. It connects to the scope's serial
   port, which it finds by the USB IDs, and needs no driver. On Linux the
