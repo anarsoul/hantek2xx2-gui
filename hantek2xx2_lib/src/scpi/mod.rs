@@ -315,9 +315,11 @@ impl<T: Read + Write> Scpi<T> {
     /// yet, for the time one takes and 1 s more, and then fails with
     /// -230: `timeout` is to be longer than that.
     ///
-    /// The error is asked for in the same line. The device sends a frame
-    /// of the right length with zeros in it, and an error, when a key
-    /// changed a setting while it was sent: that is an error here.
+    /// The error is asked for in the same line. The device reads all
+    /// channels before it sends the block, so a block has the points of
+    /// all of them; a capture that a key spoiled is not sent, and after
+    /// three of them the reply is `NAN` and -230. An error after a block
+    /// is an error here all the same: the frame is not used.
     pub fn query_frame_within(&mut self, timeout: Duration) -> Result<Frame, ScpiError> {
         let (block, rest) =
             self.block_within(&format!("WAVeform:FRAMe?;{ERROR_QUERY}"), timeout)?;
