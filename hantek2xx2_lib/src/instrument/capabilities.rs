@@ -117,7 +117,7 @@ const OPENOSC: Capabilities = Capabilities {
     xy: false,
     bandwidth_limit: false,
     sample_rate_limit: false,
-    multimeter: false,
+    multimeter: true,
     generator: false,
     // The temperature is refused from a program: it is chosen at the
     // device, where the thermocouple is set too.

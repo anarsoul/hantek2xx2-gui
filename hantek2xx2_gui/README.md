@@ -127,7 +127,13 @@ the Hantek models. With OpenOSC these things differ:
 - If the signal is too fast to follow at the time base, `Min/max only`
   stands there instead: only Vpp, Min and Max are measured, and there is no
   spectrum. Choose a faster time base.
-- The multimeter and the generator are not supported yet.
+- The multimeter shows five digits, as the device does, and also has
+  `AC mV`. `Temperature` can only be selected on the device, where the
+  thermocouple type is set; the program then shows the reading in °C.
+  `Hold` is the multimeter's own hold.
+- When the program changes the function of the device, it turns on the
+  device's parallel measurement mode, so that the USB connection stays.
+- The generator is not supported yet.
 
 ## Capturing
 
@@ -185,7 +191,7 @@ With the device in the `Multimeter` function, the row at the top chooses
 what it measures: `AC A`, `DC A`, `AC mA`, `DC mA`, `DC mV`, `DC V`,
 `AC V`, `Capacitance`, `Resistance`, `Continuity` or `Diode`. `Run` reads
 the multimeter. The reading is shown as the device's screen shows it, four
-digits with the unit, with its minimum, maximum and average below. The
+digits with the unit (five with OpenOSC), with its minimum, maximum and average below. The
 device keeps these statistics: it counts each reading within the range once,
 and starts them when a measurement is chosen. `Reset` restarts them.
 

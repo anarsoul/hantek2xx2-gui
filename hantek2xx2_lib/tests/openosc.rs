@@ -397,6 +397,7 @@ fn multimeter() {
         return;
     };
     let mut meter = emulator.connect();
+    assert!(meter.capabilities().multimeter);
     meter.set_mode(Mode::Multimeter).unwrap();
 
     let volts = reading_of(&mut meter, DmmFunction::DcVolts);

@@ -93,12 +93,23 @@ of the protocol of Hantek's firmware is left in the library.
   signal is too fast for them: then only Vpp, Min and Max are told. A
   spectrum is made of `Trace::even`, the middles: the lowest and highest in
   turn have lines of their own in it.
+- OpenOSC, the multimeter: run on the emulator, both models, through the
+  MCP server: each function, the overload, `Hold`, `Relative`, `Reset`, the
+  scope after it. Not tried on a device. The firmware has no
+  `SYST:DMM:READ?`: `instrument/openosc/meter.rs` makes the reading of the
+  value, the function and the range of `SYST:DMM:RES?`, with the ranges of
+  the firmware's `src/measurement/dmm/ranges.cpp`; how continuity, diode and
+  temperature are shown is a guess. `FUNC?` tells mV as V and mA as A, so
+  the function is taken from `SYST:DMM:RES?`. Hold and relative are told
+  with the next reading of the meter, about 0.3 s later, and the number of
+  the reading goes on while it is held. The statistics of the emulator are
+  its own, not those of the firmware: they do not restart with `Relative`.
 
 What is to come:
 
-1. OpenOSC: the multimeter (`SYST:DMM:RES?`, with `SYST:PAR ON`), the
-   generator, the ZT702S with its one channel, and reports of those who
-   have a device.
+1. OpenOSC: the generator, the ZT702S with its one channel, and reports
+   of those who have a device. `SYST:PAR`, which `Instrument::set_mode`
+   turns on, is left on when the program ends.
 2. The menu next to `Connect` with two oscilloscopes, with one that
    has no serial number, and on Windows and macOS: it was run on Linux
    with one 2C72, on the virtual device and on `hantek2xx2_sim`.
