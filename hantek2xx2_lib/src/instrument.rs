@@ -684,6 +684,10 @@ impl<T: Read + Write> Instrument<T> {
         // OpenOSC as a multimeter has no scope to ask, and is asked before
         // a frame.
         if !instrument.is_openosc() {
+            // The device keeps the range of points from one program to
+            // the next, and a frame has only the points in it: those of
+            // a whole capture are 3072 only with the whole range.
+            instrument.command(&format!("WAV:STAR 1;WAV:STOP {DEPTH}"))?;
             let time_scale = instrument.query_number("TIM:SCAL?")?;
             instrument.saw_time_scale(time_scale);
         }

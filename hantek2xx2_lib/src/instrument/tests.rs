@@ -189,6 +189,18 @@ fn captures() {
 }
 
 #[test]
+fn whole_captures_whatever_another_program_left() {
+    let mut device = VirtualScpi::new();
+    device.set_quick(true);
+    device.write_all(b"WAV:STAR 2000;WAV:STOP 2500\n").unwrap();
+    let mut scope = Instrument::new(device).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let frame = scope.frame().unwrap();
+    assert_eq!(frame.channel(1).unwrap().points.len(), DEPTH);
+    assert!(scope.is_complete(&frame));
+}
+
+#[test]
 fn late_reply_is_not_the_next() {
     let mut scope = device(true);
     scope.scpi().port_mut().set_quick(false);

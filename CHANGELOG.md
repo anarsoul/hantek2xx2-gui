@@ -139,6 +139,10 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - With the multimeter, the status bar no longer says that the device's
   keys and screen are locked, which they are not there, and shows no
   capture rate.
+- Captures have all 3072 points also after another program set
+  `WAV:STAR` or `WAV:STOP` on the scope. Before, every capture was shown
+  as incomplete then, and `Single` did not end. Run on the virtual device
+  only.
 
 ### Removed
 
