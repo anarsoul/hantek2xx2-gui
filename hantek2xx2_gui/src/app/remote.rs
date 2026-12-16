@@ -13,7 +13,8 @@ use crate::settings::AWG_MAX_LEVEL;
 use std::time::{Duration, Instant};
 
 use crate::cfg::{
-    AwgType, Coupling, DeviceFunction, DmmMode, Probe, Scale, TimeScale, TriggerMode, TriggerSlope,
+    AwgType, Coupling, DeviceFunction, DmmMode, MaxSampleRate, Probe, Scale, TimeScale,
+    TriggerMode, TriggerSlope,
 };
 use eframe::egui;
 use hantek2xx2_lib::instrument::Capabilities;
@@ -1161,7 +1162,8 @@ fn values_hint(key: &str, can: &'static Capabilities) -> String {
         "mode" => all(TriggerMode::my_iter()),
         "source" => "Valid values: 1, 2.".to_owned(),
         "bandwidth_limit" if !can.bandwidth_limit => "This device has none.".to_owned(),
-        "rate_limit" if !can.sample_rate_limit => "This device has none.".to_owned(),
+        "sample_rate" if can.max_sample_rates.is_empty() => "This device has none.".to_owned(),
+        "sample_rate" => all(MaxSampleRate::offered(can)),
         "enabled" | "bandwidth_limit" => "Valid values: true, false.".to_owned(),
         _ => "Use the format that `get_state` returns.".to_owned(),
     }
@@ -1414,8 +1416,9 @@ fn tools() -> Value {
          `bandwidth_limit`. Time base: `time_scale` ({}), `time_position` (position of the \
          trigger point, divisions from the centre, -6 to 6, or -5 to 5 with OpenOSC), \
          `time_roll` (true, false; roll mode, at 100 ms/div and slower, with OpenOSC at \
-         200 ms/div and slower and the trigger mode Auto), `sample_rate_limit` (true: at most 200 MSa/s; \
-         false: 250 MSa/s, above the rated speed of the ADC; the device keeps it, a preset does not). Trigger: `trigger_source` (1, 2), \
+         200 ms/div and slower and the trigger mode Auto), `max_sample_rate` ({}; the highest \
+         sample rate in MSa/s with one channel on, for the grade of the ADC: msa250 is above the \
+         rated speed of every grade; the device keeps it, a preset does not). Trigger: `trigger_source` (1, 2), \
          `trigger_slope` ({}), `trigger_mode` ({}), `trigger_level` (divisions from the centre \
          of the screen, not volts: -4 to 4). Display: `view` (time, xy, spectrum), `math`, \
          `smooth`, the cursors, `retain`, `measures`, the histogram and the spectrum, with the \
@@ -1424,6 +1427,7 @@ fn tools() -> Value {
         names(Probe::my_iter()),
         names(Coupling::my_iter()),
         names(TimeScale::my_iter()),
+        names(MaxSampleRate::my_iter()),
         names(TriggerSlope::my_iter()),
         names(TriggerMode::my_iter()),
     );

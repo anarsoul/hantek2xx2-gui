@@ -1,23 +1,17 @@
 //! The window of the settings: what is of the program and the device and
 //! not of a capture, set once and left.
 
-use crate::cfg::AwgType;
+use crate::cfg::{AwgType, MaxSampleRate};
 use eframe::egui::{self, RichText};
 
 use super::{ERROR_COLOR, Link, ScopeApp, VERSION, firmware_told, frequency_control, info};
 
-const RATE_HINT: &str = "Highest sample rate of the device, used at 200 ns/div and faster. \
-     250 MSa/s is above the rated speed of the ADC, which skips some codes then: flat parts of \
-     a signal show spikes of 2 or 3 LSB. At 200 MSa/s these time bases have 20 % fewer samples. With both channels enabled, each \
-     channel has half the rate. The device keeps this setting when it is turned off.";
-
-fn rate_label(limit: bool) -> &'static str {
-    if limit {
-        "200 MSa/s"
-    } else {
-        "250 MSa/s (over spec)"
-    }
-}
+const RATE_HINT: &str = "Highest sample rate of the device. Choose the one for the grade of its \
+     ADC, the AD9288: 200 MSa/s for the -100, 142.9 MSa/s for the -80, 76.9 MSa/s for the -40. \
+     250 MSa/s is above the rated speed of every grade: the ADC skips some codes then, and flat \
+     parts of a signal show spikes of 2 or 3 LSB. The fast time bases have fewer samples with a \
+     lower rate. With both channels enabled, each channel has half the rate. The device keeps \
+     this setting when it is turned off.";
 
 impl ScopeApp {
     pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
@@ -30,8 +24,9 @@ impl ScopeApp {
         let known = self.test_signal_applied.is_some();
         let max = AwgType::Square.max_frequency();
         let signal = &mut self.test_signal;
-        let has_rate_limit = self.settings.can.sample_rate_limit;
-        let rate_limit = &mut self.settings.rate_limit;
+        let can = self.settings.can;
+        let has_max_rate = !can.max_sample_rates.is_empty();
+        let max_rate = &mut self.settings.max_rate;
         let (mcp, remote) = (&mut self.mcp, &self.remote);
         egui::Window::new("Settings")
             .open(&mut self.settings_open)
@@ -56,13 +51,14 @@ impl ScopeApp {
                             None => ui.weak("Not connected"),
                         };
                         ui.end_row();
-                        if device.is_some() && has_rate_limit {
+                        if device.is_some() && has_max_rate {
                             ui.label("Max sample rate").on_hover_text(RATE_HINT);
                             egui::ComboBox::from_id_salt("max_sample_rate")
-                                .selected_text(rate_label(*rate_limit))
+                                .selected_text(max_rate.label())
                                 .show_ui(ui, |ui| {
-                                    for limit in [true, false] {
-                                        ui.selectable_value(rate_limit, limit, rate_label(limit));
+                                    for rate in MaxSampleRate::offered(can) {
+                                        let label = rate.label();
+                                        ui.selectable_value(max_rate, rate, label);
                                     }
                                 })
                                 .response

@@ -88,7 +88,7 @@ pub(super) fn settings(reply: &str) -> Result<ScopeSettings> {
             TimeMode::Main
         },
         sample_rate,
-        sample_rate_limit: false,
+        max_sample_rate: None,
         trigger: TriggerSettings {
             source,
             slope,

@@ -6,7 +6,8 @@
 //! itself, is taken over again.
 
 use crate::cfg::{
-    AwgType, Coupling, DeviceFunction, Probe, Scale, TimeScale, TriggerMode, TriggerSlope,
+    AwgType, Coupling, DeviceFunction, MaxSampleRate, Probe, Scale, TimeScale, TriggerMode,
+    TriggerSlope,
 };
 use hantek2xx2_lib::instrument::{
     self, Capabilities, Firmware, GeneratorSettings, InstrumentError, Mode, ScopeSettings,
@@ -59,10 +60,10 @@ pub struct Settings {
     /// The roll mode: the signal moves across the screen as it comes, and
     /// nothing waits for a trigger. The device has it from 100 ms/div on.
     pub roll: bool,
-    /// The sample rate is limited to 200 MSa/s, where it is 250 MSa/s
-    /// without, more than its ADC is made for: a setting that the device
-    /// keeps, and no part of a preset. The firmware starts with it on.
-    pub rate_limit: bool,
+    /// The highest sample rate with one channel on: a setting that the
+    /// device keeps, and no part of a preset. 200 MSa/s is the firmware's
+    /// default; 250 MSa/s is more than its ADC is made for.
+    pub max_rate: MaxSampleRate,
 }
 
 impl Default for Settings {
@@ -86,7 +87,7 @@ impl Default for Settings {
             trigger_mode: TriggerMode::Auto,
             trigger_level_div: 0.0,
             roll: false,
-            rate_limit: true,
+            max_rate: MaxSampleRate::msa200,
         }
     }
 }
@@ -107,8 +108,8 @@ fn take_units(div: &mut f32, units: f32, half_span_divs: f32, per_div: f32) {
     }
 }
 
-/// The name of [`Settings::rate_limit`] among the settings as text.
-pub const RATE_LIMIT_KEY: &str = "sample_rate_limit";
+/// The name of [`Settings::max_rate`] among the settings as text.
+pub const MAX_RATE_KEY: &str = "max_sample_rate";
 
 /// The error of the device for something that cannot be done as it is set.
 const SETTINGS_CONFLICT: i32 = -221;
@@ -186,7 +187,11 @@ impl Settings {
         if !can.slopes.contains(&self.trigger_slope.library()) {
             self.trigger_slope = TriggerSlope::Rising;
         }
-        self.rate_limit &= can.sample_rate_limit;
+        if let Some(rate) = nearest(MaxSampleRate::offered(can), self.max_rate.rate(), |it| {
+            it.rate()
+        }) {
+            self.max_rate = rate;
+        }
     }
 
     /// Takes over what the device reports now, after `apply` has been used
@@ -253,7 +258,12 @@ impl Settings {
             units_per_div,
         );
         self.roll = read.time_mode == TimeMode::Roll;
-        self.rate_limit = read.sample_rate_limit;
+        if let Some(rate) = read.max_sample_rate {
+            let offered = MaxSampleRate::offered(self.can);
+            if let Some(rate) = nearest(offered, rate, |it| it.rate()) {
+                self.max_rate = rate;
+            }
+        }
         let source = usize::from(read.trigger.source);
         if (1..=NUM_CHANNELS).contains(&source) {
             self.trigger_source = source;
@@ -310,7 +320,7 @@ impl Settings {
         text += &format!("time_scale={}\n", self.time_scale);
         text += &format!("time_position={}\n", self.time_offset_div);
         text += &format!("time_roll={}\n", self.roll);
-        text += &format!("{RATE_LIMIT_KEY}={}\n", self.rate_limit);
+        text += &format!("{MAX_RATE_KEY}={}\n", self.max_rate);
         text += &format!("trigger_source={}\n", self.trigger_source);
         text += &format!("trigger_slope={}\n", self.trigger_slope);
         text += &format!("trigger_mode={}\n", self.trigger_mode);
@@ -359,7 +369,13 @@ impl Settings {
             "time_scale" => set(&mut self.time_scale, value.parse().ok()),
             "time_position" => set(&mut self.time_offset_div, position(value, half)),
             "time_roll" => set(&mut self.roll, on),
-            RATE_LIMIT_KEY => set(&mut self.rate_limit, on),
+            MAX_RATE_KEY => set(
+                &mut self.max_rate,
+                value
+                    .parse()
+                    .ok()
+                    .filter(|rate| MaxSampleRate::offered(self.can).any(|it| it == *rate)),
+            ),
             "trigger_source" => set(
                 &mut self.trigger_source,
                 value
@@ -489,9 +505,9 @@ impl Settings {
             }
         }
 
-        if changed!(rate_limit) {
-            let v = self.rate_limit;
-            actions.push(Box::new(move |d| d.set_sample_rate_limit(v)));
+        if changed!(max_rate) && !self.can.max_sample_rates.is_empty() {
+            let rate = self.max_rate.rate();
+            actions.push(Box::new(move |d| d.set_max_sample_rate(rate)));
         }
         let secs_per_div = self.time_scale.secs_per_div();
         if changed!(time_scale) {
@@ -836,8 +852,8 @@ mod tests {
         }
         assert!(taken == settings);
         assert_eq!(taken.take("trigger_level", "40"), Some(true));
-        assert_eq!(taken.take(RATE_LIMIT_KEY, "true"), Some(true));
-        assert!(taken.rate_limit);
+        assert_eq!(taken.take(MAX_RATE_KEY, "msa142_9"), Some(true));
+        assert_eq!(taken.max_rate, MaxSampleRate::msa142_9);
         assert_eq!(taken.trigger_level_div, V_DIVS / 2.0);
         assert_eq!(taken.take("time_position", "-40"), Some(true));
         assert_eq!(taken.time_offset_div, -H_DIVS / 2.0);
@@ -863,7 +879,7 @@ mod tests {
         settings.fit();
         assert_eq!(settings.channels[0].scale, Scale::mv20);
         assert_eq!(settings.channels[0].coupling, Coupling::DC);
-        assert!(!settings.channels[0].bw_limit && !settings.rate_limit);
+        assert!(!settings.channels[0].bw_limit);
         assert_eq!(settings.channels[1].probe, Probe::X20);
         assert_eq!(settings.time_scale, TimeScale::s20);
         assert_eq!(settings.time_offset_div, 5.0);
@@ -1065,7 +1081,7 @@ mod tests {
             time_offset: 0.0,
             time_mode: TimeMode::Main,
             sample_rate: 100e3,
-            sample_rate_limit: false,
+            max_sample_rate: Some(250e6),
             trigger: TriggerSettings {
                 source: 1,
                 slope: instrument::Slope::Rising,
@@ -1148,12 +1164,13 @@ mod tests {
         settings.apply(&read);
         assert_eq!(settings.trigger_mode, TriggerMode::Single);
         read.time_mode = TimeMode::Roll;
-        read.sample_rate_limit = true;
+        // As the device tells it, with seven digits.
+        read.max_sample_rate = Some(7.692307e7);
         read.trigger.sweep = instrument::Sweep::Auto;
         settings.apply(&read);
-        assert!(settings.roll && settings.rate_limit);
+        assert!(settings.roll && settings.max_rate == MaxSampleRate::msa76_9);
         let mut other = settings.clone();
-        other.rate_limit = false;
+        other.max_rate = MaxSampleRate::msa250;
         assert_eq!(other.diff(Some(&settings)).len(), 1);
         assert_eq!(settings.trigger_mode, TriggerMode::Auto);
     }

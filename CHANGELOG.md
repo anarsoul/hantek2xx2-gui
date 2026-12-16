@@ -34,11 +34,11 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   addition to the measurements of the Hantek models. A temperature selected
   on the device is shown in °C. Tested with a firmware emulator, not with a
   device.
-- `Max sample rate` in `Settings`: 200 MSa/s or 250 MSa/s as the highest
-  sample rate of the device, at 200 ns/div and faster. 250 MSa/s is above
-  the rated speed of the ADC, which skips some codes then.
-  `sample_rate_limit` in the MCP server. Needs firmware with
-  `ACQ:SRAT:LIM`. Run on a 2C72.
+- `Max sample rate` in `Settings`: the highest sample rate of the device,
+  for the grade of its ADC: 200 MSa/s, 142.9 MSa/s or 76.9 MSa/s, or
+  250 MSa/s, which is above the rated speed of the ADC, and that skips some
+  codes then. `max_sample_rate` in the MCP server. Needs firmware with
+  `ACQ:SRAT:MAX`, from `831b7a3` on. Run on the virtual device only.
 - The arrow next to `Connect` opens a menu of what to connect to: the
   oscilloscopes found over USB, with their models, serial numbers and
   serial ports, `Virtual device`, which replaces the `Virtual` button, and
@@ -68,9 +68,9 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `WAV:POIN:MODE` and `WAV:ENV?`, and `SYST:CAP?` with what can be set, as
   the firmware does. `WAV:PRE?` and `WAV:SNAP` are those of OpenOSC, as
   in the firmware.
-- Lib: `Instrument::set_sample_rate_limit` and
-  `ScopeSettings::sample_rate_limit`, and `ACQ:SRAT:LIM` and `WAV:RAW?` in
-  the virtual device.
+- Lib: `Instrument::set_max_sample_rate`, `ScopeSettings::max_sample_rate`
+  and `Capabilities::max_sample_rates`, and `ACQ:SRAT:LIM`, `ACQ:SRAT:MAX`
+  and `WAV:RAW?` in the virtual device.
 
 ### Changed
 

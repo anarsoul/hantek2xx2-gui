@@ -39,8 +39,10 @@ pub struct Capabilities {
     pub xy: bool,
     /// A channel has a bandwidth limit of 20 MHz.
     pub bandwidth_limit: bool,
-    /// See [`super::Instrument::set_sample_rate_limit`].
-    pub sample_rate_limit: bool,
+    /// The highest sample rates with one channel on that can be set, in
+    /// Sa/s, the fastest first: see
+    /// [`super::Instrument::set_max_sample_rate`]. None if it cannot.
+    pub max_sample_rates: &'static [f64],
     /// The methods for the multimeter and for the generator are for this
     /// device. One that has either may still be without them here.
     pub multimeter: bool,
@@ -79,7 +81,8 @@ const HANTEK2XX2: Capabilities = Capabilities {
     keys_while_capturing: false,
     xy: true,
     bandwidth_limit: true,
-    sample_rate_limit: true,
+    // 500 MHz / 2, / 2.5, / 3.5 and / 6.5: the firmware's `RateLimit`.
+    max_sample_rates: &[250e6, 200e6, 1e9 / 7.0, 1e9 / 13.0],
     multimeter: true,
     generator: true,
     dmm_functions: &[
@@ -116,7 +119,7 @@ const OPENOSC: Capabilities = Capabilities {
     keys_while_capturing: true,
     xy: false,
     bandwidth_limit: false,
-    sample_rate_limit: false,
+    max_sample_rates: &[],
     multimeter: true,
     generator: false,
     // The temperature is refused from a program: it is chosen at the

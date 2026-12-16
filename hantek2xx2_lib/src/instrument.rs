@@ -357,9 +357,10 @@ pub struct ScopeSettings {
     pub time_mode: TimeMode,
     /// Samples a second.
     pub sample_rate: f64,
-    /// The sample rate is limited to 200 MSa/s with one channel on and to
-    /// 100 MSa/s with two: see [`Instrument::set_sample_rate_limit`].
-    pub sample_rate_limit: bool,
+    /// The highest sample rate with one channel on, in Sa/s: see
+    /// [`Instrument::set_max_sample_rate`]. `None` where the device has no
+    /// such setting.
+    pub max_sample_rate: Option<f64>,
     pub trigger: TriggerSettings,
     pub state: TriggerState,
 }
@@ -880,7 +881,7 @@ impl<T: Read + Write> Instrument<T> {
             });
         }
         let reply = self.query_line(
-            "TIM:SCAL?;TIM:OFFS?;TIM:MODE?;ACQ:SRAT?;ACQ:SRAT:LIM?;TRIG:EDGE:SOUR?;\
+            "TIM:SCAL?;TIM:OFFS?;TIM:MODE?;ACQ:SRAT?;ACQ:SRAT:MAX?;TRIG:EDGE:SOUR?;\
              TRIG:EDGE:SLOP?;TRIG:EDGE:LEV?;TRIG:SWE?;TRIG:STAT?",
         )?;
         let mut fields = Fields::new(&reply);
@@ -890,7 +891,7 @@ impl<T: Read + Write> Instrument<T> {
             time_offset: fields.number()?,
             time_mode: fields.with(TimeMode::parse)?,
             sample_rate: fields.number()?,
-            sample_rate_limit: fields.flag()?,
+            max_sample_rate: Some(fields.number()?),
             trigger: TriggerSettings {
                 source: fields.with(|field| match field {
                     "CHAN1" => Some(1),
@@ -994,19 +995,21 @@ impl<T: Read + Write> Instrument<T> {
         self.command(&format!("TIM:MODE {}", mode.word()))
     }
 
-    /// Limits the sample rate to 200 MSa/s with one channel on and to
-    /// 100 MSa/s with two, or not. Without the limit the scope samples at
-    /// 250 MSa/s and at 125 MSa/s at 200 ns/div and faster, which is above
-    /// the rated speed of its ADC, and that skips some codes then: flat
-    /// parts of a signal show spikes of 2 or 3 counts. With it these time
-    /// bases have 20 % fewer points. It is on after `*RST`, and the
-    /// device keeps the setting when it is turned off.
-    pub fn set_sample_rate_limit(&mut self, on: bool) -> Result<()> {
-        self.command(if on {
-            "ACQ:SRAT:LIM ON"
-        } else {
-            "ACQ:SRAT:LIM OFF"
-        })
+    /// Sets the highest sample rate with one channel on, in Sa/s: the
+    /// fastest of [`Capabilities::max_sample_rates`] that is not above
+    /// `rate`, the slowest if all are. With two channels on each has half
+    /// of it. 250 MSa/s is above the rated speed of the ADC of every
+    /// device, which skips some codes then: flat parts of a signal show
+    /// spikes of 2 or 3 counts. The others are for the grades of the
+    /// AD9288, of 100, 80 and 40 MSa/s for each half, and the time bases
+    /// that would be faster get fewer points. The device keeps the setting
+    /// when it is turned off.
+    pub fn set_max_sample_rate(&mut self, rate: f64) -> Result<()> {
+        // In whole Sa/s, rounded up: the firmware takes the fastest that
+        // is not above what it reads, and 142.9 MSa/s is 1e9 / 7. What
+        // `ACQ:SRAT:MAX?` answers, seven digits cut off, sets the same
+        // from its commit `ab0335d` on.
+        self.command(&format!("ACQ:SRAT:MAX {}", rate.max(0.0).ceil() as u64))
     }
 
     pub fn set_trigger_source(&mut self, channel: u8) -> Result<()> {

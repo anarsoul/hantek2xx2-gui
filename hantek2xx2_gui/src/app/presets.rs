@@ -1,7 +1,7 @@
 //! The presets: the menu of them in the toolbar, and what taking, keeping
 //! and deleting one does.
 
-use crate::settings::RATE_LIMIT_KEY;
+use crate::settings::MAX_RATE_KEY;
 use eframe::egui;
 
 use crate::cfg::DeviceFunction;
@@ -59,7 +59,7 @@ impl ScopeApp {
     pub(super) fn preset_text(&self) -> String {
         self.settings_text()
             .lines()
-            .filter(|line| !line.starts_with(RATE_LIMIT_KEY))
+            .filter(|line| !line.starts_with(MAX_RATE_KEY))
             .map(|line| format!("{line}\n"))
             .collect()
     }
@@ -82,9 +82,9 @@ impl ScopeApp {
 
     /// Sets what the lines of a preset have: what they have not stays.
     pub(super) fn take_preset(&mut self, text: &str) {
-        let kept = self.settings.rate_limit;
+        let kept = self.settings.max_rate.clone();
         self.take_settings(text);
-        self.settings.rate_limit = kept;
+        self.settings.max_rate = kept;
     }
 
     /// Sets what the lines have of the settings: what they have not stays.

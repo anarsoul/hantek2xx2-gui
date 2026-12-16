@@ -220,6 +220,49 @@ impl TimeScale {
     }
 }
 
+/// The highest sample rate of the device with one channel on, in MSa/s:
+/// one for each grade of its ADC, the AD9288, and one above them all.
+#[allow(non_camel_case_types)]
+#[derive(Display, Debug, Clone, EnumString, EnumIter, VariantNames, PartialEq, Eq)]
+pub enum MaxSampleRate {
+    msa250,
+    msa200,
+    msa142_9,
+    msa76_9,
+}
+
+impl MaxSampleRate {
+    pub fn my_iter() -> impl Iterator<Item = MaxSampleRate> {
+        Self::iter()
+    }
+
+    /// Those that a device with `can` has, the fastest first.
+    pub fn offered(can: &'static Capabilities) -> impl Iterator<Item = MaxSampleRate> {
+        Self::iter().filter(|it| has(can.max_sample_rates, it.rate()))
+    }
+
+    /// In Sa/s, as the device has it: 500 MHz divided by a whole number,
+    /// twice that with the two halves of the ADC.
+    pub fn rate(&self) -> f64 {
+        match self {
+            Self::msa250 => 250e6,
+            Self::msa200 => 200e6,
+            Self::msa142_9 => 1e9 / 7.0,
+            Self::msa76_9 => 1e9 / 13.0,
+        }
+    }
+
+    /// As the control shows it.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::msa250 => "250 MSa/s (over spec)",
+            Self::msa200 => "200 MSa/s",
+            Self::msa142_9 => "142.9 MSa/s",
+            Self::msa76_9 => "76.9 MSa/s",
+        }
+    }
+}
+
 #[allow(non_camel_case_types)]
 #[derive(Display, Debug, Clone, EnumString, EnumIter, VariantNames, PartialEq, Eq)]
 pub enum TriggerSlope {

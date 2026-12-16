@@ -341,18 +341,27 @@ fn generator() {
 }
 
 #[test]
-fn limit_of_the_sample_rate() {
+fn highest_sample_rate() {
     let mut scope = device(true);
+    let rates = scope.capabilities().max_sample_rates;
     scope.set_time_scale(50e-9).unwrap();
-    // It is on at first.
-    assert!(scope.scope_settings().unwrap().sample_rate_limit);
-    scope.set_sample_rate_limit(false).unwrap();
+    // 200 MSa/s at first.
+    assert_eq!(scope.scope_settings().unwrap().max_sample_rate, Some(200e6));
+    scope.set_max_sample_rate(250e6).unwrap();
     let fast = scope.scope_settings().unwrap();
-    assert!(!fast.sample_rate_limit);
+    assert_eq!(fast.max_sample_rate, Some(250e6));
     assert_eq!(fast.sample_rate, 250e6);
-    scope.set_sample_rate_limit(true).unwrap();
+    // Each is set as it is told, the device's seven digits too.
+    for &rate in rates {
+        scope.set_max_sample_rate(rate).unwrap();
+        let told = scope.scope_settings().unwrap().max_sample_rate.unwrap();
+        assert!((told / rate - 1.0).abs() < 1e-6, "{told} for {rate}");
+        scope.set_max_sample_rate(told).unwrap();
+        let again = scope.scope_settings().unwrap().max_sample_rate.unwrap();
+        assert_eq!(again, told);
+    }
+    scope.set_max_sample_rate(200e6).unwrap();
     let limited = scope.scope_settings().unwrap();
-    assert!(limited.sample_rate_limit);
     assert_eq!(limited.sample_rate, 200e6);
     // The points of a frame are as far apart.
     let frame = scope.frame().unwrap();
@@ -360,12 +369,16 @@ fn limit_of_the_sample_rate() {
     // Two channels share the ADC.
     scope.set_channel_on(2, true).unwrap();
     assert_eq!(scope.scope_settings().unwrap().sample_rate, 100e6);
-    scope.set_sample_rate_limit(false).unwrap();
+    scope.set_max_sample_rate(250e6).unwrap();
     assert_eq!(scope.scope_settings().unwrap().sample_rate, 125e6);
     // A time base that is not as fast is as it was.
-    scope.set_sample_rate_limit(true).unwrap();
+    scope.set_max_sample_rate(200e6).unwrap();
     scope.set_time_scale(1e-6).unwrap();
     assert_eq!(scope.scope_settings().unwrap().sample_rate, 100e6);
+    // But not with a slower limit.
+    scope.set_max_sample_rate(rates[3]).unwrap();
+    let rate = scope.scope_settings().unwrap().sample_rate;
+    assert!((rate / (5e8 / 13.0) - 1.0).abs() < 1e-6, "{rate}");
 }
 
 /// The virtual device on a TCP port of this computer, for one connection:

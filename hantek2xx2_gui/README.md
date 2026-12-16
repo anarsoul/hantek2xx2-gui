@@ -268,6 +268,9 @@ its edges. At 500 ns/div and faster the device takes one sample every 5 ns
 (200 MSa/s). The faster the time base, the fewer samples on the screen,
 down to twelve at 5 ns/div. With `Max sample rate` at 250 MSa/s, see
 [Settings](#settings), it takes one every 4 ns at 200 ns/div and faster.
+At 142.9 MSa/s it takes one every 7 ns at 500 ns/div and faster, and
+71.4 MSa/s at 1 µs/div; at 76.9 MSa/s one every 13 ns, and 38.5 MSa/s at
+1 µs/div and 2 µs/div.
 With both channels enabled, each channel has half the rate at 500 ns/div
 and faster. Each sample is marked with a dot when they are far enough
 apart.
@@ -516,13 +519,17 @@ chosen.
 
 `⚙` at the right of the toolbar opens the `Settings` window. `Device`
 shows the connected model and the version of its firmware.
-`Max sample rate` sets the highest sample rate of the device, `200 MSa/s`
-or `250 MSa/s (over spec)`, which is used at 200 ns/div and faster.
-250 MSa/s is above the rated speed of the ADC: it skips some codes then,
-and flat parts of a signal show spikes of 2 or 3 LSB. At 200 MSa/s, the
-default of the firmware, these time bases have 20 % fewer samples. With both channels
-enabled, each channel has half the rate. The device keeps this setting when
-it is turned off, and a preset does not change it.
+`Max sample rate` sets the highest sample rate of the device, with one
+channel enabled. Choose the one for the grade of its ADC, an AD9288:
+`200 MSa/s` for the AD9288-100, the default of the firmware, `142.9 MSa/s`
+for the -80 and `76.9 MSa/s` for the -40. `250 MSa/s (over spec)` is above
+the rated speed of every grade: the ADC skips some codes then, and flat
+parts of a signal show spikes of 2 or 3 LSB. A lower rate leaves fewer
+samples at the fast time bases: at 200 ns/div and faster with 200 MSa/s,
+at 1 µs/div and faster with 142.9 MSa/s, at 2 µs/div and faster with
+76.9 MSa/s. With both channels enabled, each channel has half the rate. The
+device keeps this setting when it is turned off, and a preset does not
+change it.
 `Control` turns the MCP server on or off, see [MCP server](#mcp-server).
 `Program` shows the program version; `Copy info` copies it with the
 operating system and the device, for a bug report. Esc closes the window.
