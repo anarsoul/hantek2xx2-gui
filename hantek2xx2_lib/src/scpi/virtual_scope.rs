@@ -28,6 +28,11 @@ const COUNTS_PER_DIVISION: f64 = 25.0;
 /// from the middle of the screen at most, in counts: four divisions.
 pub(crate) const VERTICAL_LIMIT: i8 = 100;
 pub(crate) const LEVEL_LIMIT: i8 = 100;
+
+/// A trigger level in counts of the screen, within `LEVEL_LIMIT`.
+fn level(counts: i32) -> i8 {
+    counts.clamp(i32::from(-LEVEL_LIMIT), i32::from(LEVEL_LIMIT)) as i8
+}
 /// Columns of the screen, 25 to a division, and how far from the middle
 /// the trigger can be put: nine divisions.
 const COLUMNS: i32 = 300;
@@ -293,6 +298,39 @@ impl Settings {
     pub(crate) fn trigger_level_mv(&self) -> i32 {
         let input = &self.channels[self.trigger_channel()];
         (i32::from(self.trigger.level) - i32::from(input.position)) * input.division_mv() / 25
+    }
+
+    /// Moves channel `ch` to `position`. The trigger level of that
+    /// channel moves with it and keeps its voltage, unless it would go
+    /// past `LEVEL_LIMIT`, where it stops: as the firmware does.
+    pub(crate) fn set_position(&mut self, ch: usize, position: i8) {
+        let position = position.clamp(-VERTICAL_LIMIT, VERTICAL_LIMIT);
+        if ch == self.trigger_channel() {
+            let shift = i32::from(position) - i32::from(self.channels[ch].position);
+            self.trigger.level = level(i32::from(self.trigger.level) + shift);
+        }
+        self.channels[ch].position = position;
+    }
+
+    /// Sets V/div of channel `ch`, an index of `SCALE_MV`. The trigger
+    /// level of that channel keeps its voltage, to the nearest count,
+    /// unless it would go past `LEVEL_LIMIT`: as the firmware does.
+    pub(crate) fn set_scale(&mut self, ch: usize, scale: u8) {
+        let scale = scale.min(SCALES as u8 - 1);
+        let input = &self.channels[ch];
+        if ch == self.trigger_channel() && scale != input.scale {
+            let position = i32::from(input.position);
+            let above = i32::from(self.trigger.level) - position;
+            let (old, new) = (
+                SCALE_MV[usize::from(input.scale).min(SCALES - 1)],
+                SCALE_MV[usize::from(scale)],
+            );
+            let product = above * old;
+            // To the nearest, half way away from 0.
+            let above = (product + product.signum() * new / 2) / new;
+            self.trigger.level = level(position + above);
+        }
+        self.channels[ch].scale = scale;
     }
 
     fn interleaved(&self) -> bool {

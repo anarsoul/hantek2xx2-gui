@@ -176,19 +176,26 @@ fn keeps_what_it_is_set_to() {
     assert_eq!(scpi.query_f64("ACQ:SRAT?").unwrap(), 125e6);
     scpi.command("TIM:SCAL 1 ms").unwrap();
 
-    // The position is kept in divisions, the level on the screen.
+    // The position is kept in divisions. The trigger level keeps its
+    // voltage when its channel is moved or gets another V/div, up to four
+    // divisions from the middle: the 1 V of before stopped at 0.8 V at
+    // 200 mV/div.
     scpi.command("CHAN1:OFFS 1").unwrap();
     assert_eq!(scpi.query_f64("CHAN1:OFFS?").unwrap(), 1.0);
-    assert_eq!(scpi.query_f64("TRIG:EDGE:LEV?").unwrap(), 0.0);
+    assert_eq!(scpi.query_f64("TRIG:EDGE:LEV?").unwrap(), 0.8);
     scpi.command("CHAN1:PROB 10").unwrap();
     assert_eq!(
         scpi.query("CHAN1:PROB?;CHAN1:SCAL?;CHAN1:OFFS?").unwrap(),
         "10;5.0e+00;1.0e+01"
     );
-    scpi.command("TRIG:EDGE:LEV -5").unwrap();
-    assert_eq!(scpi.query_f64("TRIG:EDGE:LEV?").unwrap(), -5.0);
+    scpi.command("TRIG:EDGE:LEV -10").unwrap();
+    assert_eq!(scpi.query_f64("TRIG:EDGE:LEV?").unwrap(), -10.0);
     scpi.command("CHAN1:OFFS 0").unwrap();
-    assert_eq!(scpi.query_f64("TRIG:EDGE:LEV?").unwrap(), 5.0);
+    assert_eq!(scpi.query_f64("TRIG:EDGE:LEV?").unwrap(), -10.0);
+    scpi.command("CHAN1:SCAL 10").unwrap();
+    assert_eq!(scpi.query_f64("TRIG:EDGE:LEV?").unwrap(), -10.0);
+    scpi.command("CHAN1:SCAL 5").unwrap();
+    assert_eq!(scpi.query_f64("TRIG:EDGE:LEV?").unwrap(), -10.0);
 
     scpi.command("TIM:OFFS 2ms").unwrap();
     assert_eq!(scpi.query_f64("TIM:OFFS?").unwrap(), 2e-3);
@@ -389,7 +396,9 @@ fn coupling_and_probe() {
     // The signals are volts at the tip of the probe.
     scpi.command("CHAN1:COUP DC;CHAN1:PROB 10").unwrap();
     assert_eq!(scpi.query_f64("CHAN1:SCAL?").unwrap(), 5.0);
-    let (low, high) = capture(&mut scpi, "CHAN1:SCAL 1");
+    // The level kept its voltage of 10 V up to the edge of the screen,
+    // 4 V, above the signal.
+    let (low, high) = capture(&mut scpi, "CHAN1:SCAL 1;TRIG:EDGE:LEV 1");
     assert!(close(low, 0.0) && close(high, 2.0), "{low} {high}");
 }
 

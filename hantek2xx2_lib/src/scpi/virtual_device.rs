@@ -1588,7 +1588,7 @@ impl VirtualScpi {
                 let probe = settings.channels[channel].probe() as u64;
                 let scale = nearest(uv as u64, SCALES, |i| SCALE_MV[i] as u64 * 1000 * probe) as u8;
                 self.set_scope(now, None, |new| {
-                    new.channels[channel].scale = scale;
+                    new.set_scale(channel, scale);
                     Ok(())
                 })
                 .map(|()| None)
@@ -1612,7 +1612,7 @@ impl VirtualScpi {
                     return Err(OUT_OF_RANGE);
                 }
                 self.set_scope(now, None, |new| {
-                    new.channels[channel].position = position as i8;
+                    new.set_position(channel, position as i8);
                     Ok(())
                 })
                 .map(|()| None)
