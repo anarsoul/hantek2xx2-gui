@@ -66,8 +66,9 @@ pub struct FrameChannel {
     /// each of the stretches that the points are then.
     pub points: Vec<u8>,
     /// The highest sample of each stretch, as many as there are points:
-    /// OpenOSC sends more samples than were asked for so. Empty if the
-    /// points are the samples.
+    /// OpenOSC sends more samples than were asked for so, and so does
+    /// `WAV:POIN` with its modes `PEAK` and `MEAN`, whose mean is not
+    /// kept. Empty if the points are the samples.
     pub highs: Vec<u8>,
     /// The time between two samples as they were captured, in s: less than
     /// `x_increment` where a point is a stretch of them.
@@ -128,7 +129,7 @@ impl Frame {
             return Err(FrameError("the channel count is not 1 or 2"));
         }
         let mut channels = Vec::with_capacity(count);
-        let mut paired = Vec::with_capacity(count);
+        let mut widths = Vec::with_capacity(count);
         for _ in 0..count {
             let (name, preamble) = line(&mut rest)?
                 .split_once(',')
@@ -138,9 +139,15 @@ impl Frame {
                 "CHAN2" => 2,
                 _ => return Err(FrameError("the channel name is unknown")),
             };
-            // The second field is the type. Only 1 is not one byte a point:
-            // the lowest and the highest sample of each stretch.
-            let pairs = preamble.split(',').nth(1).map(str::trim) == Some("1");
+            // The second field is the type: the bytes of a point. 1 is the
+            // lowest and the highest sample of each stretch, 2 these and
+            // their mean as a 16-bit number.
+            let width = match preamble.split(',').nth(1).map(str::trim) {
+                Some("0") => 1,
+                Some("1") => 2,
+                Some("2") => 4,
+                _ => return Err(FrameError("the type of a channel is unknown")),
+            };
             let preamble =
                 Preamble::parse(preamble).ok_or(FrameError("a preamble is not valid"))?;
             channels.push(FrameChannel {
@@ -150,26 +157,25 @@ impl Frame {
                 points: Vec::new(),
                 highs: Vec::new(),
             });
-            paired.push(pairs);
+            widths.push(width);
         }
         let total: usize = channels
             .iter()
-            .zip(&paired)
-            .map(|(c, &pairs)| c.preamble.points * if pairs { 2 } else { 1 })
+            .zip(&widths)
+            .map(|(c, &width)| c.preamble.points * width)
             .sum();
         if rest.len() != total {
             return Err(FrameError(
                 "the number of points does not match the preambles",
             ));
         }
-        for (channel, pairs) in channels.iter_mut().zip(paired) {
-            let count = channel.preamble.points;
-            let (points, after) = rest.split_at(if pairs { 2 * count } else { count });
-            if pairs {
-                channel.points = points.iter().step_by(2).copied().collect();
-                channel.highs = points.iter().skip(1).step_by(2).copied().collect();
-            } else {
+        for (channel, width) in channels.iter_mut().zip(widths) {
+            let (points, after) = rest.split_at(channel.preamble.points * width);
+            if width == 1 {
                 channel.points = points.to_vec();
+            } else {
+                channel.points = points.iter().step_by(width).copied().collect();
+                channel.highs = points.iter().skip(1).step_by(width).copied().collect();
             }
             rest = after;
         }
@@ -189,8 +195,8 @@ mod tests {
     #[test]
     fn parses_the_example_of_the_firmware() {
         let mut bytes = b"4711,2\n\
-            CHAN1,0,2,4,1,1.0e-05,-1.536e-02,0,2.0e-02,0,128\n\
-            CHAN2,0,2,4,1,1.0e-05,-1.536e-02,0,4.0e-02,-25,128\n"
+            CHAN1,0,0,4,1,1.0e-05,-1.536e-02,0,2.0e-02,0,128\n\
+            CHAN2,0,0,4,1,1.0e-05,-1.536e-02,0,4.0e-02,-25,128\n"
             .to_vec();
         // A point may be the byte that ends a line.
         bytes.extend([128, 10, 228, 28, 103, 10, 10, 78]);
@@ -220,8 +226,18 @@ mod tests {
     }
 
     #[test]
+    fn lowest_highest_and_mean() {
+        // The mean, 0x0100 and 0xff00, is left out.
+        let frame =
+            Frame::parse(b"7,1\nCHAN1,0,2,2,1,1e-5,0,0,1,0,128\n\x01\x09\x00\x01\x02\x08\x00\xff")
+                .unwrap();
+        assert_eq!(frame.channels[0].points, [1, 2]);
+        assert_eq!(frame.channels[0].highs, [9, 8]);
+    }
+
+    #[test]
     fn refuses_what_is_no_frame() {
-        let one = "CHAN2,0,2,2,1,1.0e-05,0,0,2.0e-02,0,128\n";
+        let one = "CHAN2,0,0,2,1,1.0e-05,0,0,2.0e-02,0,128\n";
         assert!(Frame::parse(format!("7,1\n{one}ab").as_bytes()).is_ok());
         for bad in [
             "".to_string(),
@@ -231,9 +247,11 @@ mod tests {
             format!("7,2\n{one}ab"),
             format!("7,3\n{one}ab"),
             format!("x,1\n{one}ab"),
-            "7,1\nCHAN3,0,2,2,1,1.0e-05,0,0,2.0e-02,0,128\nab".to_string(),
-            "7,1\nCHAN1,0,2,2,1,1.0e-05,0,0,2.0e-02,0\nab".to_string(),
-            "7,1\nCHAN1,0,2,NAN,1,1.0e-05,0,0,2.0e-02,0,128\nab".to_string(),
+            "7,1\nCHAN3,0,0,2,1,1.0e-05,0,0,2.0e-02,0,128\nab".to_string(),
+            "7,1\nCHAN1,0,0,2,1,1.0e-05,0,0,2.0e-02,0\nab".to_string(),
+            "7,1\nCHAN1,0,0,NAN,1,1.0e-05,0,0,2.0e-02,0,128\nab".to_string(),
+            "7,1\nCHAN1,0,3,2,1,1.0e-05,0,0,2.0e-02,0,128\nab".to_string(),
+            "7,1\nCHAN1,0,2,2,1,1.0e-05,0,0,2.0e-02,0,128\nabcd".to_string(),
         ] {
             assert!(Frame::parse(bad.as_bytes()).is_err(), "{bad:?}");
         }
