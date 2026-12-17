@@ -219,10 +219,6 @@ pub enum Command {
     Sync,
     /// Have the device find its settings by itself, as its Auto key does.
     AutoSet,
-    /// Lose the reply of the next line to the virtual device that has
-    /// this in it, as a serial line may.
-    #[cfg(test)]
-    LoseReply(&'static str),
 }
 
 pub struct Capture {
@@ -436,9 +432,6 @@ struct Worker {
     readback_pending: bool,
     /// What could not be read and is to be read again.
     unread: Unread,
-    /// The replies the next virtual device is to lose.
-    #[cfg(test)]
-    lose: Vec<&'static str>,
     /// [`Event::Waiting`] was sent, and no capture since.
     told_waiting: bool,
     /// When the last capture came, or when it was begun to wait for one.
@@ -532,8 +525,6 @@ impl Worker {
             acquire: AcquireMode::Stop,
             readback_pending: false,
             unread: Unread::default(),
-            #[cfg(test)]
-            lose: Vec::new(),
             told_waiting: false,
             capture_at: Instant::now(),
             applied: 0,
@@ -691,13 +682,6 @@ impl Worker {
         match command {
             // Ends the thread before it gets here.
             Command::Quit => {}
-            #[cfg(test)]
-            Command::LoseReply(text) => {
-                match self.device.as_mut().and_then(Device::virtual_device) {
-                    Some(virtual_device) => virtual_device.lose_reply(text),
-                    None => self.lose.push(text),
-                }
-            }
             Command::Signal(channel, signal) => {
                 let Some(kept) = self.signals.get_mut(channel) else {
                     return;
@@ -839,10 +823,6 @@ impl Worker {
                 if let Some(virtual_device) = device.virtual_device() {
                     for (channel, signal) in self.signals.into_iter().enumerate() {
                         virtual_device.set_signal(channel + 1, signal);
-                    }
-                    #[cfg(test)]
-                    for text in self.lose.drain(..) {
-                        virtual_device.lose_reply(text);
                     }
                 }
                 ("Virtual", String::new(), device)
@@ -1147,17 +1127,88 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::io::{self, BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::ops::Deref;
+    use std::sync::Mutex;
 
-    /// A worker connected to the virtual device, and what it sent of that.
-    fn virtual_scope() -> (DeviceHandle, Vec<Event>) {
+    use super::*;
+    use crate::simulator::Simulator;
+
+    /// A worker connected to the virtual device of hantek2xx2-fw. The
+    /// worker goes first: it leaves the device in order.
+    struct Scope {
+        handle: DeviceHandle,
+        simulator: Simulator,
+    }
+
+    impl Deref for Scope {
+        type Target = DeviceHandle;
+
+        fn deref(&self) -> &DeviceHandle {
+            &self.handle
+        }
+    }
+
+    /// A worker connected to the virtual device, which has `ch1` at its
+    /// channel 1, and what it sent of that. None, for the test to be
+    /// skipped, if there is no virtual device to run: see [`Simulator`].
+    fn virtual_scope(ch1: &str) -> Option<(Scope, Vec<Event>)> {
+        let simulator = Simulator::start(&["--ch1", ch1])?;
         let handle = DeviceHandle::spawn(egui::Context::default());
-        handle.send(Command::Connect(Target::Virtual));
-        let mut events = events_until(&handle, |event| matches!(event, Event::Firmware(_)));
+        let mut events = connect(&handle, &simulator.address);
         // Which ports this computer has is told first, and is not of
         // this.
         events.retain(|event| !matches!(event, Event::Ports(_)));
-        (handle, events)
+        Some((Scope { handle, simulator }, events))
+    }
+
+    /// The sine that the channel has where a test does not care.
+    const SINE: &str = "sine,1000,2";
+
+    fn connect(handle: &DeviceHandle, address: &str) -> Vec<Event> {
+        handle.send(Command::Connect(Target::Network(address.to_owned())));
+        events_until(handle, |event| matches!(event, Event::Firmware(_)))
+    }
+
+    /// Between a program and the virtual device: what loses a line, as a
+    /// serial port may.
+    struct Lossy {
+        address: String,
+        /// The next line with this in it does not get to the device.
+        lose: Arc<Mutex<Option<&'static str>>>,
+    }
+
+    impl Lossy {
+        /// For one connection to the device at `device`.
+        fn to(device: &str) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let lose = Arc::new(Mutex::new(None));
+            let (device, losing) = (device.to_owned(), lose.clone());
+            thread::spawn(move || -> io::Result<()> {
+                let (program, _) = listener.accept()?;
+                let mut to_device = TcpStream::connect(device)?;
+                let (mut replies, mut to_program) = (to_device.try_clone()?, program.try_clone()?);
+                thread::spawn(move || io::copy(&mut replies, &mut to_program));
+                for line in BufReader::new(program).split(b'\n') {
+                    let mut line = line?;
+                    let mut lose = losing.lock().unwrap();
+                    if lose.is_some_and(|text| String::from_utf8_lossy(&line).contains(text)) {
+                        *lose = None;
+                        continue;
+                    }
+                    line.push(b'\n');
+                    to_device.write_all(&line)?;
+                }
+                to_device.shutdown(std::net::Shutdown::Both)
+            });
+            Self { address, lose }
+        }
+
+        fn lose(&self, text: &'static str) {
+            *self.lose.lock().unwrap() = Some(text);
+        }
     }
 
     /// The events of the worker up to the first that is `last`.
@@ -1196,9 +1247,13 @@ mod tests {
     /// they are read again without being asked for.
     #[test]
     fn settings_read_again() {
+        let Some(simulator) = Simulator::start(&[]) else {
+            return;
+        };
+        let lossy = Lossy::to(&simulator.address);
         let handle = DeviceHandle::spawn(egui::Context::default());
-        handle.send(Command::LoseReply("CHAN1:DISP?"));
-        handle.send(Command::Connect(Target::Virtual));
+        lossy.lose("CHAN1:DISP?");
+        handle.send(Command::Connect(Target::Network(lossy.address.clone())));
         let events = events_until(&handle, |event| matches!(event, Event::Connected(..)));
         assert!(matches!(events.last(), Some(Event::Connected(_, None, ..))));
         let events = events_until(&handle, |event| matches!(event, Event::Settings(..)));
@@ -1208,8 +1263,13 @@ mod tests {
     /// The same of the generator: nothing comes of it until it is read.
     #[test]
     fn generator_read_again() {
-        let (handle, _) = virtual_scope();
-        handle.send(Command::LoseReply("SOUR:FUNC?"));
+        let Some(simulator) = Simulator::start(&[]) else {
+            return;
+        };
+        let lossy = Lossy::to(&simulator.address);
+        let handle = DeviceHandle::spawn(egui::Context::default());
+        connect(&handle, &lossy.address);
+        lossy.lose("SOUR:FUNC?");
         handle.send(Command::Apply(vec![Box::new(|device| {
             device.set_mode(Mode::Generator)
         })]));
@@ -1259,17 +1319,15 @@ mod tests {
     /// Nothing answers: the window is told, and there is no device.
     #[test]
     fn no_connection_is_an_error() {
-        let address = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.local_addr().unwrap().to_string()
-        };
+        // Nothing listens at this port, which is reserved.
+        let address = "127.0.0.1:1";
         let handle = DeviceHandle::spawn(egui::Context::default());
-        handle.send(Command::Connect(Target::Network(address.clone())));
+        handle.send(Command::Connect(Target::Network(address.to_owned())));
         let events = events_until(&handle, |event| matches!(event, Event::Error(_)));
         let Some(Event::Error(message)) = events.last() else {
             panic!("no error");
         };
-        assert!(message.contains(&address));
+        assert!(message.contains(address));
         assert!(
             !events
                 .iter()
@@ -1313,21 +1371,44 @@ mod tests {
 
     #[test]
     fn connects_to_the_virtual_device() {
-        let (_handle, events) = virtual_scope();
+        let Some((scope, events)) = virtual_scope(SINE) else {
+            return;
+        };
         let Event::Connected(name, Some(settings), Some(true), through, _) = &events[0] else {
             panic!("not connected");
         };
-        assert!(through.is_empty());
-        assert_eq!(name, "Virtual 2D72");
+        assert_eq!(through, &scope.simulator.address);
+        assert_eq!(name, "Network 2D72");
         assert!(settings.state != TriggerState::Stopped && settings.channels[0].on);
         assert!(matches!(&events[1], Event::Firmware(version) if !version.is_empty()));
+    }
+
+    /// The program of the virtual device ends: that is told at once, while
+    /// the device is asked nothing and while it captures.
+    #[test]
+    fn device_that_ends_is_gone() {
+        for mode in [AcquireMode::Stop, AcquireMode::Run] {
+            let Some((scope, _)) = virtual_scope(SINE) else {
+                return;
+            };
+            let Scope { handle, simulator } = scope;
+            handle.send(acquire(mode));
+            if mode == AcquireMode::Run {
+                events_until(&handle, |event| matches!(event, Event::Capture(_)));
+            }
+            drop(simulator);
+            let events = events_within(&handle, 2, |event| matches!(event, Event::Disconnected));
+            assert!(events.iter().any(|event| matches!(event, Event::Error(_))));
+        }
     }
 
     /// The spectrum of the device, chosen with its keys, is left: the
     /// program makes its own.
     #[test]
     fn leaves_the_spectrum_of_the_device() {
-        let (handle, _) = virtual_scope();
+        let Some((handle, _)) = virtual_scope(SINE) else {
+            return;
+        };
         let is = |mode: TimeMode| move |event: &Event| matches!(event, Event::Settings(read, _) if read.time_mode == mode);
         handle.send(Command::Apply(vec![Box::new(|device| {
             device.set_time_mode(TimeMode::Fft)
@@ -1340,7 +1421,9 @@ mod tests {
 
     #[test]
     fn captures_while_it_runs() {
-        let (handle, _) = virtual_scope();
+        let Some((handle, _)) = virtual_scope(SINE) else {
+            return;
+        };
         handle.send(acquire(AcquireMode::Run));
         for _ in 0..3 {
             let events = events_until(&handle, |event| matches!(event, Event::Capture(_)));
@@ -1376,7 +1459,9 @@ mod tests {
     /// they were changed from here: its keys are locked.
     #[test]
     fn settings_are_not_asked_for_while_it_runs() {
-        let (handle, _) = virtual_scope();
+        let Some((handle, _)) = virtual_scope(SINE) else {
+            return;
+        };
         handle.send(acquire(AcquireMode::Run));
         let since = Instant::now();
         let (mut captures, mut settings) = (0, 0);
@@ -1410,14 +1495,9 @@ mod tests {
 
     #[test]
     fn slow_capture_comes_in_parts() {
-        let (handle, _) = virtual_scope();
-        handle.send(Command::Signal(
-            0,
-            VirtualSignal {
-                frequency: 2.0,
-                ..VirtualSignal::default_of(1)
-            },
-        ));
+        let Some((handle, _)) = virtual_scope("sine,2,2") else {
+            return;
+        };
         handle.send(Command::Apply(vec![Box::new(|device| {
             device.set_time_scale(0.1)
         })]));
@@ -1441,14 +1521,9 @@ mod tests {
 
     #[test]
     fn single_capture_ends() {
-        let (handle, _) = virtual_scope();
-        handle.send(Command::Signal(
-            0,
-            VirtualSignal {
-                waveform: VirtualWaveform::Off,
-                ..VirtualSignal::default_of(1)
-            },
-        ));
+        let Some((handle, _)) = virtual_scope("off") else {
+            return;
+        };
         handle.send(acquire(AcquireMode::Single));
         let events = events_until(&handle, |event| matches!(event, Event::AcquireStopped));
         let captures: Vec<_> = events
@@ -1477,7 +1552,9 @@ mod tests {
 
     #[test]
     fn starts_a_stopped_scope() {
-        let (handle, _) = virtual_scope();
+        let Some((handle, _)) = virtual_scope(SINE) else {
+            return;
+        };
         let applied = handle.applies() + 1;
         handle.send(Command::Apply(vec![Box::new(|device| device.stop())]));
         let events = events_until(
@@ -1503,7 +1580,9 @@ mod tests {
 
     #[test]
     fn reads_the_multimeter() {
-        let (handle, _) = virtual_scope();
+        let Some((handle, _)) = virtual_scope(SINE) else {
+            return;
+        };
         // From a scope that runs, as the window does it: the function
         // first, then the end of the captures.
         handle.send(acquire(AcquireMode::Run));
@@ -1518,7 +1597,7 @@ mod tests {
         let Some(Event::Dmm(reading, _, _)) = events.last() else {
             unreachable!();
         };
-        assert_eq!(reading.to_string(), "3.300 V DC");
+        assert_eq!(reading.to_string(), "1.500 V DC");
         assert!(
             events
                 .iter()
@@ -1530,7 +1609,9 @@ mod tests {
     /// more than once counts once, and one that is held not at all.
     #[test]
     fn statistics_of_the_multimeter() {
-        let (handle, _) = virtual_scope();
+        let Some((handle, _)) = virtual_scope(SINE) else {
+            return;
+        };
         handle.send(Command::Apply(vec![Box::new(|device| {
             device.set_mode(Mode::Multimeter)
         })]));

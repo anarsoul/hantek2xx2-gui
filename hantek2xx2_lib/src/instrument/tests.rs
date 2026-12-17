@@ -1,25 +1,57 @@
-use super::*;
-use crate::models::{VirtualSignal, VirtualWaveform};
+use std::ops::{Deref, DerefMut};
 
-/// A device that answers at once, with a square of 1 kHz from 0 V to 2 V
-/// on channel 1 and a sine of 5 kHz and 1 V around 0.5 V on channel 2.
-fn device(generator: bool) -> Instrument<VirtualScpi> {
-    let mut device = if generator {
-        VirtualScpi::new()
-    } else {
-        VirtualScpi::without_generator()
-    };
-    device.set_quick(true);
-    let signal = |waveform, frequency, amplitude, offset| VirtualSignal {
-        waveform,
-        frequency,
-        amplitude,
-        offset,
-        noise: 0.0,
-    };
-    device.set_signal(1, signal(VirtualWaveform::Square, 1000.0, 2.0, 1.0));
-    device.set_signal(2, signal(VirtualWaveform::Sine, 5000.0, 1.0, 0.5));
-    Instrument::new(device).unwrap()
+use super::*;
+
+#[path = "../../tests/common/simulator.rs"]
+mod simulator;
+
+use simulator::Simulator;
+
+/// The virtual device of hantek2xx2-fw and the connection to it.
+struct Device {
+    scope: Instrument<TcpPort>,
+    simulator: Simulator,
+}
+
+impl Deref for Device {
+    type Target = Instrument<TcpPort>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.scope
+    }
+}
+
+impl DerefMut for Device {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.scope
+    }
+}
+
+/// A device with a square of 1 kHz from 0 V to 2 V on channel 1 and a sine
+/// of 5 kHz and 1 V around 0.5 V on channel 2. None, for the test to be
+/// skipped, if there is no virtual device to run: see [`Simulator`].
+fn device(generator: bool) -> Option<Device> {
+    let mut arguments = vec!["--ch1", "square,1000,2,1", "--ch2", "sine,5000,1,0.5"];
+    if !generator {
+        arguments.push("--no-generator");
+    }
+    let simulator = Simulator::start(&arguments)?;
+    let scope = Instrument::connect(&simulator.address).unwrap();
+    Some(Device { scope, simulator })
+}
+
+/// Asks until `what` is true of the answer: the firmware does some of
+/// what it is told a moment later.
+fn until<V: std::fmt::Debug>(mut ask: impl FnMut() -> V, what: impl Fn(&V) -> bool) -> V {
+    let since = std::time::Instant::now();
+    loop {
+        let answer = ask();
+        if what(&answer) {
+            return answer;
+        }
+        assert!(since.elapsed() < Duration::from_secs(10), "{answer:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn code<V: std::fmt::Debug>(result: Result<V>) -> i32 {
@@ -35,7 +67,11 @@ fn close(a: f64, b: f64) -> bool {
 
 #[test]
 fn tells_what_it_is() {
-    let with = device(true);
+    let Some(with) = device(true) else {
+        return;
+    };
+    let firmware = with.identity().firmware.clone();
+    assert!(!firmware.is_empty());
     assert_eq!(
         *with.identity(),
         Identity {
@@ -43,11 +79,13 @@ fn tells_what_it_is() {
             model: "2D72".to_string(),
             generator: true,
             bandwidth_mhz: Some(70),
-            serial_number: Some("VIRTUAL000000000-70".to_string()),
-            firmware: "0.1.0".to_string(),
+            serial_number: Some("VIRTUAL0001-70".to_string()),
+            firmware,
         }
     );
-    let without = device(false);
+    let Some(without) = device(false) else {
+        return;
+    };
     assert_eq!(without.identity().model, "2C72");
     assert!(!without.identity().generator);
 
@@ -59,7 +97,9 @@ fn tells_what_it_is() {
 
 #[test]
 fn reads_what_it_sets() {
-    let mut scope = device(true);
+    let Some(mut scope) = device(true) else {
+        return;
+    };
     let start = scope.scope_settings().unwrap();
     assert!(start.channels[0].on && !start.channels[1].on);
     assert_eq!(start.channels[0].scale, 0.5);
@@ -131,7 +171,10 @@ fn reads_what_it_sets() {
     scope.set_time_mode(TimeMode::Roll).unwrap();
     let roll = scope.scope_settings().unwrap();
     assert_eq!(roll.time_mode, TimeMode::Roll);
-    assert_eq!(roll.state, TriggerState::Roll);
+    until(
+        || scope.trigger_state().unwrap(),
+        |state| *state == TriggerState::Roll,
+    );
     assert!(scope.errors().unwrap().is_empty());
 }
 
@@ -139,33 +182,38 @@ fn reads_what_it_sets() {
 /// is to be able to read the settings of, and to leave.
 #[test]
 fn spectrum_mode() {
-    let mut scope = device(true);
+    let Some(mut scope) = device(true) else {
+        return;
+    };
     scope.set_channel_on(2, true).unwrap();
     scope.set_time_mode(TimeMode::Fft).unwrap();
     let fft = scope.scope_settings().unwrap();
     assert_eq!(fft.time_mode, TimeMode::Fft);
     assert!(fft.channels[0].on && !fft.channels[1].on);
     // The captures are the samples, as in Y-T.
-    assert_eq!(scope.frame().unwrap().channels.len(), 1);
+    until(|| scope.frame().unwrap(), |frame| frame.channels.len() == 1);
     scope.set_time_mode(TimeMode::Main).unwrap();
     assert_eq!(scope.scope_settings().unwrap().time_mode, TimeMode::Main);
 }
 
 #[test]
 fn captures() {
-    let mut scope = device(true);
-    // The capture that is held is of before the setting changed.
-    std::thread::sleep(Duration::from_millis(100));
-    scope.set_channel_on(2, true).unwrap();
+    let Some(mut scope) = device(true) else {
+        return;
+    };
     assert_eq!(scope.frame().unwrap().channels.len(), 1);
-    let first = scope.frame().unwrap();
-    assert_eq!(first.channels.len(), 2);
+    scope.set_channel_on(2, true).unwrap();
+    // The first may be of before the setting changed.
+    let first = until(|| scope.frame().unwrap(), |frame| frame.channels.len() == 2);
     let one = first.channel(1).unwrap();
     assert_eq!(one.points.len(), DEPTH);
     let volts: Vec<f64> = one.points.iter().map(|&p| one.preamble.volts(p)).collect();
     let low = volts.iter().copied().fold(f64::MAX, f64::min);
     let high = volts.iter().copied().fold(f64::MIN, f64::max);
-    assert!(close(low, 0.0) && close(high, 2.0), "{low} {high}");
+    assert!(
+        low.abs() < 0.07 && (high - 2.0).abs() < 0.07,
+        "{low} {high}"
+    );
     // The trigger is at 0 s, the middle of the capture, or a sample or two
     // before that.
     let before = one.preamble.seconds(1536) / one.preamble.x_increment;
@@ -206,10 +254,13 @@ fn captures() {
 
 #[test]
 fn whole_captures_whatever_another_program_left() {
-    let mut device = VirtualScpi::new();
-    device.set_quick(true);
-    device.write_all(b"WAV:STAR 2000;WAV:STOP 2500\n").unwrap();
-    let mut scope = Instrument::new(device).unwrap();
+    let Some(mut device) = device(true) else {
+        return;
+    };
+    device.command("WAV:STAR 2000;WAV:STOP 2500").unwrap();
+    let Device { scope, simulator } = device;
+    drop(scope);
+    let mut scope = Instrument::connect(&simulator.address).unwrap();
     std::thread::sleep(Duration::from_millis(100));
     let frame = scope.frame().unwrap();
     assert_eq!(frame.channel(1).unwrap().points.len(), DEPTH);
@@ -218,22 +269,25 @@ fn whole_captures_whatever_another_program_left() {
 
 #[test]
 fn late_reply_is_not_the_next() {
-    let mut scope = device(true);
-    scope.scpi().port_mut().set_quick(false);
+    let Some(mut scope) = device(true) else {
+        return;
+    };
     // The auto set takes its time: too long for this.
     let result = scope.ask(|scpi| scpi.command_within("AUT", Duration::from_millis(50)));
     assert!(matches!(
         result,
         Err(InstrumentError::Scpi(ScpiError::Timeout))
     ));
-    std::thread::sleep(Duration::from_millis(1700));
+    std::thread::sleep(Duration::from_secs(5));
     // Its reply is there by now, and is not taken for the state.
     assert_eq!(scope.trigger_state().unwrap(), TriggerState::Triggered);
 }
 
 #[test]
 fn modes_and_remote() {
-    let mut scope = device(true);
+    let Some(mut scope) = device(true) else {
+        return;
+    };
     assert_eq!(scope.mode().unwrap(), Mode::Scope);
     assert!(!scope.remote().unwrap());
     scope.set_remote(true).unwrap();
@@ -247,7 +301,9 @@ fn modes_and_remote() {
 
 #[test]
 fn multimeter() {
-    let mut meter = device(true);
+    let Some(mut meter) = device(true) else {
+        return;
+    };
     assert_eq!(code(meter.dmm_reading()), -230);
     meter.set_mode(Mode::Multimeter).unwrap();
     for &function in meter.capabilities().dmm_functions {
@@ -255,13 +311,13 @@ fn multimeter() {
         assert_eq!(meter.dmm_function().unwrap(), function);
     }
     meter.set_dmm_function(DmmFunction::DcMillivolts).unwrap();
-    assert_eq!(meter.dmm_next_value().unwrap(), Some(0.125));
-    assert_eq!(meter.dmm_value().unwrap(), Some(0.125));
+    assert_eq!(meter.dmm_next_value().unwrap(), Some(0.1234));
+    assert_eq!(meter.dmm_value().unwrap(), Some(0.1234));
     let reading = meter.dmm_reading().unwrap();
     assert_eq!(
         reading,
         DmmReading {
-            digits: Some(1250),
+            digits: Some(1234),
             negative: false,
             decimals: 1,
             places: 4,
@@ -271,16 +327,16 @@ fn multimeter() {
             flags: vec!["DC".to_string(), "AUTO".to_string()],
         }
     );
-    assert!(close(reading.value().unwrap(), 0.125));
+    assert!(close(reading.value().unwrap(), 0.1234));
     assert!(reading.has("DC") && !reading.has("HOLD"));
     let statistics = meter.dmm_statistics().unwrap();
     assert!(statistics.count >= 1 && statistics.sequence >= statistics.count);
     assert_eq!(
         statistics.values,
         Some(DmmExtremes {
-            min: 0.125,
-            max: 0.125,
-            mean: 0.125
+            min: 0.1234,
+            max: 0.1234,
+            mean: 0.1234
         })
     );
     // As the firmware may have it, and as it was before it counted.
@@ -321,7 +377,9 @@ fn multimeter() {
 
 #[test]
 fn generator() {
-    let mut generator = device(true);
+    let Some(mut generator) = device(true) else {
+        return;
+    };
     assert!(generator.generator_present().unwrap());
     assert_eq!(generator.signal().unwrap(), (1000.0, 50.0));
     generator.set_waveform(Waveform::Sine).unwrap();
@@ -358,7 +416,9 @@ fn generator() {
     assert_eq!(code(generator.set_trapezoid(50.0, 50.0, 50.0)), -222);
 
     // A model without one has the test signal only.
-    let mut without = device(false);
+    let Some(mut without) = device(false) else {
+        return;
+    };
     assert!(!without.generator_present().unwrap());
     without.set_frequency(5000.0).unwrap();
     without.set_duty_cycle(25.0).unwrap();
@@ -370,7 +430,9 @@ fn generator() {
 
 #[test]
 fn highest_sample_rate() {
-    let mut scope = device(true);
+    let Some(mut scope) = device(true) else {
+        return;
+    };
     let rates = scope.capabilities().max_sample_rates;
     scope.set_time_scale(50e-9).unwrap();
     // 200 MSa/s at first.
@@ -392,8 +454,10 @@ fn highest_sample_rate() {
     let limited = scope.scope_settings().unwrap();
     assert_eq!(limited.sample_rate, 200e6);
     // The points of a frame are as far apart.
-    let frame = scope.frame().unwrap();
-    assert_eq!(frame.channels[0].preamble.x_increment, 5e-9);
+    until(
+        || scope.frame().unwrap(),
+        |frame| frame.channels[0].preamble.x_increment == 5e-9,
+    );
     // Two channels share the ADC.
     scope.set_channel_on(2, true).unwrap();
     assert_eq!(scope.scope_settings().unwrap().sample_rate, 100e6);
@@ -411,7 +475,9 @@ fn highest_sample_rate() {
 
 #[test]
 fn interleaved_sampling() {
-    let mut scope = device(true);
+    let Some(mut scope) = device(true) else {
+        return;
+    };
     assert!(scope.capabilities().interleave);
     scope.set_time_scale(50e-9).unwrap();
     let on = scope.scope_settings().unwrap();
@@ -421,60 +487,35 @@ fn interleaved_sampling() {
     assert_eq!((off.interleave, off.sample_rate), (Some(false), 100e6));
 }
 
-/// The virtual device on a TCP port of this computer, for one connection:
-/// what `hantek2xx2_sim` is. Returns its address.
-fn virtual_on_tcp() -> String {
-    use std::io::ErrorKind;
-    use std::net::TcpListener;
-
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap().to_string();
-    std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_millis(1)))
-            .unwrap();
-        let mut device = VirtualScpi::new();
-        device.set_quick(true);
-        let mut buffer = [0; 4096];
-        loop {
-            match stream.read(&mut buffer) {
-                Ok(0) => return,
-                Ok(count) => device.write_all(&buffer[..count]).unwrap(),
-                Err(error)
-                    if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {}
-                Err(_) => return,
-            }
-            while let Ok(count) = device.read(&mut buffer) {
-                if count == 0 || stream.write_all(&buffer[..count]).is_err() {
-                    break;
-                }
-            }
-        }
-    });
-    address
-}
-
 #[test]
-fn connects_over_tcp_as_any_port() {
-    let mut scope = Instrument::connect_any(&virtual_on_tcp()).unwrap();
+fn connects_as_any_port() {
+    let Some(simulator) = Simulator::start(&[]) else {
+        return;
+    };
+    let mut scope = Instrument::connect_any(&simulator.address).unwrap();
     assert_eq!(scope.identity().model, "2D72");
-    assert!(scope.virtual_device().is_none());
     scope.set_time_scale(2e-3).unwrap();
     assert_eq!(scope.scope_settings().unwrap().time_scale, 2e-3);
+    // The program of the device ends.
+    assert!(!scope.is_closed());
+    drop(simulator);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(scope.is_closed());
+    assert!(matches!(
+        scope.mode(),
+        Err(InstrumentError::Scpi(ScpiError::Io(_)))
+    ));
 }
 
 #[test]
 fn no_connection_is_told_with_the_address() {
-    // A port that nothing listens at: it was free a moment ago.
-    let address = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().to_string()
-    };
-    let Err(error) = Instrument::connect_any(&address) else {
+    // Nothing listens at this port, which is reserved. One that was free a
+    // moment ago may be in use still by a process that another test starts.
+    let address = "127.0.0.1:1";
+    let Err(error) = Instrument::connect_any(address) else {
         panic!("connected to nothing");
     };
-    assert!(error.to_string().contains(&address));
+    assert!(error.to_string().contains(address));
 }
 
 /// On the way from one trapezoid to another the parts are never more than

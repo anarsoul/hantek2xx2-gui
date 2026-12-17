@@ -14,6 +14,9 @@ mod report;
 mod retain;
 mod screen;
 mod settings;
+#[cfg(test)]
+#[path = "../../hantek2xx2_lib/tests/common/simulator.rs"]
+mod simulator;
 mod state;
 
 const USAGE: &str = "Usage: hantek2xx2_gui [--connect [TARGET] | --run [TARGET]]

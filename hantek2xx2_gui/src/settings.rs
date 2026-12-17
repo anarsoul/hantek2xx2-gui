@@ -816,6 +816,7 @@ pub fn probe_factor(probe: &Probe) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::simulator::Simulator;
     use hantek2xx2_lib::instrument::{ChannelSettings as Channel, TriggerSettings};
 
     fn readback(settings: &AwgSettings) -> GeneratorSettings {
@@ -1020,7 +1021,10 @@ mod tests {
     /// to another, whichever of them makes room for the other.
     #[test]
     fn awg_levels_in_order() {
-        let mut device = Device::virtual_any();
+        let Some(simulator) = Simulator::start(&[]) else {
+            return;
+        };
+        let mut device = Device::connect_any(&simulator.address).unwrap();
         let mut applied = AwgSettings::default();
         for action in applied.diff(None) {
             action(&mut device).unwrap();
@@ -1047,7 +1051,10 @@ mod tests {
     /// refuses it and triggers on the other, and that is no failure.
     #[test]
     fn trigger_source_that_is_off() {
-        let mut device = Device::virtual_any();
+        let Some(simulator) = Simulator::start(&[]) else {
+            return;
+        };
+        let mut device = Device::connect_any(&simulator.address).unwrap();
         let mut applied = Settings::default();
         applied.apply(&device.scope_settings().unwrap());
         assert!(!applied.channels[1].enabled);

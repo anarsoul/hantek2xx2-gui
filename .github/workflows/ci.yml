@@ -9,6 +9,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The commit of hantek2xx2-fw whose virtual device the tests run against.
+  # Pinned: a change there is not to fail the checks here unasked.
+  FIRMWARE: a57ed1d22de712e6f0306fdab7de15531f77a0fd
 
 defaults:
   run:
@@ -39,6 +42,40 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # The virtual device is the firmware itself, built for the computer.
+      # Without HANTEK2XX2_SIM the tests that need it are skipped, and with
+      # it they fail if the program does not run. Not on macOS, whose
+      # runners are few. Outside of the workspace, which the repository of
+      # the firmware is not a part of.
+      - name: Virtual device, as built before
+        if: runner.os != 'macOS'
+        id: simulator
+        uses: actions/cache@v6
+        with:
+          path: simulator
+          key: simulator-${{ matrix.os }}-${{ env.FIRMWARE }}
+      - name: Build the virtual device
+        if: runner.os != 'macOS' && steps.simulator.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p simulator
+          to="$PWD/simulator"
+          git init --quiet "$RUNNER_TEMP/firmware"
+          cd "$RUNNER_TEMP/firmware"
+          git fetch --quiet --depth 1 https://github.com/anarsoul/hantek2xx2-fw "$FIRMWARE"
+          git checkout --quiet FETCH_HEAD
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --profile sim --target host-tuple --no-default-features --locked
+          cp target/*/sim/hantek2xx2-fw* "$to/"
+      - name: Find the virtual device
+        if: runner.os != 'macOS'
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            program="$(cygpath -w "$PWD/simulator/hantek2xx2-fw.exe")"
+          else
+            program="$PWD/simulator/hantek2xx2-fw"
+          fi
+          "$program" --version
+          echo "HANTEK2XX2_SIM=$program" >> "$GITHUB_ENV"
       - name: Tests
         run: cargo test --workspace
 

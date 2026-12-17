@@ -148,8 +148,21 @@ library denies warnings in release builds, so build those too.
 `.cargo/config.toml` links the C runtime into the programs on Windows with
 MSVC: a fresh Windows has no `VCRUNTIME140.dll`.
 
-The tests need no device. What talks to the device can only be checked with
-one: say so when a change was not tried on hardware.
+The tests need no device, but those of `Instrument`, of the worker and of
+the settings need the virtual device of `hantek2xx2-fw`, and are skipped
+without it, `ok` all the same. Build it in `../hantek2xx2-fw` and name it
+with its whole path, so that they run:
+
+    cargo build --profile sim --target host-tuple --no-default-features
+    export HANTEK2XX2_SIM=<that repository>/target/<host>/sim/hantek2xx2-fw
+
+The CI runs them on Linux and Windows, with the virtual device of the
+commit that `FIRMWARE` in `.github/workflows/ci.yml` names: set it to a
+newer one when this program needs what is new there. Each test starts a
+virtual device of its own: `hantek2xx2_lib/tests/common/simulator.rs`.
+
+What talks to the device can only be checked with one: say so when a
+change was not tried on hardware.
 
 The GUI can be looked at without a device and without a display, under
 `xvfb-run`, with `--virtual` for a device that is none and `--renderer
