@@ -10,7 +10,7 @@
 
 use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -117,7 +117,8 @@ impl Simulator {
             from.read_line(&mut state)?;
         }
         self.log.add("the test goes on");
-        Ok(())
+        // Not by closing it alone: see `TcpPort`.
+        to.shutdown(Shutdown::Write)
     }
 }
 

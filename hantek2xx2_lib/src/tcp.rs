@@ -3,7 +3,7 @@
 //! computer has put on the network.
 
 use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 /// Where the virtual device of hantek2xx2-fw listens unless it is told
@@ -66,6 +66,15 @@ impl TcpPort {
                 io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
             ),
         }
+    }
+}
+
+impl Drop for TcpPort {
+    /// Ends the connection, after what was sent. Closing it does so only
+    /// with the last handle of it, and another process may have one: seen
+    /// on Windows, where the device took the next connection seconds later.
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(Shutdown::Write);
     }
 }
 
@@ -137,6 +146,23 @@ mod tests {
             }
             assert_eq!(reply, [number]);
         }
+    }
+
+    /// Also while there is another handle of the connection.
+    #[test]
+    fn dropping_it_ends_the_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut port = TcpPort::open(&listener.local_addr().unwrap().to_string()).unwrap();
+        let (mut other, _) = listener.accept().unwrap();
+        let _handle = port.stream.try_clone().unwrap();
+        port.write_all(b"SYST:REM OFF\n").unwrap();
+        drop(port);
+        other
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut sent = String::new();
+        other.read_to_string(&mut sent).unwrap();
+        assert_eq!(sent, "SYST:REM OFF\n");
     }
 
     #[test]
