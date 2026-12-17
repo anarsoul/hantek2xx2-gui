@@ -273,8 +273,10 @@ words! {
     Coupling { Dc => "DC", Ac => "AC", Ground => "GND" }
 }
 words! {
-    /// Y-T, the roll mode, or channel 2 against channel 1.
-    TimeMode { Main => "MAIN", Roll => "ROLL", Xy => "XY" }
+    /// Y-T, the roll mode, channel 2 against channel 1, or the spectrum
+    /// of one channel, which hantek2xx2-fw has from its commit `12f3dc1`
+    /// on. The device keeps it when it is turned off.
+    TimeMode { Main => "MAIN", Roll => "ROLL", Xy => "XY", Fft => "FFT" }
 }
 words! {
     Sweep { Auto => "AUTO", Normal => "NORM", Single => "SING" }
@@ -1003,13 +1005,18 @@ impl<T: Read + Write> Instrument<T> {
     }
 
     /// The roll mode needs 100 ms/div or slower. X-Y turns both channels
-    /// on.
+    /// on. The spectrum turns off the channel that the keys of the device
+    /// do not act on, or the other one if that is off, and turning that
+    /// one on again goes back to Y-T. The captures are the samples in
+    /// every mode; the spectrum takes time of the device's processor,
+    /// which then sends fewer of them: 39 frames a second of one channel at
+    /// 10 us/div against 50 in Y-T.
     ///
     /// OpenOSC has no X-Y, and rolls by itself with the auto sweep at
     /// 200 ms/div or slower, if it is let: this lets it or not, at any time
     /// base.
     pub fn set_time_mode(&mut self, mode: TimeMode) -> Result<()> {
-        if self.is_openosc() && mode != TimeMode::Xy {
+        if self.is_openosc() && matches!(mode, TimeMode::Main | TimeMode::Roll) {
             return self.command(&format!("ACQ:ROLL {}", on_off(mode == TimeMode::Roll)));
         }
         self.command(&format!("TIM:MODE {}", mode.word()))

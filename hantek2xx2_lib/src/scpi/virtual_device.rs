@@ -24,12 +24,13 @@ use std::io::{self, Read, Write};
 use std::time::{Duration, Instant};
 
 use super::syntax::*;
+use super::virtual_fft::{self as fft, Axis, Window};
 use super::virtual_measure::{Measured, measure};
 use super::virtual_reduce::{Mode, Reduction};
 use super::virtual_scope::{
     Capture, Coupling, DEPTH, Generator, Input, LEVEL_LIMIT, MIDDLE, Output, POSITION_LIMIT,
     PROBES, Parameter, RateLimit, SCALE_MV, SCALES, Scope, Settings, Slope, State, Sweep,
-    TEST_PARAMETERS, VERTICAL_LIMIT, Wave, timebase,
+    TEST_PARAMETERS, VERTICAL_LIMIT, View, Wave, timebase,
 };
 use crate::models::VirtualSignal;
 
@@ -153,6 +154,37 @@ impl Cursors {
             i64::from(input.division_mv()) * 1000,
         );
         Self::place(counts, i64::from(input.position), Self::ROWS)
+    }
+
+    /// With the spectrum: the frequencies of A and B in mHz, those of
+    /// the left edge of their columns.
+    fn frequencies(&self, axis: &Axis) -> [i64; 2] {
+        self.x
+            .map(|x| axis.mhz((i64::from(x) - Self::COLUMNS.start()) as u32) as i64)
+    }
+
+    /// The column that a frequency in mHz is in, if it is on the screen.
+    fn frequency_column(mhz: i64, axis: &Axis) -> Result<i16, i16> {
+        let column = u64::try_from(mhz)
+            .ok()
+            .and_then(|mhz| axis.column(mhz))
+            .ok_or(OUT_OF_RANGE)?;
+        Ok((i64::from(column) + Self::COLUMNS.start()) as i16)
+    }
+
+    /// And their levels in hundredths of a dBV: `top` that of the top of
+    /// the grid, `count` the hundredths of a dB of a row.
+    fn levels(&self, (top, count): (i32, i32)) -> [i64; 2] {
+        let top_row = *Self::ROWS.end();
+        self.y
+            .map(|y| i64::from(top) - i64::from(count) * (top_row - i64::from(y)))
+    }
+
+    /// The row nearest to a level in hundredths of a dBV, if it is on the
+    /// screen.
+    fn level_row(cdb: i64, (top, count): (i32, i32)) -> Result<i16, i16> {
+        let below = div_round(i64::from(top) - cdb, i64::from(count));
+        Self::place(-below, *Self::ROWS.end(), Self::ROWS)
     }
 
     fn place(steps: i64, from: i64, on: std::ops::RangeInclusive<i64>) -> Result<i16, i16> {
@@ -594,6 +626,11 @@ enum Cmd {
     RateLimit,
     /// One channel alone sampled by both halves of the ADC.
     Interleave,
+    FrequencyScale,
+    FftWindow,
+    FftAverage,
+    FftReference,
+    FftScale,
     MaxRate,
     RawData,
     Roll,
@@ -610,6 +647,8 @@ enum Cmd {
     WavePoints,
     WavePointsMode,
     Envelope,
+    /// The spectrum that is shown.
+    Spectrum,
     TriggerPosition,
     Preamble,
     Data,
@@ -658,7 +697,7 @@ enum Cmd {
 /// The headers, in the order of the firmware: the first that fits is
 /// taken. The capitals are the short form; `#` is where the number of a
 /// channel goes.
-const COMMANDS: [(&str, Cmd); 120] = [
+const COMMANDS: [(&str, Cmd); 126] = [
     ("*IDN", Cmd::Idn),
     ("*RST", Cmd::Rst),
     ("*CLS", Cmd::Cls),
@@ -714,6 +753,7 @@ const COMMANDS: [(&str, Cmd); 120] = [
     ("WAVeform:RAW", Cmd::RawData),
     ("WAVeform:FRAMe", Cmd::Frame),
     ("WAVeform:ENVelope", Cmd::Envelope),
+    ("WAVeform:SPECtrum", Cmd::Spectrum),
     ("WAVeform:SEQuence", Cmd::Sequence),
     ("WAVeform:SNAPshot", Cmd::Snap),
     ("WAVeform:MEASure", Cmd::WaveMeasure),
@@ -727,6 +767,11 @@ const COMMANDS: [(&str, Cmd); 120] = [
     ("DISPlay:DATA", Cmd::Screen),
     ("DISPlay:BRIGhtness", Cmd::Brightness),
     ("DISPlay:PERSistence", Cmd::Persistence),
+    ("DISPlay:FFT:FREQuency", Cmd::FrequencyScale),
+    ("DISPlay:FFT:WINDow", Cmd::FftWindow),
+    ("DISPlay:FFT:AVERage", Cmd::FftAverage),
+    ("DISPlay:FFT:REFerence", Cmd::FftReference),
+    ("DISPlay:FFT:SCALe", Cmd::FftScale),
     ("CURSor:MODE", Cmd::CursorMode),
     ("CURSor:XA", Cmd::CursorX(0)),
     ("CURSor:XB", Cmd::CursorX(1)),
@@ -828,6 +873,12 @@ enum Wait {
         than: Option<u32>,
         until: Instant,
     },
+    /// A spectrum of a capture after the one numbered `snap`, or the time
+    /// to be up.
+    Spectrum {
+        snap: u32,
+        until: Instant,
+    },
 }
 
 /// What a capture is waited for.
@@ -851,6 +902,11 @@ enum Then {
     Fresh {
         than: Option<u32>,
         what: Fresh,
+    },
+    /// With the spectrum that was waited for, `WAV:SPEC?` after a
+    /// `WAV:SNAP`.
+    Spectrum {
+        snap: u32,
     },
 }
 
@@ -1285,7 +1341,9 @@ impl VirtualScpi {
         match run {
             Some(false) if self.scope.running => self.scope.stop(secs, &output),
             Some(true) if !self.scope.running => self.scope.run(secs),
-            _ if new != old && self.scope.running => self.scope.restart(secs),
+            _ if new.acquisition() != old.acquisition() && self.scope.running => {
+                self.scope.restart(secs)
+            }
             _ => {}
         }
         Ok(())
@@ -1294,11 +1352,15 @@ impl VirtualScpi {
     /// The capture that the scope holds now. With the multimeter or the
     /// generator on the screen it stands still: the one it held then.
     fn capture(&mut self, now: Instant) -> Option<Capture> {
-        if self.suspended() {
-            return self.scope.held();
-        }
-        let (secs, output) = (self.secs(now), self.output());
-        self.scope.capture(secs, &output)
+        let mut capture = if self.suspended() {
+            self.scope.held()
+        } else {
+            let (secs, output) = (self.secs(now), self.output());
+            self.scope.capture(secs, &output)
+        }?;
+        // With the probes as they are now, while stopped too.
+        capture.show_as(&self.scope.settings);
+        Some(capture)
     }
 
     /// The capture that is held now, if it has the channel and a point
@@ -1496,7 +1558,7 @@ impl VirtualScpi {
             // `PIN` is a square wave of which only the frequency and the
             // duty cycle can be set.
             (Cmd::Capabilities, true) => text(format!(
-                "MODEL={},FW={FIRMWARE_VERSION},CHAN=2,GEN={},DATA=WAVE;ENV;FRAM;MEAS{MORE}",
+                "MODEL={},FW={FIRMWARE_VERSION},CHAN=2,GEN={},DATA=WAVE;ENV;FRAM;MEAS;SPEC{MORE}",
                 self.model(),
                 if self.present() { "AWG" } else { "PIN" }
             )),
@@ -1592,7 +1654,7 @@ impl VirtualScpi {
                         return Err(CONFLICT);
                     }
                     new.channels[channel].on = on;
-                    new.xy &= on;
+                    new.keep_view();
                     Ok(())
                 })
                 .map(|()| None)
@@ -1776,9 +1838,7 @@ impl VirtualScpi {
                 }) as u8;
                 self.set_scope(now, None, |new| {
                     new.timebase = timebase.min(timebase::SLOWEST);
-                    if new.timebase < timebase::SCAN_FROM {
-                        new.roll = false;
-                    }
+                    new.keep_view();
                     Ok(())
                 })
                 .map(|()| None)
@@ -1854,6 +1914,91 @@ impl VirtualScpi {
                 .map(|()| None)
             }
             (Cmd::Interleave, true) => flag(settings.interleave),
+            (Cmd::FrequencyScale, false) => {
+                let arg = value()?;
+                let log = ["LINear", "LOGarithmic"]
+                    .iter()
+                    .position(|name| keyword(name, arg).is_some())
+                    .ok_or(ILLEGAL_VALUE)?;
+                self.set_scope(now, None, |new| {
+                    new.log_frequency = log == 1;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::FrequencyScale, true) => {
+                word(["LIN", "LOG"][usize::from(settings.log_frequency)])
+            }
+            (Cmd::FftWindow, false) => {
+                let arg = value()?;
+                let window = ["RECTangular", "HANNing", "FLATtop"]
+                    .iter()
+                    .position(|name| keyword(name, arg).is_some())
+                    .map(|n| Window::ALL[n])
+                    .ok_or(ILLEGAL_VALUE)?;
+                self.set_scope(now, None, |new| {
+                    new.fft_window = window;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::FftWindow, true) => word(settings.fft_window.name()),
+            // `MAX` is max hold, and 1 no averaging.
+            (Cmd::FftAverage, false) => {
+                let arg = value()?;
+                let n = if keyword("OFF", arg).is_some() {
+                    1
+                } else if keyword("MAXimum", arg).is_some() {
+                    fft::MAX_HOLD
+                } else {
+                    match arg.parse::<u8>() {
+                        Ok(n) if n != fft::MAX_HOLD => n,
+                        _ => return Err(ILLEGAL_VALUE),
+                    }
+                };
+                if !fft::AVERAGES.contains(&n) {
+                    return Err(ILLEGAL_VALUE);
+                }
+                self.set_scope(now, None, |new| {
+                    new.fft_average = n;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::FftAverage, true) => match settings.fft_average {
+                1 => word("OFF"),
+                fft::MAX_HOLD => word("MAX"),
+                n => text(n.to_string()),
+            },
+            // In hundredths of a dBV.
+            (Cmd::FftReference, false) => {
+                let cdb = number(value()?, &DECIBELS, -2)?;
+                let range = i64::from(fft::REFERENCE_LOWEST)..=i64::from(fft::REFERENCE_HIGHEST);
+                if !range.contains(&cdb) {
+                    return Err(OUT_OF_RANGE);
+                }
+                self.set_scope(now, None, |new| {
+                    new.fft_reference = cdb as i16;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::FftReference, true) => {
+                text(Sci(i64::from(settings.fft_reference), -2).to_string())
+            }
+            (Cmd::FftScale, false) => {
+                let db = number(value()?, &DECIBELS, 0)?;
+                let db = u8::try_from(db)
+                    .ok()
+                    .filter(|db| fft::SCALES.contains(db))
+                    .ok_or(ILLEGAL_VALUE)?;
+                self.set_scope(now, None, |new| {
+                    new.fft_scale = db;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::FftScale, true) => text(settings.fft_scale.to_string()),
             (Cmd::MaxRate, false) => {
                 // The fastest limit that is not above the rate asked for;
                 // the slowest one if all are. The query's reply has seven
@@ -1878,38 +2023,42 @@ impl VirtualScpi {
                 self.set_scope(now, None, |new| set_roll(new, on))
                     .map(|()| None)
             }
-            (Cmd::Roll, true) => flag(settings.roll),
+            (Cmd::Roll, true) => flag(settings.roll()),
+            // X-Y turns both channels on, the spectrum the one off that
+            // the keys do not act on, or the other if that is off.
             (Cmd::TimeMode, false) => {
                 let arg = value()?;
-                let (xy, roll) = if keyword("XY", arg).is_some() {
-                    (Some(true), None)
+                let keys_channel = self.keys_channel;
+                let change = if keyword("XY", arg).is_some() {
+                    |new: &mut Settings, _| {
+                        new.view = View::Xy;
+                        new.channels[0].on = true;
+                        new.channels[1].on = true;
+                        Ok(())
+                    }
                 } else if keyword("ROLL", arg).is_some() {
-                    (None, Some(true))
+                    |new: &mut Settings, _| set_roll(new, true)
+                } else if keyword("FFT", arg).is_some() {
+                    |new: &mut Settings, keys_channel| {
+                        new.show_spectrum(keys_channel);
+                        Ok(())
+                    }
                 } else if keyword("MAIN", arg).is_some() {
-                    (Some(false), Some(false))
+                    |new: &mut Settings, _| {
+                        new.view = View::Yt;
+                        Ok(())
+                    }
                 } else {
                     return Err(ILLEGAL_VALUE);
                 };
-                self.set_scope(now, None, |new| {
-                    if let Some(xy) = xy {
-                        new.xy = xy;
-                        if xy {
-                            new.roll = false;
-                            new.channels[0].on = true;
-                            new.channels[1].on = true;
-                        }
-                    }
-                    match roll {
-                        Some(roll) => set_roll(new, roll),
-                        None => Ok(()),
-                    }
-                })
-                .map(|()| None)
+                self.set_scope(now, None, |new| change(new, keys_channel))
+                    .map(|()| None)
             }
-            (Cmd::TimeMode, true) => word(match (settings.roll, settings.xy) {
-                (_, true) => "XY",
-                (true, _) => "ROLL",
-                _ => "MAIN",
+            (Cmd::TimeMode, true) => word(match settings.view {
+                View::Yt => "MAIN",
+                View::Roll => "ROLL",
+                View::Xy => "XY",
+                View::Fft => "FFT",
             }),
             (Cmd::Sweep, false) => {
                 let arg = value()?;
@@ -2090,6 +2239,20 @@ impl VirtualScpi {
                 self.wait_fresh(now, than, Fresh::Envelope(buckets), query);
                 Ok(None)
             }
+            // After a `WAV:SNAP`, a spectrum of a capture after it is
+            // waited for.
+            (Cmd::Spectrum, true) => match self.snapped {
+                Some(snap) => {
+                    let until = self.fresh_until(now);
+                    self.wait(
+                        Wait::Spectrum { snap, until },
+                        Then::Spectrum { snap },
+                        query,
+                    );
+                    Ok(None)
+                }
+                None => self.spectrum(),
+            },
             (Cmd::Sequence, true) => text(self.scope.sequence().to_string()),
             (Cmd::Snap, false) => {
                 self.snapped = Some(self.scope.sequence());
@@ -2188,6 +2351,35 @@ impl VirtualScpi {
             (Cmd::CursorMode, true) => word(
                 CURSOR_MODES[self.cursors.mode].trim_end_matches(|c: char| c.is_ascii_lowercase()),
             ),
+            // With the spectrum a cursor is of a frequency, in Hz, the
+            // left edge of its column, and of a level, in dBV.
+            (Cmd::CursorX(which), false) if settings.fft() => {
+                let mhz = number(value()?, &FREQUENCY, -3)?;
+                let axis = self.cursor_axis(now);
+                self.cursors.x[which] = Cursors::frequency_column(mhz, &axis)?;
+                Ok(None)
+            }
+            (Cmd::CursorX(which), true) if settings.fft() => {
+                let axis = self.cursor_axis(now);
+                text(Sci(self.cursors.frequencies(&axis)[which], -3).to_string())
+            }
+            (Cmd::CursorDeltaX, true) if settings.fft() => {
+                let axis = self.cursor_axis(now);
+                let [a, b] = self.cursors.frequencies(&axis);
+                text(Sci(b - a, -3).to_string())
+            }
+            (Cmd::CursorY(which), false) if settings.fft() => {
+                let cdb = number(value()?, &DECIBELS, -2)?;
+                self.cursors.y[which] = Cursors::level_row(cdb, settings.fft_grid())?;
+                Ok(None)
+            }
+            (Cmd::CursorY(which), true) if settings.fft() => {
+                text(Sci(self.cursors.levels(settings.fft_grid())[which], -2).to_string())
+            }
+            (Cmd::CursorDeltaY, true) if settings.fft() => {
+                let [a, b] = self.cursors.levels(settings.fft_grid());
+                text(Sci(b - a, -2).to_string())
+            }
             // A cursor is on a column or a row of the screen: the
             // nearest one.
             (Cmd::CursorX(which), false) => {
@@ -2428,13 +2620,94 @@ impl VirtualScpi {
     /// Has the command that is executed wait for a capture other than
     /// the one numbered `than`.
     fn wait_fresh(&mut self, now: Instant, than: Option<u32>, what: Fresh, query: bool) {
-        let capture_ps = self.scope.settings.sample_period() * DEPTH as u64;
-        let until = now + FRESH_PATIENCE + Duration::from_nanos(capture_ps / 1000);
+        let until = self.fresh_until(now);
         self.wait(
             Wait::Fresh { than, until },
             Then::Fresh { than, what },
             query,
         );
+    }
+
+    /// Until when a capture is waited for: the time one takes, and a
+    /// little more.
+    fn fresh_until(&self, now: Instant) -> Instant {
+        let capture_ps = self.scope.settings.sample_period() * DEPTH as u64;
+        now + FRESH_PATIENCE + Duration::from_nanos(capture_ps / 1000)
+    }
+
+    /// Whether `WAV:SPEC?` after a `WAV:SNAP` when there was the capture
+    /// numbered `snap` waits no more: there is a spectrum of a later one,
+    /// or none to wait for.
+    fn spectrum_after(&self, snap: u32) -> bool {
+        self.scope.spectrum.sequence.wrapping_sub(snap) as i32 > 0
+            || !self.scope.running
+            || self.suspended()
+            || !self.scope.settings.fft()
+    }
+
+    /// The frequencies along the screen for the cursors: while the scope
+    /// runs, those of the settings, which the next spectrum has; while it
+    /// is stopped, those of the capture that is held. The remote mode
+    /// draws none.
+    fn cursor_axis(&mut self, now: Instant) -> Axis {
+        let settings = self.scope.settings;
+        if self.scope.running || self.scope.remote {
+            return settings.axis();
+        }
+        self.capture(now)
+            .map_or(settings, |capture| capture.settings)
+            .axis()
+    }
+
+    /// The spectrum that is shown, as `WAV:SPEC?` sends it, which is as
+    /// OpenOSC does: a block with a line of the revision of the format,
+    /// the channel, the number of bins, the frequency of a bin, that of
+    /// the peak or `NAN`, volts to a count, the window and the number of
+    /// spectra averaged (`MAX` for max hold), then the amplitude of each
+    /// bin in counts from 0 Hz on, as float32.
+    fn spectrum(&self) -> Reply {
+        let now = self.scope.settings;
+        if !now.fft() {
+            return Err(CONFLICT);
+        }
+        let spectrum = &self.scope.spectrum;
+        // None yet, or one of other settings.
+        if !spectrum.of_now(&now) {
+            return Err(NO_DATA);
+        }
+        // With the probes of now.
+        let of = Settings {
+            channels: now.channels,
+            ..spectrum.of
+        };
+        let channel = of.spectrum_channel();
+        // A frequency of `milli` thousandths of a bin, in nHz: the sample
+        // rate is 10^12 / the period in ps.
+        let per_bin = u128::from(of.sample_period()) * fft::POINTS as u128;
+        let nano_hz = |milli: u32| (u128::from(milli) * 10u128.pow(18) / per_bin.max(1)) as i64;
+        let bins = &spectrum.bins;
+        let peak = fft::peak_of(|k| bins.level(k), fft::BINS, of.fft_window)
+            .map_or("NAN".to_string(), |(milli, _)| {
+                Sci(nano_hz(milli), -9).to_string()
+            });
+        let averaged = match of.fft_average {
+            fft::MAX_HOLD => "MAX".to_string(),
+            _ => bins.count().to_string(),
+        };
+        // A count is a 25th of a division.
+        let volts = Sci(i64::from(of.channels[channel].division_mv()) * 40, -6);
+        let mut bytes = format!(
+            "1,CHAN{},{},{},{peak},{volts},{},{averaged}\n",
+            channel + 1,
+            fft::BINS,
+            Sci(nano_hz(1000), -9),
+            of.fft_window.name(),
+        )
+        .into_bytes();
+        for k in 0..fft::BINS {
+            bytes.extend(fft::amplitude_f32_bits(bins.level(k)).to_le_bytes());
+        }
+        Ok(Some(Self::block(&bytes)))
     }
 
     /// Has the command that is executed wait before the next one is.
@@ -2470,6 +2743,12 @@ impl VirtualScpi {
             }
             Wait::Fresh { than, until } => {
                 if self.fresh(now, than).is_some() || now >= until {
+                    return Ok(());
+                }
+                Err((now + FRESH_PERIOD).min(until))
+            }
+            Wait::Spectrum { snap, until } => {
+                if self.spectrum_after(snap) || now >= until {
                     return Ok(());
                 }
                 Err((now + FRESH_PERIOD).min(until))
@@ -2566,6 +2845,15 @@ impl VirtualScpi {
                         };
                         self.finish(result, query);
                     }
+                    Then::Spectrum { snap } => {
+                        self.snapped = None;
+                        let result = if self.spectrum_after(snap) {
+                            self.spectrum()
+                        } else {
+                            Err(NO_DATA)
+                        };
+                        self.finish(result, query);
+                    }
                     Then::Reading => {
                         let frames = match wait {
                             Wait::Reading { frames, .. } => frames,
@@ -2632,8 +2920,11 @@ fn set_roll(settings: &mut Settings, on: bool) -> Result<(), i16> {
     if on && settings.timebase < timebase::SCAN_FROM {
         return Err(CONFLICT);
     }
-    settings.roll = on;
-    settings.xy &= !on;
+    if on {
+        settings.view = View::Roll;
+    } else if settings.roll() {
+        settings.view = View::Yt;
+    }
     Ok(())
 }
 

@@ -39,9 +39,12 @@ A cargo workspace of three crates, edition 2024, all of the same version.
   device: settings, limits and time bases as the firmware has them, and
   captures worked out from the clock: trigger with hysteresis, the scan
   from 100 ms/div on and the roll, read four times a second, the number
-  of the capture, the auto set.
+  of the capture, the auto set, and with `TIM:MODE FFT` the average of the
+  spectra of the captures, `Spectrum`.
 - `scpi/virtual_measure.rs`: what `WAV:MEAS?` and `MEAS:ITEM?` of the
   virtual device tell of the samples, as the firmware measures them.
+- `scpi/virtual_fft.rs`: the spectrum of the virtual device, `WAV:SPEC?`,
+  as the firmware makes it: its `src/fft.rs`, without what only draws it.
 - `serial.rs`: the serial port, `SerialPort`, and `ports`, which finds
   the devices by the manufacturer string of the firmware, and on Windows,
   which does not tell it, by their USB IDs. The only place where the `serialport`

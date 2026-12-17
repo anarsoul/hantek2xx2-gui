@@ -78,6 +78,12 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `ACQ:INT`, from `294e610` on. Run on the virtual device only.
 - Lib: `Instrument::set_interleave`, `ScopeSettings::interleave` and
   `Capabilities::interleave`, and `ACQ:INT` in the virtual device.
+- `hantek2xx2_sim` and the virtual device have the spectrum of the
+  firmware: `TIM:MODE FFT`, `DISP:FFT:WIND`, `DISP:FFT:AVER`,
+  `DISP:FFT:REF`, `DISP:FFT:SCAL`, `DISP:FFT:FREQ`, `WAV:SPEC?`, and the
+  cursors in Hz and dBV with it, with the levels that the firmware
+  computes. A capture that is held while stopped is sent with the probe
+  attenuation of now. Lib: `TimeMode::Fft`.
 
 ### Changed
 

@@ -1147,7 +1147,7 @@ fn enable_register_and_capabilities() {
     assert_eq!(code(scpi.command("*ESE -1")), -222);
     assert_eq!(
         scpi.query("SYST:CAP?").unwrap(),
-        "MODEL=2D72,FW=0.1.0,CHAN=2,GEN=AWG,DATA=WAVE;ENV;FRAM;MEAS,CODES=25,TIMEBASE=5e-9..500,\
+        "MODEL=2D72,FW=0.1.0,CHAN=2,GEN=AWG,DATA=WAVE;ENV;FRAM;MEAS;SPEC,CODES=25,TIMEBASE=5e-9..500,\
          VDIV=0.01;0.02;0.05;0.1;0.2;0.5;1;2;5;10,PROBE=1;10;100;1000,\
          COUP=DC;AC;GND,BWL=20M,SLOPE=POS;NEG;RFAL,ROLL=MODE;0.1,REM=1,TRIGREC=FIXED"
     );
@@ -1158,11 +1158,11 @@ fn enable_register_and_capabilities() {
         without
             .query("SYST:CAP?;SYST:AWG:FORC ON;SYST:CAP?")
             .unwrap(),
-        "MODEL=2C72,FW=0.1.0,CHAN=2,GEN=PIN,DATA=WAVE;ENV;FRAM;MEAS,\
+        "MODEL=2C72,FW=0.1.0,CHAN=2,GEN=PIN,DATA=WAVE;ENV;FRAM;MEAS;SPEC,\
          CODES=25,TIMEBASE=5e-9..500,\
          VDIV=0.01;0.02;0.05;0.1;0.2;0.5;1;2;5;10,PROBE=1;10;100;1000,\
          COUP=DC;AC;GND,BWL=20M,SLOPE=POS;NEG;RFAL,ROLL=MODE;0.1,REM=1,TRIGREC=FIXED;\
-         MODEL=2C72,FW=0.1.0,CHAN=2,GEN=AWG,DATA=WAVE;ENV;FRAM;MEAS,CODES=25,TIMEBASE=5e-9..500,\
+         MODEL=2C72,FW=0.1.0,CHAN=2,GEN=AWG,DATA=WAVE;ENV;FRAM;MEAS;SPEC,CODES=25,TIMEBASE=5e-9..500,\
          VDIV=0.01;0.02;0.05;0.1;0.2;0.5;1;2;5;10,PROBE=1;10;100;1000,\
          COUP=DC;AC;GND,BWL=20M,SLOPE=POS;NEG;RFAL,ROLL=MODE;0.1,REM=1,TRIGREC=FIXED"
     );
@@ -1541,4 +1541,181 @@ fn lost_reply() {
     // The line was executed, and the next reply is lost no more.
     assert_eq!(scpi.query_f64("TIM:SCAL?").unwrap(), 1e-3);
     assert_eq!(scpi.query_f64("TIM:SCAL?").unwrap(), 1e-3);
+}
+
+/// What `WAV:SPEC?` answers: the line before the levels, its fields, and
+/// the amplitude of each bin in counts.
+fn spectrum(scpi: &mut Scpi<VirtualScpi>, line: &str) -> (Vec<String>, Vec<f32>) {
+    let block = scpi.query_block(line).unwrap();
+    let end = block.iter().position(|&b| b == b'\n').unwrap();
+    let head = std::str::from_utf8(&block[..end]).unwrap();
+    let fields = head.split(',').map(str::to_string).collect();
+    let amplitudes: Vec<f32> = block[end + 1..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&b| f32::from_le_bytes(b))
+        .collect();
+    assert_eq!(amplitudes.len(), 512, "{head}");
+    (fields, amplitudes)
+}
+
+#[test]
+fn spectrum_mode() {
+    let mut scpi = scope();
+    scpi.command("CHAN2:DISP ON").unwrap();
+    // Not without the spectrum on the screen.
+    assert_eq!(scpi.query("WAV:SPEC?").unwrap(), "NAN");
+    assert_eq!(scpi.errors().unwrap()[0].code, -221);
+    // It keeps the channel that the keys act on, and turns the other off.
+    scpi.command("TIM:MODE FFT").unwrap();
+    assert_eq!(
+        scpi.query("TIM:MODE?;CHAN1:DISP?;CHAN2:DISP?").unwrap(),
+        "FFT;1;0"
+    );
+    // Or the other one if that is off.
+    scpi.command("CHAN2:DISP ON").unwrap();
+    assert_eq!(scpi.query("TIM:MODE?").unwrap(), "MAIN");
+    scpi.command("CHAN1:DISP OFF;:TIM:MODE FFT").unwrap();
+    assert_eq!(
+        scpi.query("TIM:MODE?;CHAN1:DISP?;CHAN2:DISP?").unwrap(),
+        "FFT;0;1"
+    );
+    scpi.command("TIM:MODE MAIN").unwrap();
+    assert_eq!(scpi.query("TIM:MODE?").unwrap(), "MAIN");
+    scpi.command("TIM:MODE FFT;:TIM:SCAL 100ms;:TIM:MODE ROLL")
+        .unwrap();
+    assert_eq!(scpi.query("TIM:MODE?;ACQ:ROLL?").unwrap(), "ROLL;1");
+    scpi.command("TIM:MODE XY").unwrap();
+    assert_eq!(
+        scpi.query("TIM:MODE?;CHAN1:DISP?;CHAN2:DISP?").unwrap(),
+        "XY;1;1"
+    );
+    assert_eq!(code(scpi.command("TIM:MODE YT")), -224);
+}
+
+#[test]
+fn spectrum_settings() {
+    let mut scpi = scope();
+    assert_eq!(
+        scpi.query("DISP:FFT:WIND?;DISP:FFT:AVER?;DISP:FFT:REF?;DISP:FFT:SCAL?;DISP:FFT:FREQ?")
+            .unwrap(),
+        "HANN;OFF;1.0e+01;10;LIN"
+    );
+    scpi.command("DISP:FFT:WIND FLATTOP;:DISP:FFT:AVER 16;:DISP:FFT:REF -35.5 DBV")
+        .unwrap();
+    scpi.command("DISP:FFT:SCAL 2;:DISP:FFT:FREQ LOG").unwrap();
+    assert_eq!(
+        scpi.query("DISP:FFT:WIND?;DISP:FFT:AVER?;DISP:FFT:REF?;DISP:FFT:SCAL?;DISP:FFT:FREQ?")
+            .unwrap(),
+        "FLAT;16;-3.55e+01;2;LOG"
+    );
+    scpi.command("DISP:FFT:AVER MAX").unwrap();
+    assert_eq!(scpi.query("DISP:FFT:AVER?").unwrap(), "MAX");
+    scpi.command("DISP:FFT:AVER 1").unwrap();
+    assert_eq!(scpi.query("DISP:FFT:AVER?").unwrap(), "OFF");
+    for (line, error) in [
+        ("DISP:FFT:AVER 0", -224),
+        ("DISP:FFT:AVER 8", -224),
+        ("DISP:FFT:SCAL 3", -224),
+        ("DISP:FFT:REF 121", -222),
+        ("DISP:FFT:WIND KAISER", -224),
+        ("DISP:FFT:FREQ SQRT", -224),
+    ] {
+        assert_eq!(code(scpi.command(line)), error, "{line}");
+    }
+    scpi.command("*RST").unwrap();
+    assert_eq!(
+        scpi.query("DISP:FFT:WIND?;DISP:FFT:AVER?;DISP:FFT:REF?;DISP:FFT:SCAL?;DISP:FFT:FREQ?")
+            .unwrap(),
+        "HANN;OFF;1.0e+01;10;LIN"
+    );
+    // `AUT` puts the top of the grid at the next 10 dB above a sine of
+    // four divisions: at 200 mV/div 0.8 V peak, -4.95 dBV.
+    scpi.command("CHAN2:DISP ON;:CHAN1:DISP OFF;:TIM:MODE FFT;:AUT")
+        .unwrap();
+    assert_eq!(scpi.query("CHAN2:SCAL?").unwrap(), "2.0e-01");
+    assert_eq!(scpi.query("DISP:FFT:REF?").unwrap(), "0.0e+00");
+}
+
+#[test]
+fn spectrum_of_a_sine() {
+    let mut scpi = scope();
+    // The sine of 5 kHz, 1 V peak to peak, at 200 mV/div: 62.5 counts.
+    // 100 kSa/s, so a bin is 97.66 Hz and the sine at bin 51.2.
+    scpi.command("CHAN2:DISP ON;:CHAN1:DISP OFF;:CHAN2:SCAL 0.2")
+        .unwrap();
+    scpi.command("TIM:MODE FFT;:DISP:FFT:WIND FLAT").unwrap();
+    let (head, amplitudes) = spectrum(&mut scpi, "WAV:SNAP;WAV:SPEC?");
+    assert_eq!(
+        [&head[..4], &head[5..]].concat(),
+        ["1", "CHAN2", "512", "9.765625e+01", "8.0e-03", "FLAT", "1"]
+    );
+    let peak: f64 = head[4].parse().unwrap();
+    // Within 0.15 of a bin with the flat top.
+    assert!((peak - 5000.0).abs() < 15.0, "{peak}");
+    let highest = amplitudes[51].max(amplitudes[52]);
+    assert!((highest - 62.5).abs() < 1.0, "{highest}");
+    // Elsewhere the noise of the rounding to whole counts, the DC gone.
+    assert!(
+        amplitudes[0] < 0.5 && amplitudes[200] < 0.5,
+        "{amplitudes:?}"
+    );
+
+    // Averaged: the count goes up to the number, one spectrum a capture.
+    // The capture that is held goes in at once, as the firmware shows it
+    // anew after the change, and a newer one after `WAV:SNAP`.
+    scpi.command("DISP:FFT:AVER 4").unwrap();
+    let (head, _) = spectrum(&mut scpi, "WAV:SPEC?");
+    assert_eq!(head[7], "1");
+    for count in ["2", "3", "4", "4"] {
+        let (head, _) = spectrum(&mut scpi, "WAV:SNAP;WAV:SPEC?");
+        assert_eq!(head[7], count);
+    }
+    scpi.command("DISP:FFT:AVER MAX").unwrap();
+    let (head, _) = spectrum(&mut scpi, "WAV:SNAP;WAV:SPEC?");
+    assert_eq!(head[7], "MAX");
+
+    // Another V/div: none until the next capture has its spectrum.
+    scpi.command("DISP:FFT:AVER OFF;:CHAN2:SCAL 0.5").unwrap();
+    assert_eq!(scpi.query("WAV:SPEC?").unwrap(), "NAN");
+    assert_eq!(scpi.errors().unwrap()[0].code, -230);
+    let (head, _) = spectrum(&mut scpi, "WAV:SNAP;WAV:SPEC?");
+    assert_eq!(head[5], "2.0e-02");
+
+    // Stopped, the capture that is held is shown with another window,
+    // and with the probe of now, but not with another V/div.
+    scpi.command("STOP;:DISP:FFT:WIND RECT;:CHAN2:PROB 10")
+        .unwrap();
+    let (head, _) = spectrum(&mut scpi, "WAV:SPEC?");
+    assert_eq!((head[5].as_str(), head[6].as_str()), ("2.0e-01", "RECT"));
+    scpi.command("WAV:SOUR CHAN2").unwrap();
+    assert_eq!(preamble(&mut scpi).y_increment, 0.2);
+    scpi.command("CHAN2:SCAL 2").unwrap();
+    assert_eq!(scpi.query("WAV:SPEC?").unwrap(), "NAN");
+    assert_eq!(scpi.errors().unwrap()[0].code, -230);
+}
+
+#[test]
+fn spectrum_cursors() {
+    let mut scpi = scope();
+    scpi.command("TIM:MODE FFT").unwrap();
+    // 100 kSa/s: 2 kHz/div, 80 Hz a column. A cursor is at the left edge
+    // of its column.
+    scpi.command("CURS:XA 5 kHz;:CURS:XB 0").unwrap();
+    assert_eq!(
+        scpi.query("CURS:XA?;CURS:XB?;CURS:XDEL?").unwrap(),
+        "4.96e+03;0.0e+00;-4.96e+03"
+    );
+    assert_eq!(code(scpi.command("CURS:XA 30 kHz")), -222);
+    // 10 dB/div from 10 dBV at the top: 0.4 dB a row.
+    scpi.command("CURS:YA -20 DBV;:CURS:YB 9.9").unwrap();
+    assert_eq!(
+        scpi.query("CURS:YA?;CURS:YB?;CURS:YDEL?").unwrap(),
+        "-2.0e+01;1.0e+01;3.0e+01"
+    );
+    assert_eq!(code(scpi.command("CURS:YA 11")), -222);
+    // Out of the spectrum, of the time and the voltage again.
+    scpi.command("TIM:MODE MAIN;:CURS:XA 1ms").unwrap();
+    assert_eq!(scpi.query("CURS:XA?").unwrap(), "1.0e-03");
 }

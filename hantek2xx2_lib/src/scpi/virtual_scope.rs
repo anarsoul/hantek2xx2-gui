@@ -8,6 +8,7 @@
 
 use std::f64::consts::TAU;
 
+use super::virtual_fft::{self as fft, Average, Axis, Window};
 use crate::models::{VirtualSignal, VirtualWaveform};
 
 /// Samples of a capture, for each channel.
@@ -77,6 +78,13 @@ const SCAN_AUTO_WAIT_SECS: f64 = 0.53;
 /// of samples is a guess of `docs/fpga.md` of the firmware.
 const AUTO_AGAIN_SAMPLES: f64 = 1500.0;
 const AUTO_AGAIN_LEAST_SECS: f64 = 0.018;
+/// What the spectrum costs in the remote mode, each capture: with it,
+/// `WAV:FRAM?` of one channel gives 39 frames a second at 10 us/div
+/// against 50 without, seen on a 2C72 (`docs/scpi.md` of the firmware).
+const REMOTE_SPECTRUM_SECS: f64 = 0.0056;
+/// The spectrum is made from a capture this often at the most, as the
+/// screen is drawn.
+const SPECTRUM_SECS: f64 = 0.033;
 /// After the time a capture takes and this long without one,
 /// `TRIG:STAT?` says `WAIT`.
 const WAITING_AFTER_SECS: f64 = 0.3;
@@ -268,23 +276,46 @@ impl RateLimit {
     }
 }
 
+/// What the screen shows, as `TIM:MODE` sets it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum View {
+    /// The traces over the time.
+    Yt,
+    /// From `timebase::SCAN_FROM` on.
+    Roll,
+    /// Channel 2 over channel 1, with both channels on.
+    Xy,
+    /// The spectrum of the one channel that is on.
+    Fft,
+}
+
 /// What can be set of the scope.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Settings {
     pub channels: [Input; 2],
     /// Time base, as `timebase` counts them: 16 is 1 ms/div.
     pub timebase: u8,
-    pub roll: bool,
+    pub view: View,
     /// How fast each half of the ADC may be clocked.
     pub rate_limit: RateLimit,
     /// One channel that is on alone is sampled by both halves of the ADC
     /// in turn below 1 us/div, at twice the rate; off, by one half.
     pub interleave: bool,
-    pub xy: bool,
     pub trigger: Trigger,
     /// Where the trigger is on the screen, in columns right of the
     /// middle.
     pub position: i16,
+    /// The spectrum on a logarithmic frequency scale.
+    pub log_frequency: bool,
+    pub fft_window: Window,
+    /// How many spectra are averaged, of `fft::AVERAGES`: 1 is none,
+    /// `fft::MAX_HOLD` max hold.
+    pub fft_average: u8,
+    /// The level of the top of the grid of the spectrum, in hundredths of
+    /// a dBV at the tip of the probe.
+    pub fft_reference: i16,
+    /// dB/div of the spectrum, of `fft::SCALES`.
+    pub fft_scale: u8,
 }
 
 impl Settings {
@@ -311,10 +342,9 @@ impl Settings {
             },
         ],
         timebase: timebase::START,
-        roll: false,
+        view: View::Yt,
         rate_limit: RateLimit::Grade100,
         interleave: true,
-        xy: false,
         trigger: Trigger {
             source: 0,
             slope: Slope::Rising,
@@ -322,7 +352,92 @@ impl Settings {
             level: 50,
         },
         position: 0,
+        log_frequency: false,
+        fft_window: Window::Hann,
+        fft_average: 1,
+        // `fft::top_dbv` at 500 mV/div with a 1X probe.
+        fft_reference: 1000,
+        fft_scale: 10,
     };
+
+    pub(crate) fn roll(&self) -> bool {
+        self.view == View::Roll
+    }
+
+    pub(crate) fn fft(&self) -> bool {
+        self.view == View::Fft
+    }
+
+    /// The channel of the spectrum: the one that is on.
+    pub(crate) fn spectrum_channel(&self) -> usize {
+        usize::from(!self.channels[0].on)
+    }
+
+    /// The level of the top of the grid of the spectrum in hundredths of
+    /// a dBV, and the hundredths of a dB of a count of the screen.
+    pub(crate) fn fft_grid(&self) -> (i32, i32) {
+        (
+            i32::from(self.fft_reference),
+            fft::count_cdb(self.fft_scale),
+        )
+    }
+
+    /// The frequencies along the screen with the spectrum.
+    pub(crate) fn axis(&self) -> Axis {
+        Axis::new(
+            1_000_000_000_000_000 / self.sample_period().max(1),
+            self.log_frequency,
+        )
+    }
+
+    /// Leaves the X-Y mode if not both channels are on, the spectrum if
+    /// both are, and the roll if the time base has none.
+    pub(crate) fn keep_view(&mut self) {
+        let both = self.channels.iter().all(|c| c.on);
+        if (self.view == View::Xy && !both)
+            || (self.view == View::Fft && both)
+            || (self.view == View::Roll && self.timebase < timebase::SCAN_FROM)
+        {
+            self.view = View::Yt;
+        }
+    }
+
+    /// Shows the spectrum of channel `keep`, or of the other one if that
+    /// is off, and turns the other off.
+    pub(crate) fn show_spectrum(&mut self, keep: usize) {
+        let keep = if self.channels[keep.min(1)].on {
+            keep.min(1)
+        } else {
+            1 - keep.min(1)
+        };
+        self.channels[1 - keep].on = false;
+        self.view = View::Fft;
+    }
+
+    /// Puts the top of the grid of the spectrum just above the level of a
+    /// sine of four divisions of its channel, as `Enter` does.
+    fn place_spectrum(&mut self) {
+        let top = fft::top_dbv(self.channels[self.spectrum_channel()].division_mv());
+        self.fft_reference = top.clamp(
+            i32::from(fft::REFERENCE_LOWEST),
+            i32::from(fft::REFERENCE_HIGHEST),
+        ) as i16;
+    }
+
+    /// Of the settings, those that an acquisition is taken with: another
+    /// of these starts it anew, as the firmware's `Fpga::apply` does. Not
+    /// what is only of how a capture is shown.
+    pub(crate) fn acquisition(&self) -> Self {
+        Self {
+            view: if self.roll() { View::Roll } else { View::Yt },
+            log_frequency: false,
+            fft_window: Window::Hann,
+            fft_average: 1,
+            fft_reference: 0,
+            fft_scale: 0,
+            ..*self
+        }
+    }
 
     /// The channel the trigger is on: the one wanted if it is on, the
     /// other if not.
@@ -677,9 +792,40 @@ pub(crate) struct Capture {
     /// Which of the samples the trigger is. Past the last one in the
     /// roll, which has no trigger.
     pub trigger: i32,
+    /// The acquisition it is of, as `Scope` counts them: a scan has
+    /// many parts.
+    acquisition: u64,
 }
 
 impl Capture {
+    /// Takes the settings of `now` that are only of how a capture is
+    /// shown, the probes and those of the spectrum, as the firmware's
+    /// `Capture::show_as` does: a capture that is held while stopped is
+    /// shown and sent with them.
+    pub(crate) fn show_as(&mut self, now: &Settings) {
+        let settings = &mut self.settings;
+        settings.log_frequency = now.log_frequency;
+        settings.fft_window = now.fft_window;
+        settings.fft_average = now.fft_average;
+        settings.fft_reference = now.fft_reference;
+        settings.fft_scale = now.fft_scale;
+        for (of, now) in settings.channels.iter_mut().zip(&now.channels) {
+            of.probe = now.probe;
+        }
+    }
+
+    /// The first of the `fft::POINTS` samples about the trigger that the
+    /// spectrum is of, if the capture has them all, as the firmware's
+    /// `to_spectrum` takes them. In the roll, whose trigger is past the
+    /// last sample, that comes to the newest ones once there are
+    /// `DEPTH`, which is a guess: the firmware takes them by `pre`.
+    fn spectrum_samples(&self) -> Option<usize> {
+        let first = (self.trigger.max(0) as usize)
+            .saturating_sub(fft::POINTS / 2)
+            .min(DEPTH - fft::POINTS);
+        (first + fft::POINTS <= self.points).then_some(first)
+    }
+
     /// Finds the edge that triggered, as `capture_to` in `src/fpga.rs` of
     /// the firmware does: the one nearest to sample `pre`, where the
     /// trigger is then, at the sample before or after the crossing that is
@@ -707,6 +853,92 @@ impl Capture {
             let step = u16::from(samples[i].abs_diff(samples[i - 1]));
             if to_level * 2 < step { i - 1 } else { i }
         }) as i32;
+    }
+}
+
+/// The average of the spectra of the captures, as the firmware's
+/// `SpectrumAverage`: with the settings it is of, which start it anew when
+/// they change.
+pub(crate) struct Spectrum {
+    pub bins: Average,
+    /// The settings, as `key` has them.
+    pub of: Settings,
+    /// The acquisition a part of which went in: no other part does.
+    counted: Option<u64>,
+    /// The number of the capture that went in last.
+    pub sequence: u32,
+    /// When a spectrum was made last, in seconds of the signals.
+    made: f64,
+}
+
+impl Spectrum {
+    const fn new() -> Self {
+        Self {
+            bins: Average::new(),
+            of: Settings::START,
+            counted: None,
+            sequence: 0,
+            made: f64::NEG_INFINITY,
+        }
+    }
+
+    /// Of the settings, those that change the levels of a spectrum: not
+    /// the view, the position, the trigger, the frequency scale, where the
+    /// spectrum is on the screen, nor the probes, as the levels are in
+    /// counts.
+    pub(crate) fn key(settings: &Settings) -> Settings {
+        Settings {
+            channels: settings.channels.map(|c| Input { probe: 0, ..c }),
+            view: View::Fft,
+            position: 0,
+            trigger: Settings::START.trigger,
+            log_frequency: false,
+            fft_reference: 0,
+            fft_scale: 0,
+            ..*settings
+        }
+    }
+
+    /// Whether there is a spectrum of `settings`, those of now, for
+    /// `WAV:SPEC?`.
+    pub(crate) fn of_now(&self, settings: &Settings) -> bool {
+        self.bins.count() > 0 && Self::key(settings) == self.of
+    }
+
+    /// Takes the spectrum of a capture into the average: a capture that
+    /// is new, numbered `sequence`, or the one that is held if the
+    /// settings changed. One channel alone has a spectrum.
+    fn take(&mut self, capture: &Capture, sequence: u32, now: f64, every: bool) {
+        let settings = &capture.settings;
+        let [on0, on1] = settings.channels.map(|c| c.on);
+        if on0 == on1 {
+            return;
+        }
+        let key = Self::key(settings);
+        let changed = key != self.of;
+        let new = sequence != self.sequence && self.counted != Some(capture.acquisition);
+        if !changed && !(new && (every || now - self.made >= SPECTRUM_SECS)) {
+            return;
+        }
+        let Some(first) = capture.spectrum_samples() else {
+            return;
+        };
+        let samples = &capture.samples[settings.spectrum_channel()];
+        let mut buf = [0u8; fft::BYTES];
+        fft::spectrum(&mut buf, settings.fft_window, |n| {
+            i32::from(samples[first + n])
+        });
+        if changed {
+            self.of = key;
+            self.bins.clear();
+        }
+        self.sequence = sequence;
+        self.counted = Some(capture.acquisition);
+        self.made = now;
+        match settings.fft_average {
+            fft::MAX_HOLD => self.bins.hold(&mut buf),
+            n => self.bins.add(&mut buf, n),
+        }
     }
 }
 
@@ -745,6 +977,8 @@ struct Acquisition {
     part: u64,
     /// Since when it is to be taken without a trigger: `TFOR`.
     forced: Option<f64>,
+    /// Its number: one more than the one before.
+    number: u64,
 }
 
 pub(crate) struct Scope {
@@ -767,6 +1001,8 @@ pub(crate) struct Scope {
     /// The remote mode: the traces are not drawn, and a capture is read
     /// as soon as it is complete.
     pub remote: bool,
+    /// Of the captures, with the spectrum on the screen.
+    pub spectrum: Spectrum,
     /// For the noise.
     random: u64,
 }
@@ -786,6 +1022,7 @@ impl Scope {
                 shown: None,
                 part: 0,
                 forced: None,
+                number: 0,
             },
             held: None,
             state: State::Waiting,
@@ -793,6 +1030,7 @@ impl Scope {
             last: now,
             untriggered: false,
             remote: false,
+            spectrum: Spectrum::new(),
             random: 0x9e37_79b9_7f4a_7c15,
         }
     }
@@ -816,6 +1054,7 @@ impl Scope {
             shown: None,
             part: 0,
             forced: None,
+            number: self.acquisition.number + 1,
         };
     }
 
@@ -1064,16 +1303,45 @@ impl Scope {
         None
     }
 
-    /// Brings the scope to where it would be at `now`: looks for the
-    /// trigger of the acquisition that runs, and once its capture is
-    /// complete holds that and starts the next, or stops after a single
-    /// sweep.
+    /// Brings the scope to where it would be at `now`: the captures, and
+    /// the spectrum of them.
     pub(crate) fn advance(&mut self, now: f64, output: &Output) {
+        self.acquire(now, output);
+        self.take_spectrum(now);
+    }
+
+    /// With the spectrum on the screen, makes that of the capture that
+    /// is held if it is new or the settings changed, as the firmware does
+    /// for the screen, or in the remote mode for `WAV:SPEC?`: at most every
+    /// `SPECTRUM_SECS`, but the last of a single sweep. While the scope
+    /// runs without it, the average starts anew: max hold is not to keep
+    /// the peaks of before.
+    fn take_spectrum(&mut self, now: f64) {
+        if !self.settings.fft() {
+            if self.running {
+                self.spectrum.bins.clear();
+            }
+            return;
+        }
+        let shown = self.acquisition.shown.as_ref().filter(|_| self.running);
+        let Some(capture) = shown.or(self.held.as_ref()) else {
+            return;
+        };
+        let mut capture = capture.clone();
+        capture.show_as(&self.settings);
+        let every = !self.running;
+        self.spectrum.take(&capture, self.sequence, now, every);
+    }
+
+    /// Looks for the trigger of the acquisition that runs, and once its
+    /// capture is complete holds that and starts the next, or stops after
+    /// a single sweep.
+    fn acquire(&mut self, now: f64, output: &Output) {
         if !self.running {
             return;
         }
         let settings = self.acquisition.settings;
-        if settings.roll {
+        if settings.roll() {
             self.state = State::Roll;
             self.read_part(now, output);
             return;
@@ -1113,6 +1381,7 @@ impl Scope {
                         samples: self.samples(&settings, from, DEPTH, output),
                         points: DEPTH,
                         trigger: pre as i32,
+                        acquisition: self.acquisition.number,
                     };
                     capture.find_trigger();
                     self.acquisition.triggered = Some((at, real, capture));
@@ -1139,7 +1408,10 @@ impl Scope {
                             (EVERY_SECS, RESTART_SECS)
                         };
                         let both = settings.channels.iter().all(|c| c.on);
-                        let every = every[usize::from(both)];
+                        let mut every = every[usize::from(both)];
+                        if self.remote && self.settings.fft() {
+                            every += REMOTE_SPECTRUM_SECS;
+                        }
                         let next = (complete + restart).max(self.acquisition.began + every);
                         self.restart(now.max(next).min(now + every));
                     }
@@ -1167,7 +1439,7 @@ impl Scope {
         }
         // When it was read.
         let read = began + part as f64 * PART_SECS;
-        let capture = if settings.roll {
+        let capture = if settings.roll() {
             let points = (((read - began) / step) as usize).min(DEPTH);
             // The newest sample is one period before the read.
             let from = read - points as f64 * step;
@@ -1176,6 +1448,7 @@ impl Scope {
                 samples: self.samples(&settings, from, points, output),
                 points,
                 trigger: points as i32,
+                acquisition: self.acquisition.number,
             }
         } else {
             let Some((at, _, capture)) = &self.acquisition.triggered else {
@@ -1319,8 +1592,9 @@ impl Scope {
         new.timebase = (0..timebase::COUNT as u8)
             .find(|&t| timebase::per_division(t) as f64 * 12.0 >= 3.0 * period_ns * (1.0 - 1e-9))
             .unwrap_or(timebase::SLOWEST);
-        if new.timebase < timebase::SCAN_FROM {
-            new.roll = false;
+        new.keep_view();
+        if new.fft() {
+            new.place_spectrum();
         }
         self.settings = new;
         self.held = None;

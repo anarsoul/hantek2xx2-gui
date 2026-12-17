@@ -135,6 +135,22 @@ fn reads_what_it_sets() {
     assert!(scope.errors().unwrap().is_empty());
 }
 
+/// The spectrum of the device, which a program that was not told of it
+/// is to be able to read the settings of, and to leave.
+#[test]
+fn spectrum_mode() {
+    let mut scope = device(true);
+    scope.set_channel_on(2, true).unwrap();
+    scope.set_time_mode(TimeMode::Fft).unwrap();
+    let fft = scope.scope_settings().unwrap();
+    assert_eq!(fft.time_mode, TimeMode::Fft);
+    assert!(fft.channels[0].on && !fft.channels[1].on);
+    // The captures are the samples, as in Y-T.
+    assert_eq!(scope.frame().unwrap().channels.len(), 1);
+    scope.set_time_mode(TimeMode::Main).unwrap();
+    assert_eq!(scope.scope_settings().unwrap().time_mode, TimeMode::Main);
+}
+
 #[test]
 fn captures() {
     let mut scope = device(true);

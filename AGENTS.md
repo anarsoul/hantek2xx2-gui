@@ -114,7 +114,12 @@ an auto sweep waits for a trigger, which capture is held before a scan
 has its trigger, what `AUT` chooses. Do not make the client or the GUI
 rely on those. `WAV:MEAS?` and `MEAS:ITEM?` are measured by
 `scpi/virtual_measure.rs`, which is `src/measure.rs` of the firmware: the
-GUI has its own measurements and does not ask for these. Of the keys,
+GUI has its own measurements and does not ask for these. The spectrum of
+`TIM:MODE FFT` and `WAV:SPEC?` is made by `scpi/virtual_fft.rs`, which is
+`src/fft.rs` of the firmware: the GUI makes its own and does not use it,
+but zoyi_gui does, through `hantek2xx2_sim`. It is made of the captures
+that the virtual device works out, which are those that are asked for,
+and in the roll of the newest samples, which is a guess. Of the keys,
 `SYST:KEY` does those that a command does too, and `Channel`. `WAV:RAW?`
 answers what `WAV:DATA?` does: there are no corrections to leave out. How
 many captures there are a second was counted on a 2C72: more than the

@@ -67,6 +67,7 @@ pub(crate) const TIME: [(&str, i32); 5] =
     [("S", 0), ("MS", -3), ("US", -6), ("NS", -9), ("PS", -12)];
 pub(crate) const VOLTS: [(&str, i32); 3] = [("V", 0), ("MV", -3), ("UV", -6)];
 pub(crate) const FREQUENCY: [(&str, i32); 3] = [("HZ", 0), ("KHZ", 3), ("MHZ", 6)];
+pub(crate) const DECIBELS: [(&str, i32); 2] = [("DBV", 0), ("DB", 0)];
 pub(crate) const PERCENT: [(&str, i32); 1] = [("%", 0)];
 
 /// Whether `word` is the keyword `pattern`, in its short form (the
