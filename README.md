@@ -12,32 +12,24 @@ The oscilloscope of the ZOYI ZT703S and ZT706S with the
 [experimentally](hantek2xx2_gui/README.md#zoyi-with-openosc).
 
 > **Work in progress.** The program connects to a scope and shows its
-> signals, but parts of it are not adapted to the open firmware yet. Start
-> it with `--virtual` to try it with a simulated scope.
+> signals, but parts of it are not adapted to the open firmware yet. To
+> try it without a scope, see
+> [Virtual device](hantek2xx2_gui/README.md#virtual-device).
 
 A scope with Hantek's own firmware speaks another protocol. Use
 [hanteker](https://github.com/hkoosha/hanteker) for it.
 
-The workspace has three crates:
+The workspace has two crates:
 
 - `hantek2xx2_gui`: the oscilloscope program. See its
   [README](hantek2xx2_gui/README.md) for what it does.
 - `hantek2xx2_lib`: the library that it is built on.
-- `hantek2xx2_sim`: a simulated oscilloscope. It accepts the SCPI commands
-  of the firmware on a TCP port and answers as the firmware does, for
-  trying a program without a device:
-
-      cargo run --release -p hantek2xx2_sim -- --verbose
-      nc 127.0.0.1 5025
-
-  The oscilloscope program connects to it with `Network` in the menu next
-  to `Connect`, or with `--connect 127.0.0.1:5025`.
 
 ## Building from source
 
 You need Rust 1.96 or newer.
 
-    cargo run --release -p hantek2xx2_gui -- --virtual
+    cargo run --release -p hantek2xx2_gui
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed.
 

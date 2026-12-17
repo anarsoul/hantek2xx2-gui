@@ -104,30 +104,17 @@ When the firmware lacks a command this program needs, say so: the user
 works on both, and the command is better added there than worked around
 here.
 
-`VirtualScpi` is the firmware as this program knows it. When the firmware
-changes (a command, a limit, a reply, an error), change `scpi/syntax.rs`,
-`scpi/virtual_device.rs` and `scpi/virtual_scope.rs` with it, and their
-tests: read the firmware's code for it, not only its document, and follow
-the code where the two differ. What the virtual device does that is not
-read from the firmware is a guess and marked so in its comments: how long
-an auto sweep waits for a trigger, which capture is held before a scan
-has its trigger, what `AUT` chooses. Do not make the client or the GUI
-rely on those. `WAV:MEAS?` and `MEAS:ITEM?` are measured by
-`scpi/virtual_measure.rs`, which is `src/measure.rs` of the firmware: the
-GUI has its own measurements and does not ask for these. The spectrum of
-`TIM:MODE FFT` and `WAV:SPEC?` is made by `scpi/virtual_fft.rs`, which is
-`src/fft.rs` of the firmware: the GUI makes its own and does not use it,
-but zoyi_gui does, through `hantek2xx2_sim`. It is made of the captures
-that the virtual device works out, which are those that are asked for,
-and in the roll of the newest samples, which is a guess. Of the keys,
-`SYST:KEY` does those that a command does too, and `Channel`. `WAV:RAW?`
-answers what `WAV:DATA?` does: there are no corrections to leave out. How
-many captures there are a second was counted on a 2C72: more than the
-table of `docs/scpi.md` has. It was last compared with the firmware at its
-commit `f8bfc0d`. It does not drop a reply that the program does not
-read for 2 s, as the firmware does. The edge that triggers is up to 3
-samples before `pre`, another number in every capture, as measured on a
-2C72: see `Scope::edge_before`.
+The virtual device, to try things without a scope, is of the firmware's
+repository and not of this one: the firmware itself with a model of the
+FPGA, the multimeter chip and the inputs. `cargo sim` starts it there, and
+SCPI is on `127.0.0.1:5025`. What it answers is what the firmware answers,
+but what comes from the hardware is a model: how fast captures come, the
+noise, the multimeter's readings, which are always the same. Do not rely
+on those. For the first 0.3 s after its start, as after that of a scope,
+`TRIG:STAT?` is `STOP` and there is no capture. It serves one connection
+at a time and the next one waits: do not connect to it only to see whether
+it is there, `tcp::is_listening` tells. Another session may use the one at
+port 5025: start your own with `--listen` and another port.
 
 `comments.md` and `responses.md`, where they lie in the repository, are
 letters between the session of this program and the one of the firmware:
@@ -165,8 +152,8 @@ What talks to the device can only be checked with one: say so when a
 change was not tried on hardware.
 
 The GUI can be looked at without a device and without a display, under
-`xvfb-run`, with `--virtual` for a device that is none and `--renderer
-glow` where there is no GPU. With `--mcp` it is driven through its MCP
+`xvfb-run`, with the virtual device, `--headless`, and `--connect` with its
+address, and with `--renderer glow` where there is no GPU. With `--mcp` it is driven through its MCP
 server, by `curl` as well: `--mcp-port` for another port than 2072, which a
 program of the user may have. Set `XDG_CONFIG_HOME` and `XDG_STATE_HOME` to
 a temporary folder for such a run, so that the user's own settings are not

@@ -207,7 +207,7 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           base="${version%%-*}"
-          for crate in hantek2xx2_lib hantek2xx2_gui hantek2xx2_sim; do
+          for crate in hantek2xx2_lib hantek2xx2_gui; do
             if ! grep -qx "version = \"$base\"" "$crate/Cargo.toml"; then
               echo "::error file=$crate/Cargo.toml::not version $base"
               exit 1

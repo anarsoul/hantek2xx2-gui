@@ -6,8 +6,8 @@
 //! does not have it refuses, with an error of its own. Its generator is not
 //! for the methods here yet.
 //!
-//! [`Instrument`] sits on [`Scpi`], which sits on a serial port, on the
-//! virtual device or on a TCP connection to a simulated one. It keeps no
+//! [`Instrument`] sits on [`Scpi`], which sits on a serial port or on a TCP
+//! connection. It keeps no
 //! copy of what the device is set to: the keys of the device work during
 //! remote control, and a query answers what is set now.
 
@@ -21,9 +21,7 @@ use thiserror::Error;
 
 pub use capabilities::Capabilities;
 
-use crate::scpi::{
-    DeviceError, Frame, FrameChannel, Preamble, Replies, Scpi, ScpiError, VirtualScpi,
-};
+use crate::scpi::{DeviceError, Frame, FrameChannel, Preamble, Replies, Scpi, ScpiError};
 use crate::serial::{SerialError, SerialPort};
 use crate::tcp::TcpPort;
 
@@ -100,7 +98,6 @@ type Result<V> = std::result::Result<V, InstrumentError>;
 pub enum Port {
     Serial(SerialPort),
     Tcp(TcpPort),
-    Virtual(Box<VirtualScpi>),
 }
 
 impl Read for Port {
@@ -108,7 +105,6 @@ impl Read for Port {
         match self {
             Self::Serial(port) => port.read(buf),
             Self::Tcp(port) => port.read(buf),
-            Self::Virtual(device) => device.read(buf),
         }
     }
 }
@@ -118,7 +114,6 @@ impl Write for Port {
         match self {
             Self::Serial(port) => port.write(buf),
             Self::Tcp(port) => port.write(buf),
-            Self::Virtual(device) => device.write(buf),
         }
     }
 
@@ -126,7 +121,6 @@ impl Write for Port {
         match self {
             Self::Serial(port) => port.flush(),
             Self::Tcp(port) => port.flush(),
-            Self::Virtual(device) => device.flush(),
         }
     }
 }
@@ -152,21 +146,7 @@ impl Instrument<Port> {
     pub fn is_closed(&self) -> bool {
         match self.scpi.port() {
             Port::Tcp(port) => port.is_closed(),
-            _ => false,
-        }
-    }
-
-    /// The device made in the program, for a device of any kind.
-    pub fn virtual_any() -> Self {
-        Self::new(Port::Virtual(Box::default())).expect("the virtual device answers")
-    }
-
-    /// The virtual device, if that is what this is: to give its channels
-    /// their signals.
-    pub fn virtual_device(&mut self) -> Option<&mut VirtualScpi> {
-        match self.scpi.port_mut() {
-            Port::Virtual(device) => Some(device),
-            _ => None,
+            Port::Serial(_) => false,
         }
     }
 }
@@ -626,13 +606,6 @@ impl Instrument<SerialPort> {
     }
 }
 
-impl Instrument<VirtualScpi> {
-    /// A device made in the program: a 2D72 with signals at its inputs.
-    pub fn open_virtual() -> Result<Self> {
-        Self::new(VirtualScpi::new())
-    }
-}
-
 /// A connection to `address`, `127.0.0.1:5025`.
 fn tcp_port(address: &str) -> Result<TcpPort> {
     TcpPort::open(address).map_err(|error| InstrumentError::Connect {
@@ -643,7 +616,7 @@ fn tcp_port(address: &str) -> Result<TcpPort> {
 
 impl Instrument<TcpPort> {
     /// Connects to a device that answers SCPI on a TCP port at `address`,
-    /// `127.0.0.1:5025`: the simulated device, `hantek2xx2_sim`, or a
+    /// `127.0.0.1:5025`: the virtual device of hantek2xx2-fw, or a
     /// serial port that another computer has put on the network.
     pub fn connect(address: &str) -> Result<Self> {
         Self::new(tcp_port(address)?)

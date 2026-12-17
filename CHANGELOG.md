@@ -13,14 +13,9 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of its `develop` branch, under the names `hantek2xx2_gui` and
   `hantek2xx2_lib`. The program keeps its settings in `hantek2xx2-gui` of
   the user's configuration folder, so it can be installed next to hanteker.
-- `hantek2xx2_sim`, a simulated oscilloscope for the command line. It
-  accepts the SCPI commands of the firmware on a TCP port, `127.0.0.1:5025`
-  by default, and answers as the firmware does.
-- The library has a SCPI client, `scpi::Scpi`, and a simulated device,
-  `scpi::VirtualScpi`.
+- The library has a SCPI client, `scpi::Scpi`.
 - The library has the device over SCPI, `instrument::Instrument`: on a
-  serial port, found by its USB IDs, on the simulated device, or on a TCP
-  connection to `hantek2xx2_sim`.
+  serial port, found by its USB IDs, or on a TCP connection.
 
 - The oscilloscope of the ZOYI ZT703S and ZT706S with the OpenOSC firmware
   is supported, experimentally: the screen has the 10 divisions of the
@@ -50,10 +45,6 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   report the model. Run on a 2C72 and on the virtual device.
 - Lib: `Instrument::connect_any`, a TCP connection as a `Port`, and
   `serial::PortInfo::model`.
-- `hantek2xx2_sim` and the virtual device answer `*ESE`, `SYST:CAP?`,
-  `SYST:DMM:RES?`, the cursors, `CURS:...`, and the measurements,
-  `WAV:MEAS?` and `MEAS:ITEM?`, as the firmware does. `SYST:KEY` works for
-  `Run/Stop`, `Auto`, `Scope`, `DMM`, `AWG` and `Channel`.
 - `Hold` and `Relative` with the multimeter, keys `H` and `R`: hold the
   reading, and show the difference from a reference. They show what is set
   with the device's keys too. In the MCP server, `multimeter` of `set`, and
@@ -61,26 +52,15 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Lib: `Instrument::dmm_statistics` gives the count, the mean and the
   number of the last reading too, as `DmmStatistics`. Needs firmware from
   `a6e07d3` on.
-- `hantek2xx2_sim` and the virtual device answer `TRIG:POS`, `WAV:POIN`,
-  `WAV:POIN:MODE` and `WAV:ENV?`, and `SYST:CAP?` with what can be set, as
-  the firmware does. `WAV:PRE?` and `WAV:SNAP` are those of OpenOSC, as
-  in the firmware.
 - Lib: `Instrument::set_max_sample_rate`, `ScopeSettings::max_sample_rate`
-  and `Capabilities::max_sample_rates`, and `ACQ:SRAT:LIM`, `ACQ:SRAT:MAX`
-  and `WAV:RAW?` in the virtual device.
+  and `Capabilities::max_sample_rates`.
 - `Interleaved sampling` in `Settings`: off, a channel enabled alone is
   sampled by one half of the ADC below 1 µs/div, at half the rate, and the
   spectrum has no image of the signal at half the sample rate less its
   frequency. `interleaved_sampling` in the MCP server. Needs firmware with
   `ACQ:INT`, from `294e610` on. Run on the virtual device only.
-- Lib: `Instrument::set_interleave`, `ScopeSettings::interleave` and
-  `Capabilities::interleave`, and `ACQ:INT` in the virtual device.
-- `hantek2xx2_sim` and the virtual device have the spectrum of the
-  firmware: `TIM:MODE FFT`, `DISP:FFT:WIND`, `DISP:FFT:AVER`,
-  `DISP:FFT:REF`, `DISP:FFT:SCAL`, `DISP:FFT:FREQ`, `WAV:SPEC?`, and the
-  cursors in Hz and dBV with it, with the levels that the firmware
-  computes. A capture that is held while stopped is sent with the probe
-  attenuation of now. Lib: `TimeMode::Fft`.
+- Lib: `Instrument::set_interleave`, `ScopeSettings::interleave`,
+  `Capabilities::interleave` and `TimeMode::Fft`.
 
 ### Changed
 
@@ -97,28 +77,12 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   meanwhile, and `get_state` leaves out what is not known.
 - The trigger level keeps its voltage when its source channel is moved or
   its scale changes: its marker moves with the trace, up to the edge of
-  the screen. The firmware does the same from now on, and so does the
-  virtual device; with OpenOSC and an older firmware the program sends the
-  level again.
+  the screen. The firmware does the same from now on; with OpenOSC and an
+  older firmware the program sends the level again.
 - The program is for the open firmware, hantek2xx2-fw, and no longer opens
   a scope with Hantek's firmware. It connects to the scope's serial
   port, which it finds by the USB IDs, and needs no driver. On Linux the
   user needs access to serial ports: the group `uucp` or `dialout`.
-- The virtual device is a scope with the open firmware: 500 mV/div, a
-  trigger level of 1 V and at most 200 MSa/s after it is connected.
-- The virtual device captures as often as a 2C72 does: up to 62 times a
-  second with one channel and 35 with both while the program captures. Its
-  bandwidth limit and its input bandwidth act on a sine wave too, and its
-  generator has the frequency steps of the device, 0.058 Hz.
-- In the virtual device the trigger is no longer at the same sample in
-  every capture: the edge comes up to 3 samples early, as on a 2C72,
-  and the preamble tells where it is.
-- At 100 ms/div and slower the auto sweep of the virtual device waits
-  0.53 s for a trigger, as on a 2C72, and no longer the time of a whole
-  capture, 31 s at 1 s/div. A signal that is faster than the sample rate
-  triggers there too.
-- A slow signal with slow edges, as a sine wave of 2 Hz, triggers the
-  virtual device also while the program captures.
 - On Linux and macOS a scope is recognized by the USB manufacturer string
   of the firmware, `hantek2xx2-fw`, and no longer by the USB IDs, which
   other devices may have. Windows does not report the string, and the IDs

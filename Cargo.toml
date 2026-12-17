@@ -4,5 +4,4 @@ resolver = "3"
 members = [
     "hantek2xx2_lib",
     "hantek2xx2_gui",
-    "hantek2xx2_sim",
 ]

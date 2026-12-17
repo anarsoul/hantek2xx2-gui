@@ -28,9 +28,9 @@ for channel in &frame.channels {
 }
 ```
 
-`Instrument::open_virtual()` gives a simulated device made in the program,
-and `Instrument::connect("127.0.0.1:5025")` one that runs as
-`hantek2xx2_sim` of this repository. The example `scope` reports on a
+`Instrument::connect("127.0.0.1:5025")` connects over TCP, for example to
+the [virtual oscilloscope](https://github.com/anarsoul/hantek2xx2-fw#running-without-a-scope)
+of the firmware project, `hantek2xx2-sim`. The example `scope` reports on a
 device:
 
     cargo run -p hantek2xx2_lib --example scope
@@ -45,8 +45,7 @@ Where a record has more samples than are read, `FrameChannel::points` has
 the lowest and `FrameChannel::highs` the highest sample of each interval.
 
 Underneath is the module `scpi`: `Scpi`, a client for the firmware's SCPI
-commands over anything that is `Read + Write`, and `VirtualScpi`, the
-simulated device, which answers them as the firmware does.
+commands over anything that is `Read + Write`.
 
 On Linux the user needs access to the serial port: membership of the
 group `uucp` or `dialout`, depending on the distribution.

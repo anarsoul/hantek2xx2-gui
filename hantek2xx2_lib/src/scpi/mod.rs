@@ -2,8 +2,7 @@
 //! out, replies in. See `docs/scpi.md` of the firmware.
 //!
 //! [`Scpi`] works over anything that is `Read + Write`: the serial port of
-//! a device, or [`VirtualScpi`], a device made in the program. Nothing in
-//! here knows what the commands mean; that is for what is built on it.
+//! a device, or a TCP connection to one. Nothing in here knows what the commands mean; that is for what is built on it.
 //!
 //! What the firmware does that this relies on:
 //!
@@ -24,12 +23,6 @@
 //! its lines and reads the replies the same for both.
 
 mod frame;
-mod syntax;
-mod virtual_device;
-mod virtual_fft;
-mod virtual_measure;
-mod virtual_reduce;
-mod virtual_scope;
 
 use std::borrow::Cow;
 use std::io::{self, Read, Write};
@@ -39,16 +32,16 @@ use log::trace;
 use thiserror::Error;
 
 pub use frame::{Frame, FrameChannel, FrameError, Preamble};
-pub use virtual_device::VirtualScpi;
 
 /// What the firmware takes of a line, in bytes, the LF not counted.
-pub const LINE_MAX: usize = syntax::LINE;
+pub const LINE_MAX: usize = 128;
 /// What a query that failed answers.
 const FAILED: &str = "NAN";
 /// The query of the error queue, and what it answers when it is empty.
 const ERROR_QUERY: &str = "SYST:ERR?";
-/// More errors than the queue of the firmware holds: reading it ends.
-const ERRORS_MOST: usize = 2 * syntax::ERRORS;
+/// More errors than the queue of the firmware holds, which is 8: reading
+/// it ends.
+const ERRORS_MOST: usize = 16;
 /// How long nothing is done after a read that gave nothing, where the
 /// port did not wait by itself.
 const IDLE: Duration = Duration::from_millis(1);

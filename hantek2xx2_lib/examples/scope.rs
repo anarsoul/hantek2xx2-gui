@@ -3,8 +3,9 @@
 //!
 //!     cargo run -p hantek2xx2_lib --example scope
 //!     cargo run -p hantek2xx2_lib --example scope -- --port /dev/ttyACM1 --remote
-//!     cargo run -p hantek2xx2_lib --example scope -- --tcp 127.0.0.1:5025
-//!     cargo run -p hantek2xx2_lib --example scope -- --virtual --exercise
+//!     cargo run -p hantek2xx2_lib --example scope -- --tcp 127.0.0.1:5025 --exercise
+//!
+//! `127.0.0.1:5025` is where the virtual device of hantek2xx2-fw listens.
 //!
 //! It only asks, unless told otherwise: `--remote` turns the remote mode
 //! on while it reads captures, and `--exercise` changes settings of the
@@ -256,13 +257,12 @@ fn main() -> std::process::ExitCode {
         exercise: false,
         seconds: 2.0,
     };
-    let (mut port, mut tcp, mut simulated) = (None, None, false);
+    let (mut port, mut tcp) = (None, None);
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--port" => port = arguments.next(),
             "--tcp" => tcp = arguments.next(),
-            "--virtual" => simulated = true,
             "--remote" => options.remote = true,
             "--exercise" => options.exercise = true,
             "--seconds" => {
@@ -274,9 +274,7 @@ fn main() -> std::process::ExitCode {
             }
         }
     }
-    let result = if simulated {
-        Instrument::open_virtual().and_then(|mut scope| report(&mut scope, &options))
-    } else if let Some(address) = tcp {
+    let result = if let Some(address) = tcp {
         Instrument::connect(&address).and_then(|mut scope| report(&mut scope, &options))
     } else {
         Instrument::open(port.as_deref()).and_then(|mut scope| report(&mut scope, &options))

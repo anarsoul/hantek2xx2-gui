@@ -23,9 +23,14 @@ one is found.
 - The multimeter on a 2C72, with a battery and a resistor: `Hold`, also by
   the `Run/Stop` key of the device, `Relative`, `Reset` and the
   statistics.
-- Of the firmware at `f8bfc0d`, on the virtual device and through
-  `hantek2xx2_sim` only: `Interleaved sampling`, and the device's
-  spectrum left for Y-T. Not tried on a device.
+- Of the firmware at `f8bfc0d`, on the virtual device only: `Interleaved
+  sampling`, and the device's spectrum left for Y-T. Not tried on a device.
+- The virtual device of hantek2xx2-fw, at `a57ed1d`, on Linux, through the
+  MCP server: found, connected, captures, the multimeter, the generator,
+  and the end of the device. The GUI was not run with it on Windows and
+  macOS, nor was the search for it, which takes a port in use for a program
+  that listens, tried there but by the tests in the CI. What the lines
+  above say of a virtual device was run on the one this repository had.
 - OpenOSC, the scope of the ZT703S and ZT706S: run on the emulator, both
   models, through the MCP server: each setting, the roll, a single
   capture, `Auto`, the views, a preset of a Hantek, the link cut. Not
@@ -41,7 +46,7 @@ one is found.
    turns on, is left on when the program ends.
 2. The menu next to `Connect` with two oscilloscopes, with one that
    has no serial number, and on Windows and macOS: it was run on Linux
-   with one 2C72, on the virtual device and on `hantek2xx2_sim`.
+   with one 2C72, and on the virtual device.
 3. The MCP tools `single` and `auto` answer as done when the scope has
    stopped or `Auto` is over, after an error of the device too: the error
    is then only in the state they answer. They are to answer with the

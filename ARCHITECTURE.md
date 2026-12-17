@@ -7,13 +7,12 @@ in [AGENTS.md](AGENTS.md).
 
 ## Layout
 
-A cargo workspace of three crates, edition 2024, all of the same version.
+A cargo workspace of two crates, edition 2024, all of the same version.
 
 | Crate | What it is |
 | --- | --- |
 | `hantek2xx2_lib` | The protocol and the device. No UI, no threads. |
 | `hantek2xx2_gui` | The scope on the desktop. egui and eframe. |
-| `hantek2xx2_sim` | `VirtualScpi` of the library on a TCP port: a device to talk SCPI to without one. |
 
 ### hantek2xx2_lib
 
@@ -24,27 +23,6 @@ A cargo workspace of three crates, edition 2024, all of the same version.
   syntax and, but for the frame, nothing of what the commands mean.
 - `scpi/frame.rs`: `Frame` and `Preamble`: what `WAV:FRAM?` answers, taken
   apart.
-- `scpi/syntax.rs`: how the firmware reads headers and numbers and writes
-  replies, taken from its `src/scpi.rs` as it is there. Used by the
-  virtual device.
-- `scpi/virtual_device.rs`: `VirtualScpi`, a 2D72 or, `without_generator`,
-  a 2C72: the table of commands of the firmware and what each does, the
-  errors, the waits (`*OPC?`, `READ?`, and what takes its time unless
-  `set_quick`), the multimeter with a steady reading for each function. It
-  is `Read + Write`, runs only when it is written to or read from, and a
-  reply that is not due yet is not there to be read. Its tests, in
-  `virtual_device/tests.rs`, go through `Scpi` and begin with the example
-  of the firmware's `docs/scpi.md`.
-- `scpi/virtual_scope.rs`: the scope and the generator of the virtual
-  device: settings, limits and time bases as the firmware has them, and
-  captures worked out from the clock: trigger with hysteresis, the scan
-  from 100 ms/div on and the roll, read four times a second, the number
-  of the capture, the auto set, and with `TIM:MODE FFT` the average of the
-  spectra of the captures, `Spectrum`.
-- `scpi/virtual_measure.rs`: what `WAV:MEAS?` and `MEAS:ITEM?` of the
-  virtual device tell of the samples, as the firmware measures them.
-- `scpi/virtual_fft.rs`: the spectrum of the virtual device, `WAV:SPEC?`,
-  as the firmware makes it: its `src/fft.rs`, without what only draws it.
 - `serial.rs`: the serial port, `SerialPort`, and `ports`, which finds
   the devices by the manufacturer string of the firmware, and on Windows,
   which does not tell it, by their USB IDs. The only place where the `serialport`
@@ -53,16 +31,22 @@ A cargo workspace of three crates, edition 2024, all of the same version.
   libudev, which it does not need to tell the USB IDs and strings of a
   port. It sets
   DTR, by which the firmware knows that a program has the port.
+- `tcp.rs`: `TcpPort`, a connection to a device on a TCP port, whose end is
+  an error and not silence, and `is_listening`, which tells whether a
+  program listens at an address of this computer without connecting to it.
 - `instrument.rs`: `Instrument`, the device: `open` (serial port),
-  `open_virtual`, `connect` (TCP), then a method for each thing the
+  `connect` (TCP), then a method for each thing the
   device can be asked or told: `scope_settings` and the setters, `run`,
   `stop`, `single`, `force_trigger`, `auto_set`, `frame`, the mode, the
   remote mode, the multimeter, the generator. It keeps no copy of what
   the device is set to. After a reply that did not come in time it
   listens until the port is silent before it asks again. Its tests, in
-  `instrument/tests.rs`, are against `VirtualScpi`. `Port` is any of
+  `instrument/tests.rs`, are against the virtual device of
+  hantek2xx2-fw, the firmware run on the computer, which
+  `tests/common/simulator.rs` starts, for the tests of the GUI too. Skipped
+  unless `HANTEK2XX2_SIM` names it. `Port` is any of
   what a device is talked to through, for a program that learns only as
-  it runs which: `Instrument::open_any`, `virtual_any`.
+  it runs which: `Instrument::open_any`, `connect_any`.
 - `instrument/openosc.rs`, `instrument/capabilities.rs`: what is different
   with OpenOSC, the firmware of the ZOYI ZT703S and ZT706S, of which
   hantek2xx2-fw took its commands and frames, and what each of the two can
@@ -82,23 +66,12 @@ A cargo workspace of three crates, edition 2024, all of the same version.
 - `examples/scope.rs`: reports on a device and reads frames; with
   `--exercise` it sets the scope, reads back and puts back. What to run
   on a device after a change to `Instrument` or to the firmware.
-- `models/signal.rs`: `VirtualSignal` and `VirtualWaveform`, what a
-  channel of the virtual device gets.
-
-### hantek2xx2_sim
-
-`main.rs` and nothing else: it takes the arguments, listens, and carries
-bytes between one connection at a time and one `VirtualScpi`, which stays
-as it was set from one connection to the next. No dependency but the
-library. It is for trying a client, of this program or another, by hand
-or from a script, where there is no device: `--listen` for another
-address than `127.0.0.1:5025`, `--verbose` to see what goes over.
 
 ### hantek2xx2_gui
 
 - `main.rs`: starts eframe with the remembered window size and the icon,
   takes `--connect` and `--run`, each with what to connect to if it is
-  not the first device found, `--virtual` and the other arguments, sets up
+  not the first device found, and the other arguments, sets up
   the log, to a file with `--log`, has eframe draw with glow in place of
   wgpu with `--renderer glow`, for a GPU of OpenGL ES 2.0 alone, and with
   `--fallback-adapter`, or once wgpu failed with the adapter it took, has
@@ -115,12 +88,13 @@ address than `127.0.0.1:5025`, `--verbose` to see what goes over.
 - `device.rs`: the worker thread. It alone owns the device, an
   `Instrument<Port>`; the UI sends it `Command`s and gets `Event`s over
   channels, and never blocks on the device. `Target` is what it connects
-  to: a serial port, the device of a serial number, the virtual device
-  of the library, which its tests use, or an address, for `hantek2xx2_sim`.
+  to: a serial port, the device of a serial number, or an address,
+  as that of the virtual device of hantek2xx2-fw, which its tests use.
   It sets the device from its own spectrum to Y-T when it connects and
   when it starts capturing. While there is no device it
-  looks every second for the serial ports that are devices and tells the
-  UI when they are others.
+  looks every second for the serial ports that are devices and for the
+  virtual device and tells the UI when there are others, `Found`. It sees
+  within half a second that a network connection was closed.
 - `cfg.rs`: what the controls let choose, as enums with the names that
   the presets and the MCP server know them by, and the steps of V/div and
   of the time base. `reading.rs`: the reading of the multimeter as the
@@ -160,7 +134,7 @@ address than `127.0.0.1:5025`, `--verbose` to see what goes over.
 ## How the GUI works with the device
 
 The GUI is on `hantek2xx2_lib::instrument::Instrument`: its worker owns
-an `Instrument<Port>`, a serial port or the virtual device, and nothing
+an `Instrument<Port>`, a serial port or a TCP connection, and nothing
 of the protocol of Hantek's firmware is left in the library.
 
 - The GUI keeps positions and the trigger level in divisions, as the
@@ -199,7 +173,7 @@ of the protocol of Hantek's firmware is left in the library.
   of them, and the worker reads them again every second until it has
   them, also while it captures and while it would wait otherwise. A
   failed read is no reason to change what the device is set to.
-  `VirtualScpi::lose_reply` lets the tests lose a reply.
+  `Lossy` in the tests of `device.rs` loses a reply for them.
 
 ## OpenOSC
 
