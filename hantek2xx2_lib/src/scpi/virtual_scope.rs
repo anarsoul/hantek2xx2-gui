@@ -277,6 +277,9 @@ pub(crate) struct Settings {
     pub roll: bool,
     /// How fast each half of the ADC may be clocked.
     pub rate_limit: RateLimit,
+    /// One channel that is on alone is sampled by both halves of the ADC
+    /// in turn below 1 us/div, at twice the rate; off, by one half.
+    pub interleave: bool,
     pub xy: bool,
     pub trigger: Trigger,
     /// Where the trigger is on the screen, in columns right of the
@@ -310,6 +313,7 @@ impl Settings {
         timebase: timebase::START,
         roll: false,
         rate_limit: RateLimit::Grade100,
+        interleave: true,
         xy: false,
         trigger: Trigger {
             source: 0,
@@ -371,7 +375,9 @@ impl Settings {
     }
 
     fn interleaved(&self) -> bool {
-        !self.channels.iter().all(|c| c.on) && self.timebase < timebase::INTERLEAVED_BELOW
+        self.interleave
+            && !self.channels.iter().all(|c| c.on)
+            && self.timebase < timebase::INTERLEAVED_BELOW
     }
 
     /// The two dividers of the clock: those of the time base, or, where

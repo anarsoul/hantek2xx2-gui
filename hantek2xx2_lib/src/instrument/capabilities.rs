@@ -43,6 +43,9 @@ pub struct Capabilities {
     /// Sa/s, the fastest first: see
     /// [`super::Instrument::set_max_sample_rate`]. None if it cannot.
     pub max_sample_rates: &'static [f64],
+    /// The interleaved sampling can be turned off: see
+    /// [`super::Instrument::set_interleave`].
+    pub interleave: bool,
     /// The methods for the multimeter and for the generator are for this
     /// device. One that has either may still be without them here.
     pub multimeter: bool,
@@ -83,6 +86,7 @@ const HANTEK2XX2: Capabilities = Capabilities {
     bandwidth_limit: true,
     // 500 MHz / 2, / 2.5, / 3.5 and / 6.5: the firmware's `RateLimit`.
     max_sample_rates: &[250e6, 200e6, 1e9 / 7.0, 1e9 / 13.0],
+    interleave: true,
     multimeter: true,
     generator: true,
     dmm_functions: &[
@@ -120,6 +124,7 @@ const OPENOSC: Capabilities = Capabilities {
     xy: false,
     bandwidth_limit: false,
     max_sample_rates: &[],
+    interleave: false,
     multimeter: true,
     generator: false,
     // The temperature is refused from a program: it is chosen at the

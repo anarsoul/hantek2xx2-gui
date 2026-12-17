@@ -592,6 +592,8 @@ enum Cmd {
     SampleRate,
     Depth,
     RateLimit,
+    /// One channel alone sampled by both halves of the ADC.
+    Interleave,
     MaxRate,
     RawData,
     Roll,
@@ -656,7 +658,7 @@ enum Cmd {
 /// The headers, in the order of the firmware: the first that fits is
 /// taken. The capitals are the short form; `#` is where the number of a
 /// channel goes.
-const COMMANDS: [(&str, Cmd); 119] = [
+const COMMANDS: [(&str, Cmd); 120] = [
     ("*IDN", Cmd::Idn),
     ("*RST", Cmd::Rst),
     ("*CLS", Cmd::Cls),
@@ -691,6 +693,7 @@ const COMMANDS: [(&str, Cmd); 119] = [
     ("TRIGger:POSition", Cmd::TriggerPosition),
     ("ACQuire:SRATe", Cmd::SampleRate),
     ("ACQuire:SRATe:LIMit", Cmd::RateLimit),
+    ("ACQuire:INTerleave", Cmd::Interleave),
     ("ACQuire:SRATe:MAXimum", Cmd::MaxRate),
     ("ACQuire:MDEPth", Cmd::Depth),
     ("ACQuire:ROLL", Cmd::Roll),
@@ -1842,6 +1845,15 @@ impl VirtualScpi {
                 .map(|()| None)
             }
             (Cmd::RateLimit, true) => flag(settings.rate_limit != RateLimit::Off),
+            (Cmd::Interleave, false) => {
+                let on = on_off(value()?)?;
+                self.set_scope(now, None, |new| {
+                    new.interleave = on;
+                    Ok(())
+                })
+                .map(|()| None)
+            }
+            (Cmd::Interleave, true) => flag(settings.interleave),
             (Cmd::MaxRate, false) => {
                 // The fastest limit that is not above the rate asked for;
                 // the slowest one if all are. The query's reply has seven

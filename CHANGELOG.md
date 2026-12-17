@@ -71,6 +71,8 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Lib: `Instrument::set_max_sample_rate`, `ScopeSettings::max_sample_rate`
   and `Capabilities::max_sample_rates`, and `ACQ:SRAT:LIM`, `ACQ:SRAT:MAX`
   and `WAV:RAW?` in the virtual device.
+- Lib: `Instrument::set_interleave`, `ScopeSettings::interleave` and
+  `Capabilities::interleave`, and `ACQ:INT` in the virtual device.
 
 ### Changed
 

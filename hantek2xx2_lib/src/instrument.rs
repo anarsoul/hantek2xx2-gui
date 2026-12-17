@@ -361,6 +361,11 @@ pub struct ScopeSettings {
     /// [`Instrument::set_max_sample_rate`]. `None` where the device has no
     /// such setting.
     pub max_sample_rate: Option<f64>,
+    /// Whether one channel that is on alone is sampled by both halves of
+    /// the ADC in turn, at twice the rate: see
+    /// [`Instrument::set_interleave`]. `None` where the device has no such
+    /// setting.
+    pub interleave: Option<bool>,
     pub trigger: TriggerSettings,
     pub state: TriggerState,
 }
@@ -884,18 +889,29 @@ impl<T: Read + Write> Instrument<T> {
                 })?,
             });
         }
-        let reply = self.query_line(
-            "TIM:SCAL?;TIM:OFFS?;TIM:MODE?;ACQ:SRAT?;ACQ:SRAT:MAX?;TRIG:EDGE:SOUR?;\
-             TRIG:EDGE:SLOP?;TRIG:EDGE:LEV?;TRIG:SWE?;TRIG:STAT?",
-        )?;
+        // Two lines: one has 128 characters at the most.
+        let time =
+            self.query_line("TIM:SCAL?;TIM:OFFS?;TIM:MODE?;ACQ:SRAT?;ACQ:SRAT:MAX?;ACQ:INT?")?;
+        let mut fields = Fields::new(&time);
+        let (time_scale, time_offset, time_mode, sample_rate, max_sample_rate, interleave) = (
+            fields.number()?,
+            fields.number()?,
+            fields.with(TimeMode::parse)?,
+            fields.number()?,
+            fields.number()?,
+            fields.flag()?,
+        );
+        let reply =
+            self.query_line("TRIG:EDGE:SOUR?;TRIG:EDGE:SLOP?;TRIG:EDGE:LEV?;TRIG:SWE?;TRIG:STAT?")?;
         let mut fields = Fields::new(&reply);
         let settings = ScopeSettings {
             channels: [channels[0], channels[1]],
-            time_scale: fields.number()?,
-            time_offset: fields.number()?,
-            time_mode: fields.with(TimeMode::parse)?,
-            sample_rate: fields.number()?,
-            max_sample_rate: Some(fields.number()?),
+            time_scale,
+            time_offset,
+            time_mode,
+            sample_rate,
+            max_sample_rate: Some(max_sample_rate),
+            interleave: Some(interleave),
             trigger: TriggerSettings {
                 source: fields.with(|field| match field {
                     "CHAN1" => Some(1),
@@ -1014,6 +1030,18 @@ impl<T: Read + Write> Instrument<T> {
         // `ACQ:SRAT:MAX?` answers, seven digits cut off, sets the same
         // from its commit `ab0335d` on.
         self.command(&format!("ACQ:SRAT:MAX {}", rate.max(0.0).ceil() as u64))
+    }
+
+    /// Below 1 us/div a channel that is on alone is sampled by both halves
+    /// of the ADC in turn, at twice the rate, unless this is off: see
+    /// [`Capabilities::interleave`]. The gains of the two halves differ by
+    /// 1 to 8 %, which puts an image of the signal into the spectrum at
+    /// half the sample rate less the signal's frequency, 36 to 45 dB below
+    /// it. Off, one half samples the channel, at the rate of two channels
+    /// on, without the image. The device keeps the setting when it is
+    /// turned off.
+    pub fn set_interleave(&mut self, on: bool) -> Result<()> {
+        self.command(&format!("ACQ:INT {}", on_off(on)))
     }
 
     pub fn set_trigger_source(&mut self, channel: u8) -> Result<()> {

@@ -1511,6 +1511,24 @@ fn highest_sample_rate() {
 }
 
 #[test]
+fn interleaved_sampling() {
+    let mut scpi = scope();
+    scpi.command("TIM:SCAL 500ns").unwrap();
+    assert_eq!(scpi.query("ACQ:INT?;ACQ:SRAT?").unwrap(), "1;2.0e+08");
+    // One half of the ADC: the rate of two channels on.
+    scpi.command("ACQ:INT OFF").unwrap();
+    assert_eq!(scpi.query("ACQ:INT?;ACQ:SRAT?").unwrap(), "0;1.0e+08");
+    scpi.command("CHAN2:DISP ON").unwrap();
+    assert_eq!(scpi.query_f64("ACQ:SRAT?").unwrap(), 100e6);
+    // 1 us/div and slower are not interleaved anyway.
+    scpi.command("CHAN2:DISP OFF;:TIM:SCAL 1us").unwrap();
+    assert_eq!(scpi.query_f64("ACQ:SRAT?").unwrap(), 100e6);
+    assert_eq!(code(scpi.command("ACQ:INT 2")), -224);
+    scpi.command("*RST").unwrap();
+    assert_eq!(scpi.query("ACQ:INT?").unwrap(), "1");
+}
+
+#[test]
 fn lost_reply() {
     let mut scpi = scope();
     scpi.set_timeout(Duration::from_millis(100));

@@ -393,6 +393,18 @@ fn highest_sample_rate() {
     assert!((rate / (5e8 / 13.0) - 1.0).abs() < 1e-6, "{rate}");
 }
 
+#[test]
+fn interleaved_sampling() {
+    let mut scope = device(true);
+    assert!(scope.capabilities().interleave);
+    scope.set_time_scale(50e-9).unwrap();
+    let on = scope.scope_settings().unwrap();
+    assert_eq!((on.interleave, on.sample_rate), (Some(true), 200e6));
+    scope.set_interleave(false).unwrap();
+    let off = scope.scope_settings().unwrap();
+    assert_eq!((off.interleave, off.sample_rate), (Some(false), 100e6));
+}
+
 /// The virtual device on a TCP port of this computer, for one connection:
 /// what `hantek2xx2_sim` is. Returns its address.
 fn virtual_on_tcp() -> String {

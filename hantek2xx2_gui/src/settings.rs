@@ -1107,6 +1107,7 @@ mod tests {
             time_mode: TimeMode::Main,
             sample_rate: 100e3,
             max_sample_rate: Some(250e6),
+            interleave: Some(true),
             trigger: TriggerSettings {
                 source: 1,
                 slope: instrument::Slope::Rising,

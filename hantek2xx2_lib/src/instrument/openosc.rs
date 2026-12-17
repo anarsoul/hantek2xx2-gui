@@ -89,6 +89,7 @@ pub(super) fn settings(reply: &str) -> Result<ScopeSettings> {
         },
         sample_rate,
         max_sample_rate: None,
+        interleave: None,
         trigger: TriggerSettings {
             source,
             slope,
