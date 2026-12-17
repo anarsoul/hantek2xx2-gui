@@ -88,10 +88,12 @@ fn tells_what_it_is() {
     };
     assert_eq!(without.identity().model, "2C72");
     assert!(!without.identity().generator);
+    assert!(with.identity().is_virtual() && without.identity().is_virtual());
 
     let unknown = Identity::parse("hantek2xx2-fw,2Cx2,0,0.2.0").unwrap();
     assert_eq!(unknown.bandwidth_mhz, None);
     assert_eq!(unknown.serial_number, None);
+    assert!(!unknown.is_virtual());
     assert_eq!(Identity::parse("RIGOL TECHNOLOGIES,DS1054Z,1,2"), None);
 }
 

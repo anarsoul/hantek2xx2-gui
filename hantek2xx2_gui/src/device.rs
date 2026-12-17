@@ -12,7 +12,6 @@ use hantek2xx2_lib::instrument::{
     Capabilities, DmmStatistics, Firmware, GeneratorSettings, Instrument, InstrumentError, Mode,
     Port, ScopeSettings, TimeMode, TriggerState,
 };
-use hantek2xx2_lib::models::{VirtualSignal, VirtualWaveform};
 use hantek2xx2_lib::scpi::{Frame, ScpiError};
 use hantek2xx2_lib::serial::{self, PortInfo, SerialError};
 use hantek2xx2_lib::tcp;
@@ -78,9 +77,9 @@ const WAIT_DELAY: Duration = Duration::from_millis(4);
 /// it waits. More than the quarter of a second between the parts of a slow
 /// capture.
 const WAITING_AFTER: Duration = Duration::from_millis(600);
-/// How often to look for the serial ports that are devices while none is
+/// How often to look for what there is to connect to while no device is
 /// connected.
-const PORTS_POLL: Duration = Duration::from_secs(1);
+const LOOK_POLL: Duration = Duration::from_secs(1);
 /// Pause between multimeter readings; the meter itself updates a few times
 /// per second.
 const DMM_POLL: Duration = Duration::from_millis(200);
@@ -132,17 +131,14 @@ pub enum Target {
     Serial(Option<String>),
     /// The device of this serial number, at whichever serial port it is.
     Device(String),
-    /// The device made in the program.
-    Virtual,
-    /// What answers SCPI at this address, `host:port`: `hantek2xx2_sim`,
-    /// or a serial port that another computer has put on the network.
+    /// What answers SCPI at this address, `host:port`: the virtual device
+    /// of hantek2xx2-fw, or a serial port that another computer has put on the network.
     Network(String),
 }
 
 impl Target {
     /// The target as it is written, in the command line and in what is
-    /// remembered: `virtual`, `host:port`, `serial:` and a serial number,
-    /// or else the path of a serial port.
+    /// remembered: `host:port`, `serial:` and a serial number, or else the path of a serial port.
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         if text.is_empty() {
@@ -150,8 +146,6 @@ impl Target {
         } else if let Some(number) = text.strip_prefix(SERIAL_NUMBER) {
             let number = number.trim();
             (!number.is_empty()).then(|| Self::Device(number.to_owned()))
-        } else if text.eq_ignore_ascii_case("virtual") {
-            Some(Self::Virtual)
         } else if is_address(text) {
             Some(Self::Network(text.to_owned()))
         } else {
@@ -165,7 +159,6 @@ impl Target {
             Self::Serial(None) => String::new(),
             Self::Serial(Some(path)) => path.clone(),
             Self::Device(number) => format!("{SERIAL_NUMBER}{number}"),
-            Self::Virtual => "virtual".to_owned(),
             Self::Network(address) => address.clone(),
         }
     }
@@ -187,7 +180,7 @@ impl Target {
             Self::Device(number) => ports
                 .iter()
                 .find(|port| port.serial_number.as_ref() == Some(number)),
-            Self::Virtual | Self::Network(_) => None,
+            Self::Network(_) => None,
         }
     }
 }
@@ -207,9 +200,6 @@ pub enum Command {
     /// Leave the device in order and end.
     Quit,
     Connect(Target),
-    /// What a channel of the virtual device gets, the first being 0:
-    /// kept for it also while there is none.
-    Signal(usize, VirtualSignal),
     Disconnect,
     Apply(Vec<Action>),
     Acquire(AcquireMode),
@@ -241,8 +231,8 @@ pub enum Event {
     /// Device name, its current scope settings if they could be read (if
     /// not, they are read again, and [`Event::Settings`] brings them),
     /// whether it has a generator if it tells, and what it is connected
-    /// through: the serial port or the address, nothing for the virtual
-    /// device. Last what the device has to set.
+    /// through: the serial port or the address. Last what the device has
+    /// to set.
     Connected(
         String,
         Option<ScopeSettings>,
@@ -250,9 +240,9 @@ pub enum Event {
         String,
         &'static Capabilities,
     ),
-    /// The serial ports that are devices, told while none is connected,
-    /// when they are others than before.
-    Ports(Vec<PortInfo>),
+    /// What there is to connect to, told while no device is connected,
+    /// when it is something else than before.
+    Found(Found),
     Disconnected,
     /// The version of the firmware of the device, sent after `Connected`.
     Firmware(String),
@@ -281,6 +271,17 @@ pub enum Event {
     /// The device is done finding its settings, or has failed to.
     AutoSetDone,
     Error(String),
+}
+
+/// What there is to connect to.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Found {
+    /// The serial ports that are devices.
+    pub ports: Vec<PortInfo>,
+    /// Whether a program listens where the virtual device does,
+    /// [`tcp::VIRTUAL_DEVICE`]. Which it is, is known once it is
+    /// connected.
+    pub virtual_device: bool,
 }
 
 pub struct DeviceHandle {
@@ -451,13 +452,10 @@ struct Worker {
     dmm: bool,
     /// The last multimeter read failed: say so once, not five times a second.
     dmm_failing: bool,
-    /// What the channels of the virtual device get, whether it is there or
-    /// not.
-    signals: [VirtualSignal; 2],
-    /// The serial ports that the window was told of, and when to look
-    /// for them again.
-    ports: Option<Vec<PortInfo>>,
-    next_ports: Instant,
+    /// What the window was told that there is to connect to, and when to
+    /// look again.
+    found: Option<Found>,
+    next_look: Instant,
 }
 
 impl Drop for Worker {
@@ -487,20 +485,6 @@ pub fn failed() -> String {
          again.{log}"
     )
 }
-
-/// What the channels of the virtual device get until they are told
-/// otherwise.
-pub fn default_signals() -> [VirtualSignal; 2] {
-    [VirtualSignal::default_of(1), VirtualSignal::default_of(2)]
-}
-
-/// The shapes a signal of the virtual device can have, with their names.
-pub const WAVEFORMS: [(VirtualWaveform, &str); 4] = [
-    (VirtualWaveform::Off, "Off"),
-    (VirtualWaveform::Sine, "Sine"),
-    (VirtualWaveform::Square, "Square"),
-    (VirtualWaveform::Generator, "Generator"),
-];
 
 /// The name of the worker's thread: [`crate::report`] knows its panics by
 /// it.
@@ -534,9 +518,8 @@ impl Worker {
             firmware: String::new(),
             dmm: false,
             dmm_failing: false,
-            signals: default_signals(),
-            ports: None,
-            next_ports: Instant::now(),
+            found: None,
+            next_look: Instant::now(),
         }
     }
 
@@ -599,11 +582,11 @@ impl Worker {
                 }
             } else if self.device.is_none() {
                 // No device: see which there are to connect to.
-                let wait = self.next_ports.saturating_duration_since(Instant::now());
+                let wait = self.next_look.saturating_duration_since(Instant::now());
                 match self.rx.recv_timeout(wait) {
                     Ok(command) => Some(command),
                     Err(RecvTimeoutError::Timeout) => {
-                        self.list_ports();
+                        self.look();
                         continue;
                     }
                     Err(RecvTimeoutError::Disconnected) => break,
@@ -664,17 +647,21 @@ impl Worker {
         // Dropping the worker leaves the device in order.
     }
 
-    /// Tells the window which serial ports are devices, if they are
-    /// others than it knows: each event has the window drawn anew.
-    fn list_ports(&mut self) {
-        self.next_ports = Instant::now() + PORTS_POLL;
-        let found = serial::ports().unwrap_or_else(|error| {
+    /// Tells the window what there is to connect to, if it is something
+    /// else than it knows: each event has the window drawn anew.
+    fn look(&mut self) {
+        self.next_look = Instant::now() + LOOK_POLL;
+        let ports = serial::ports().unwrap_or_else(|error| {
             debug!("can not list the serial ports: {}", error);
             Vec::new()
         });
-        if self.ports.as_ref() != Some(&found) {
-            self.ports = Some(found.clone());
-            self.emit(Event::Ports(found));
+        let found = Found {
+            ports,
+            virtual_device: tcp::is_listening(tcp::VIRTUAL_DEVICE),
+        };
+        if self.found.as_ref() != Some(&found) {
+            self.found = Some(found.clone());
+            self.emit(Event::Found(found));
         }
     }
 
@@ -682,16 +669,6 @@ impl Worker {
         match command {
             // Ends the thread before it gets here.
             Command::Quit => {}
-            Command::Signal(channel, signal) => {
-                let Some(kept) = self.signals.get_mut(channel) else {
-                    return;
-                };
-                *kept = signal;
-                if let Some(virtual_device) = self.device.as_mut().and_then(Device::virtual_device)
-                {
-                    virtual_device.set_signal(channel + 1, signal);
-                }
-            }
             Command::Connect(target) => {
                 self.disconnect();
                 match self.connect(target) {
@@ -818,15 +795,6 @@ impl Worker {
         target: Target,
     ) -> Result<(String, Option<ScopeSettings>, String), InstrumentError> {
         let (maker, through, mut device) = match target {
-            Target::Virtual => {
-                let mut device = Device::virtual_any();
-                if let Some(virtual_device) = device.virtual_device() {
-                    for (channel, signal) in self.signals.into_iter().enumerate() {
-                        virtual_device.set_signal(channel + 1, signal);
-                    }
-                }
-                ("Virtual", String::new(), device)
-            }
             Target::Serial(Some(path)) => {
                 let device = Device::open_any(Some(&path))?;
                 ("Hantek", path, device)
@@ -882,6 +850,7 @@ impl Worker {
             .then_some(identity.generator);
         let maker = match identity.family {
             Firmware::OpenOsc if maker == "Hantek" => "ZOYI",
+            _ if identity.is_virtual() => "Virtual",
             _ => maker,
         };
         self.firmware = identity.firmware.clone();
@@ -992,7 +961,7 @@ impl Worker {
 
     fn disconnect(&mut self) {
         // The device that was connected is among the ports again.
-        self.next_ports = Instant::now();
+        self.next_look = Instant::now();
         self.dmm = false;
         self.has_generator = None;
         self.readback_pending = false;
@@ -1157,9 +1126,8 @@ mod tests {
         let simulator = Simulator::start(&["--ch1", ch1])?;
         let handle = DeviceHandle::spawn(egui::Context::default());
         let mut events = connect(&handle, &simulator.address);
-        // Which ports this computer has is told first, and is not of
-        // this.
-        events.retain(|event| !matches!(event, Event::Ports(_)));
+        // What there is to connect to is told first, and is not of this.
+        events.retain(|event| !matches!(event, Event::Found(_)));
         Some((Scope { handle, simulator }, events))
     }
 
@@ -1286,7 +1254,6 @@ mod tests {
     fn targets_as_text() {
         let serial = |path: &str| Some(Target::Serial(Some(path.to_owned())));
         let network = |address: &str| Some(Target::Network(address.to_owned()));
-        assert_eq!(Target::parse("virtual"), Some(Target::Virtual));
         assert_eq!(Target::parse("127.0.0.1:5025"), network("127.0.0.1:5025"));
         assert_eq!(
             Target::parse("scope.local:5025"),
@@ -1311,7 +1278,7 @@ mod tests {
             Some(Target::Device("70".to_owned()))
         );
         assert_eq!(Target::parse("serial:"), None);
-        for text in ["virtual", "127.0.0.1:5025", "/dev/ttyACM0", "serial:CN1-40"] {
+        for text in ["127.0.0.1:5025", "/dev/ttyACM0", "serial:CN1-40"] {
             assert_eq!(Target::parse(text).unwrap().text(), text);
         }
     }
@@ -1354,7 +1321,7 @@ mod tests {
         );
         assert_eq!(path(Target::Device("CN2-70".to_owned())), None);
         assert_eq!(path(Target::Serial(Some("/dev/ttyACM2".to_owned()))), None);
-        assert_eq!(path(Target::Virtual), None);
+        assert_eq!(path(Target::Network("127.0.0.1:5025".to_owned())), None);
         assert_eq!(
             Target::of_port(&ports[1]),
             Target::Device("CN1-70".to_owned())
@@ -1378,7 +1345,7 @@ mod tests {
             panic!("not connected");
         };
         assert_eq!(through, &scope.simulator.address);
-        assert_eq!(name, "Network 2D72");
+        assert_eq!(name, "Virtual 2D72");
         assert!(settings.state != TriggerState::Stopped && settings.channels[0].on);
         assert!(matches!(&events[1], Event::Firmware(version) if !version.is_empty()));
     }

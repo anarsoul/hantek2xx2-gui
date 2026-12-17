@@ -111,6 +111,10 @@ impl State {
                 "cursors_level" => state.cursors_level = pair(value).unwrap_or(state.cursors_level),
                 "export_dir" if !value.is_empty() => state.export_dir = Some(PathBuf::from(value)),
                 "mcp" => state.mcp = value == "true",
+                // Of before the virtual device was a program of its own.
+                "target" if value == "virtual" => {
+                    state.target = Target::Network(NETWORK_ADDRESS.to_owned())
+                }
                 "target" => state.target = Target::parse(value).unwrap_or(Target::Serial(None)),
                 "network_address" if !value.trim().is_empty() => {
                     state.network_address = value.trim().to_owned()
@@ -530,7 +534,6 @@ mod tests {
             State::default()
         );
         for target in [
-            Target::Virtual,
             Target::Serial(Some("COM3".to_owned())),
             Target::Device("CN22040082065948-70".to_owned()),
         ] {
@@ -540,6 +543,12 @@ mod tests {
             };
             assert_eq!(State::from_text(&state.to_text()), state);
         }
+    }
+
+    #[test]
+    fn virtual_device_of_before() {
+        let state = State::from_text("target=virtual\n");
+        assert_eq!(state.target, Target::Network("127.0.0.1:5025".to_owned()));
     }
 
     #[test]

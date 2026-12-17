@@ -22,11 +22,9 @@ supported experimentally, see [ZOYI with OpenOSC](#zoyi-with-openosc).
     hantek2xx2_gui --connect TARGET
                                connect to a serial port (/dev/ttyACM0, COM3),
                                to the oscilloscope with a serial number
-                               (serial:CN22040082065948-70), to a network
-                               address (127.0.0.1:5025), or to the virtual
-                               device (virtual)
+                               (serial:CN22040082065948-70), or to a network
+                               address (127.0.0.1:5025)
     hantek2xx2_gui --run         connect and start capturing; takes a TARGET too
-    hantek2xx2_gui --virtual     the same as --connect virtual
     hantek2xx2_gui --log FILE    write the log to FILE
     hantek2xx2_gui --mcp         enable the MCP server for this run
     hantek2xx2_gui --no-mcp      disable the MCP server for this run
@@ -56,16 +54,17 @@ to:
   updated while the menu is open. Windows does not report the model, and
   firmware older than `bf38dc2` reports neither the model nor the serial
   number: the serial port is shown alone then.
-- `Virtual device`: see below.
-- `Network`: an oscilloscope or the simulator `hantek2xx2_sim` at a network
-  address, entered as `host:port`. A serial port that another computer
+- `Virtual device`, while it is running on this computer: see
+  [Virtual device](#virtual-device).
+- `Network`: an oscilloscope at a network address, entered as `host:port`. A serial port that another computer
   shares over TCP, with `ser2net` for example, works the same way.
 
 `Connect` itself connects to the last choice made in the menu, also after
 the program is restarted. An oscilloscope is remembered by its serial
 number, so it is found again at another serial port; one that reports no
 serial number is remembered by its serial port. If that oscilloscope is
-not plugged in, `Connect` takes the first oscilloscope found. The tooltip
+not plugged in, `Connect` takes the first oscilloscope found, or the
+virtual device if there is none. The tooltip
 of `Connect` shows what it will connect to, and the tooltip of the device
 name shows the serial port or the address of the connection.
 
@@ -87,15 +86,23 @@ show that it is no longer live.
 
 ### Virtual device
 
-`Virtual device`, in the menu next to `Connect`, or the `--virtual` option,
-connects to a simulated 2D72 instead of a real device, for trying the program without
-hardware. It has a sine wave on channel 1 and its generator output on
-channel 2. `Signals`, at the end of the control panel, sets each channel to
-`Sine`, `Square`, `Generator` or `Off`, with a frequency, an amplitude and
-an offset. The voltages are at the probe tip, for the probe setting of the
-channel. Its captures take as long as those of the real device, its
-multimeter shows a steady value in every mode, and `Auto` finds its
-signals.
+To try the program without hardware, use the virtual oscilloscope of the
+firmware project, `hantek2xx2-sim`: the firmware itself, running on the
+computer with simulated hardware. It is a separate program. [Download or
+build it](https://github.com/anarsoul/hantek2xx2-fw#running-without-a-scope),
+or start it from a copy of that repository:
+
+    cargo sim
+
+Its window shows the screen and the keys of the oscilloscope and sets the
+signals at its inputs. While it is running, `Virtual device` is in the menu
+next to `Connect`, and `Connect` uses it if no oscilloscope is plugged in.
+To connect on startup, use `--connect 127.0.0.1:5025`.
+
+The program finds the virtual device at its default address,
+`127.0.0.1:5025`. If it was started with `--listen` and another address,
+enter that address under `Network`. The virtual device serves one program
+at a time.
 
 ### ZOYI with OpenOSC
 
@@ -624,9 +631,9 @@ window answers nothing.
 
 | Tool | Description |
 | --- | --- |
-| `get_state` | The device, its function, whether it is capturing, the settings by name once the device has reported them, the last error; without a device, the serial ports of the oscilloscopes found |
-| `connect`, `disconnect` | Connect to the first oscilloscope found, with `serial_number` or `port` to a certain one, with `address` to a network address, or with `virtual` to the virtual device; disconnect |
-| `set` | The function, scope settings by their preset names, the multimeter mode, the multimeter's hold and relative mode, the generator or the test signal, the signals of the virtual device |
+| `get_state` | The device, its function, whether it is capturing, the settings by name once the device has reported them, the last error; without a device, the serial ports of the oscilloscopes found and the address of the virtual device if it is running |
+| `connect`, `disconnect` | Connect to the first oscilloscope found, with `serial_number` or `port` to a certain one, or with `address` to a network address or the virtual device; disconnect |
+| `set` | The function, scope settings by their preset names, the multimeter mode, the multimeter's hold and relative mode, the generator or the test signal |
 | `acquire` | `run`, `stop`, `single`, or `auto` like the device's Auto key |
 | `wait_for_capture` | Returns once a capture taken with the current settings has arrived |
 | `get_measurements` | Vpp, mean, RMS, frequency and the other measurements of the capture shown |

@@ -3,21 +3,14 @@
 use crate::cfg::{Coupling, Probe, Scale, TimeScale, TriggerMode, TriggerSlope};
 use eframe::egui::{self, RichText};
 
-use hantek2xx2_lib::models::VirtualWaveform;
-
 use crate::analysis::MathOp;
-use crate::device::WAVEFORMS;
 use crate::format::{format_scale, format_si, format_volts, parse_volts, pretty_unit};
 use crate::screen::{self, CHANNEL_COLORS};
 use crate::settings::{NUM_CHANNELS, V_DIVS, probe_factor};
 
-use super::{ScopeApp, frequency_control, grid, section, stepper};
+use super::{ScopeApp, grid, section, stepper};
 
 const NOT_HERE: &str = "Not available on this device.";
-
-/// The fastest a signal of the virtual device is: what the inputs of the
-/// device it stands for let through.
-const SIGNAL_MAX_HZ: u32 = 70_000_000;
 
 /// More probes than these do not fit beside one another.
 const PROBES_IN_A_ROW: usize = 4;
@@ -36,9 +29,6 @@ impl ScopeApp {
             self.math_controls(ui);
             self.horizontal_controls(ui);
             self.trigger_controls(ui);
-            if self.virtual_connected() {
-                self.signal_controls(ui);
-            }
         });
     }
 
@@ -67,73 +57,6 @@ impl ScopeApp {
             .on_disabled_hover_text("Math needs both channels enabled.");
             if !both && *math != MathOp::Off {
                 ui.weak("Hidden: math needs both channels enabled.");
-            }
-        });
-    }
-
-    /// What the channels of the virtual device get.
-    fn signal_controls(&mut self, ui: &mut egui::Ui) {
-        let signals = &mut self.signals;
-        section(ui, "Signals", None, |ui| {
-            for (idx, signal) in signals.iter_mut().enumerate() {
-                grid(ui, ("signal", idx), |ui| {
-                    ui.colored_label(CHANNEL_COLORS[idx], format!("CH{}", idx + 1));
-                    let name = |waveform| {
-                        WAVEFORMS
-                            .iter()
-                            .find(|(it, _)| *it == waveform)
-                            .map_or("", |(_, name)| name)
-                    };
-                    egui::ComboBox::from_id_salt(("waveform", idx))
-                        .selected_text(name(signal.waveform))
-                        .show_ui(ui, |ui| {
-                            for (waveform, name) in WAVEFORMS {
-                                ui.selectable_value(&mut signal.waveform, waveform, name);
-                            }
-                        })
-                        .response
-                        .on_hover_text(
-                            "The signal the virtual device has on this channel, in volts at \
-                             the probe tip, with the probe the channel is set to. Generator \
-                             is the output of its generator, as set in the Generator tab.",
-                        );
-                    ui.end_row();
-                    if !matches!(
-                        signal.waveform,
-                        VirtualWaveform::Sine | VirtualWaveform::Square
-                    ) {
-                        return;
-                    }
-
-                    ui.label("Frequency");
-                    // Set through the MCP server it may be a part of a
-                    // hertz: that stays until it is changed here.
-                    let shown = signal.frequency.round().clamp(1.0, SIGNAL_MAX_HZ as f64) as u32;
-                    let mut hz = shown;
-                    frequency_control(ui, &mut hz, SIGNAL_MAX_HZ);
-                    if hz != shown {
-                        signal.frequency = hz as f64;
-                    }
-                    ui.end_row();
-
-                    ui.label("Amplitude").on_hover_text("Peak-to-peak.");
-                    ui.add(
-                        egui::DragValue::new(&mut signal.amplitude)
-                            .range(0.0..=1000.0)
-                            .speed(0.01)
-                            .suffix(" V"),
-                    );
-                    ui.end_row();
-
-                    ui.label("Offset");
-                    ui.add(
-                        egui::DragValue::new(&mut signal.offset)
-                            .range(-1000.0..=1000.0)
-                            .speed(0.01)
-                            .suffix(" V"),
-                    );
-                    ui.end_row();
-                });
             }
         });
     }

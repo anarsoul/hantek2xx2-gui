@@ -20,19 +20,17 @@ mod simulator;
 mod state;
 
 const USAGE: &str = "Usage: hantek2xx2_gui [--connect [TARGET] | --run [TARGET]]
-                    [--virtual] [--log FILE]
+                    [--log FILE]
                     [--mcp | --no-mcp] [--mcp-port PORT]
                     [--renderer wgpu|glow] [--fallback-adapter]
 
   --connect [TARGET]  connect to a device at startup. TARGET is a serial
                       port (/dev/ttyACM0, COM3), a serial number as
-                      serial:NUMBER, a network address as HOST:PORT
-                      (127.0.0.1:5025), or `virtual`. Without TARGET,
+                      serial:NUMBER, or a network address as HOST:PORT.
+                      127.0.0.1:5025 is the virtual oscilloscope
+                      hantek2xx2-sim on this computer. Without TARGET,
                       connect to the first oscilloscope found over USB
   --run [TARGET]      connect as --connect does and start capturing
-  --virtual           connect to a simulated device with generated
-                      signals: no hardware is needed. The same as
-                      --connect virtual
   --log FILE          write the log to FILE, overwriting it
   --mcp               enable the MCP server at http://127.0.0.1:2072/mcp
                       for this run, whatever the MCP server setting says
@@ -268,10 +266,6 @@ fn main() -> eframe::Result {
                         None => refuse(&format!("{argument} needs a target, or none at all")),
                     }
                 }
-            }
-            "--virtual" => {
-                target = Some(device::Target::Virtual);
-                start = start.max(app::Start::Connect);
             }
             "--log" => match arguments.next() {
                 Some(path) => log = Some(path),

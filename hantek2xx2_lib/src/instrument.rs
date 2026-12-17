@@ -195,6 +195,13 @@ pub struct Identity {
 }
 
 impl Identity {
+    /// Whether it is the virtual device of hantek2xx2-fw, the firmware run
+    /// on a computer: its serial number says so.
+    pub fn is_virtual(&self) -> bool {
+        let number = self.serial_number.as_deref();
+        number.is_some_and(|number| number.starts_with("VIRTUAL"))
+    }
+
     fn parse(idn: &str) -> Option<Self> {
         let mut fields = idn.trim().split(',');
         if fields.next()? != "hantek2xx2-fw" {

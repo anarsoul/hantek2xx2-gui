@@ -41,16 +41,13 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `ACQ:SRAT:MAX`, from `831b7a3` on. Run on the virtual device only.
 - The arrow next to `Connect` opens a menu of what to connect to: the
   oscilloscopes found over USB, with their models, serial numbers and
-  serial ports, `Virtual device`, which replaces the `Virtual` button, and
-  `Network`, an oscilloscope or `hantek2xx2_sim` at an address given as
-  `host:port`. `Connect` connects to the last choice, which is remembered,
+  serial ports, `Virtual device`, if it is running, and `Network`, an
+  oscilloscope at an address given as `host:port`. `Connect` connects to the last choice, which is remembered,
   an oscilloscope by its serial number. `--connect` and `--run` take a
-  target: a serial port, `serial:` with a serial number, `host:port` or
-  `virtual`. In the MCP server, `connect` takes `port`, `serial_number`
+  target: a serial port, `serial:` with a serial number or `host:port`. In the MCP server, `connect` takes `port`, `serial_number`
   and `address`, and `get_state` lists the oscilloscopes found. The model
   and the serial number need firmware from `bf38dc2` on; Windows does not
-  report the model. Run on a 2C72, on the virtual device and on
-  `hantek2xx2_sim`.
+  report the model. Run on a 2C72 and on the virtual device.
 - Lib: `Instrument::connect_any`, a TCP connection as a `Port`, and
   `serial::PortInfo::model`.
 - `hantek2xx2_sim` and the virtual device answer `*ESE`, `SYST:CAP?`,
@@ -126,6 +123,10 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of the firmware, `hantek2xx2-fw`, and no longer by the USB IDs, which
   other devices may have. Windows does not report the string, and the IDs
   are used there.
+- The virtual device is the firmware itself, run on the computer:
+  `hantek2xx2-sim` of hantek2xx2-fw, a program of its own with a window for
+  its screen, its keys and the signals at its inputs. The program connects
+  to it at `127.0.0.1:5025` and finds it there when it is running.
 - The `Settings` window shows the version of the device's firmware.
 - At 100 ms/div and slower the trace is drawn while the device captures
   it, in place of a count of the seconds until the capture is complete.
@@ -172,6 +173,9 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Removed
 
+- The virtual device that was made in the program, with `--virtual`, the
+  `Signals` in the control panel, and `virtual` and `signals` in the MCP
+  server. Start `hantek2xx2-sim` and use `--connect 127.0.0.1:5025`.
 - The arbitrary waveforms of the generator: the open firmware has none.
 - `Capture rate`: it was for the patch of Hantek's firmware. The open
   firmware captures as fast as it can while the program reads it.

@@ -18,12 +18,12 @@ use crate::cfg::{
 };
 use eframe::egui;
 use hantek2xx2_lib::instrument::Capabilities;
-use hantek2xx2_lib::models::VirtualSignal;
+use hantek2xx2_lib::tcp::VIRTUAL_DEVICE;
 use serde_json::{Map, Value, json};
 
 use super::{Link, ScopeApp, VERSION};
 use crate::analysis::{self, MathOp, Spectrum};
-use crate::device::{AcquireMode, Command, Target, TestSignal, WAVEFORMS, is_address};
+use crate::device::{AcquireMode, Command, Target, TestSignal, is_address};
 use crate::export;
 use crate::mcp::{Answer, Call, Content, Server};
 use crate::measure::{self, Value as Measured};
@@ -35,8 +35,8 @@ use crate::state;
 const INSTRUCTIONS: &str = "Controls hantek2xx2-gui, an oscilloscope program for the Hantek 2xx2 \
      handheld oscilloscopes (2C42, 2C72, 2D42, 2D72): two channels, 8 bits, 1200 samples per \
      screen, up to 250 MSa/s. Everything a tool does is shown in the window as if the user \
-     had done it. Typical order: `connect` (with `virtual` for a simulated device when there \
-     is no hardware); `set` the channels, time base and trigger, or call `acquire` with mode \
+     had done it. Typical order: `connect` (with `address` set to `virtual_device` of `get_state` \
+     for the virtual oscilloscope when there is no hardware); `set` the channels, time base and trigger, or call `acquire` with mode \
      `auto` to let the device choose them; then `acquire` with mode `single`, or with mode \
      `run` followed by `wait_for_capture`; then `get_measurements`, `get_samples`, \
      `get_spectrum` or `screenshot`. `get_state` returns all settings and the acquisition \
@@ -83,9 +83,6 @@ pub(super) struct Remote {
     retry: Option<Instant>,
     /// Calls that are answered once what they asked for has happened.
     waiting: Vec<Waiting>,
-    /// Captures up to this one may be of the signals the virtual device
-    /// had before they were set.
-    stale_until: u64,
 }
 
 struct Waiting {
@@ -126,7 +123,6 @@ impl Remote {
             error: None,
             retry: None,
             waiting: Vec::new(),
-            stale_until: 0,
         }
     }
 
@@ -236,7 +232,7 @@ impl ScopeApp {
                 let map = object(
                     arguments,
                     "connect",
-                    &["virtual", "port", "serial_number", "address", "timeout_s"],
+                    &["port", "serial_number", "address", "timeout_s"],
                 )?;
                 let target = connect_target(map)?;
                 if self.link != Link::Disconnected {
@@ -284,8 +280,7 @@ impl ScopeApp {
                 if self.mode == AcquireMode::Stop {
                     return Err("Capturing is stopped. Call `acquire` first.".to_owned());
                 }
-                let after = self.captures.max(self.remote.stale_until);
-                Ok(self.wait(Wait::Capture(after)))
+                Ok(self.wait(Wait::Capture(self.captures)))
             }
             "get_measurements" => self.remote_measurements().map(Reply::Now),
             "get_samples" => self.remote_samples(arguments).map(Reply::Now),
@@ -385,7 +380,6 @@ impl ScopeApp {
                 "multimeter",
                 "generator",
                 "test_signal",
-                "signals",
                 "timeout_s",
             ],
         )?;
@@ -587,23 +581,6 @@ impl ScopeApp {
             set_test_signal(&mut test_signal, value)?;
         }
 
-        let mut signals = self.signals;
-        if let Some(value) = map.get("signals") {
-            if !self.virtual_connected() {
-                return Err(
-                    "signals are only available with the virtual device. A real device \
-                     measures what is connected to its inputs."
-                        .to_owned(),
-                );
-            }
-            let given = object(value, "signals", &["ch1", "ch2"])?;
-            for (idx, signal) in signals.iter_mut().enumerate() {
-                if let Some(value) = given.get(&format!("ch{}", idx + 1)) {
-                    set_signal(signal, value)?;
-                }
-            }
-        }
-
         // From here on nothing fails.
         let to_generator =
             function == Some(DeviceFunction::AWG) && self.settings.function != DeviceFunction::AWG;
@@ -641,12 +618,6 @@ impl ScopeApp {
         }
         if !lines.is_empty() {
             self.take_settings(&lines);
-        }
-        if signals != self.signals {
-            self.signals = signals;
-            self.send_signals();
-            // The capture that is on its way may be of what they were.
-            self.remote.stale_until = self.captures + 1;
         }
         // Now, not at the end of the draw: a capture waited for is to be
         // one asked for after this.
@@ -807,6 +778,7 @@ impl ScopeApp {
         let Link::Connected(name) = &self.link else {
             // What there is to connect to.
             let ports: Vec<Value> = self
+                .found
                 .ports
                 .iter()
                 .map(|port| {
@@ -818,10 +790,12 @@ impl ScopeApp {
                 })
                 .collect();
             state["ports"] = json!(ports);
+            if self.found.virtual_device {
+                state["virtual_device"] = json!(VIRTUAL_DEVICE);
+            }
             return state;
         };
         state["device"] = json!(name);
-        state["virtual"] = json!(self.target == Target::Virtual);
         if !self.through.is_empty() {
             state["connected_through"] = json!(self.through);
         }
@@ -870,15 +844,6 @@ impl ScopeApp {
         }
         if self.has_generator == Some(false) && self.test_signal_applied.is_some() {
             state["test_signal"] = test_signal_json(&self.test_signal);
-        }
-        if self.target == Target::Virtual {
-            let signals: Map<String, Value> = self
-                .signals
-                .iter()
-                .enumerate()
-                .map(|(idx, signal)| (format!("ch{}", idx + 1), signal_json(signal)))
-                .collect();
-            state["signals"] = Value::Object(signals);
         }
         state
     }
@@ -1180,28 +1145,21 @@ fn values_hint(key: &str, can: &'static Capabilities) -> String {
 /// What `connect` is to connect to: the first oscilloscope found unless
 /// it names another.
 fn connect_target(map: &Map<String, Value>) -> Result<Target, String> {
-    let virtual_device = match map.get("virtual") {
-        Some(value) => boolean(value, "virtual")?,
-        None => false,
-    };
     let text = |key: &str| match map.get(key) {
         None => Ok(None),
         Some(Value::String(text)) if !text.trim().is_empty() => Ok(Some(text.trim().to_owned())),
         Some(_) => Err(format!("{key} must be a string that is not empty.")),
     };
     let (port, number, address) = (text("port")?, text("serial_number")?, text("address")?);
-    match (virtual_device, port, number, address) {
-        (false, None, None, None) => Ok(Target::Serial(None)),
-        (true, None, None, None) => Ok(Target::Virtual),
-        (false, Some(port), None, None) => Ok(Target::Serial(Some(port))),
-        (false, None, Some(number), None) => Ok(Target::Device(number)),
-        (false, None, None, Some(address)) if is_address(&address) => Ok(Target::Network(address)),
-        (false, None, None, Some(_)) => {
+    match (port, number, address) {
+        (None, None, None) => Ok(Target::Serial(None)),
+        (Some(port), None, None) => Ok(Target::Serial(Some(port))),
+        (None, Some(number), None) => Ok(Target::Device(number)),
+        (None, None, Some(address)) if is_address(&address) => Ok(Target::Network(address)),
+        (None, None, Some(_)) => {
             Err("address must be host:port, for example 127.0.0.1:5025.".to_owned())
         }
-        _ => {
-            Err("Give at most one of `virtual`, `port`, `serial_number` and `address`.".to_owned())
-        }
+        _ => Err("Give at most one of `port`, `serial_number` and `address`.".to_owned()),
     }
 }
 
@@ -1313,43 +1271,6 @@ fn set_test_signal(signal: &mut TestSignal, value: &Value) -> Result<(), String>
     Ok(())
 }
 
-fn signal_json(signal: &VirtualSignal) -> Value {
-    json!({
-        "waveform": name_of(&signal.waveform, &WAVEFORMS).to_lowercase(),
-        "frequency_hz": signal.frequency,
-        "amplitude_v": signal.amplitude,
-        "offset_v": signal.offset,
-        "noise": round(signal.noise as f64, 3),
-    })
-}
-
-fn set_signal(signal: &mut VirtualSignal, value: &Value) -> Result<(), String> {
-    const KEYS: [&str; 5] = [
-        "waveform",
-        "frequency_hz",
-        "amplitude_v",
-        "offset_v",
-        "noise",
-    ];
-    let map = object(value, "signals", &KEYS)?;
-    if let Some(value) = map.get("waveform") {
-        signal.waveform = choice(value, "waveform", &WAVEFORMS)?;
-    }
-    if let Some(value) = map.get("frequency_hz") {
-        signal.frequency = number(value, "frequency_hz", 0.001..=70e6)?;
-    }
-    if let Some(value) = map.get("amplitude_v") {
-        signal.amplitude = number(value, "amplitude_v", 0.0..=1000.0)?;
-    }
-    if let Some(value) = map.get("offset_v") {
-        signal.offset = number(value, "offset_v", -1000.0..=1000.0)?;
-    }
-    if let Some(value) = map.get("noise") {
-        signal.noise = number(value, "noise", 0.0..=20.0)? as f32;
-    }
-    Ok(())
-}
-
 /// The object `value` is, if it has none but `keys`.
 fn object<'a>(
     value: &'a Value,
@@ -1400,21 +1321,6 @@ fn tools() -> Value {
         ),
     });
     let nothing = json!({"type": "object", "properties": {}, "additionalProperties": false});
-    let signal = json!({
-        "type": "object",
-        "description": "The signal the virtual device feeds to this channel. Voltages are \
-            at the probe tip, for a probe with the attenuation set for the channel.",
-        "properties": {
-            "waveform": {"enum": ["off", "sine", "square", "generator"],
-                "description": "`generator` feeds the output of the virtual device's \
-                    generator; the other values are then ignored."},
-            "frequency_hz": {"type": "number"},
-            "amplitude_v": {"type": "number", "description": "Peak-to-peak."},
-            "offset_v": {"type": "number"},
-            "noise": {"type": "number", "description": "RMS, in ADC steps (LSB)."},
-        },
-        "additionalProperties": false,
-    });
     let settings = format!(
         "Scope settings by name, as `get_state` returns them under `settings`. Settings not \
          given stay unchanged. Not every device has all of the values: the error lists those \
@@ -1449,10 +1355,10 @@ fn tools() -> Value {
             "description": "Returns whether a device is connected and which one, its \
                 function, whether it is capturing and the number of captures so far, all \
                 scope settings by name once the device has reported them, the multimeter \
-                reading, the virtual device's signals, \
-                and the last error. While no device is connected, `ports` lists the serial \
-                ports of the oscilloscopes found over USB, with the serial number and the \
-                model where the port reports them.",
+                reading, and the last error. While no device is connected, `ports` lists \
+                the serial ports of the oscilloscopes found over USB, with the serial number \
+                and the model where the port reports them, and `virtual_device` is the \
+                address of the virtual oscilloscope if it is running on this computer.",
             "inputSchema": nothing,
         },
         {
@@ -1460,20 +1366,19 @@ fn tools() -> Value {
             "description": "Connects to the first oscilloscope found over USB. With \
                 `serial_number`, connects to the oscilloscope with that serial number; with \
                 `port`, to the one at that serial port; with `address`, to an oscilloscope \
-                or `hantek2xx2_sim` at a network address; with `virtual`, to a simulated \
-                2D72 whose input signals are set with `set`. Give at most one of the four. The settings are read from the device. Returns the state once \
-                connected.",
+                at a network address, or to the virtual oscilloscope `hantek2xx2-sim`, whose \
+                input signals are set in its own window. Give at most one of the three. The \
+                settings are read from the device. Returns the state once connected.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "virtual": {"type": "boolean"},
                     "port": {"type": "string", "description": "A serial port from \
                         `ports` of `get_state`: `/dev/ttyACM0`, `COM3`."},
                     "serial_number": {"type": "string", "description": "A serial number \
                         from `ports` of `get_state`. It stays the same when the serial \
                         port changes."},
                     "address": {"type": "string", "description": "`host:port`, for \
-                        example `127.0.0.1:5025`."},
+                        example `127.0.0.1:5025`, where the virtual oscilloscope listens."},
                     "timeout_s": timeout,
                 },
                 "additionalProperties": false,
@@ -1491,7 +1396,7 @@ fn tools() -> Value {
         {
             "name": "set",
             "description": "Sets the device function, scope settings, the multimeter mode, \
-                the generator or the test signal, and the virtual device's signals. Either \
+                and the generator or the test signal. Either \
                 everything given is applied or, if any of it is invalid, nothing. Returns \
                 the resulting state. The device may change related settings by itself; \
                 `get_state` shows them a moment later.",
@@ -1566,11 +1471,6 @@ fn tools() -> Value {
                                 "description": "Duty cycle: the percentage of the period the \
                                 signal is high."},
                         },
-                        "additionalProperties": false,
-                    },
-                    "signals": {
-                        "type": "object",
-                        "properties": {"ch1": signal, "ch2": signal},
                         "additionalProperties": false,
                     },
                 },
@@ -1696,24 +1596,6 @@ mod tests {
             );
             assert_eq!(tool["inputSchema"]["type"], "object");
         }
-    }
-
-    #[test]
-    fn signals_set() {
-        let mut signal = VirtualSignal::default_of(1);
-        set_signal(
-            &mut signal,
-            &json!({"waveform": "Square", "frequency_hz": 2500, "offset_v": -1.5}),
-        )
-        .unwrap();
-        let told = signal_json(&signal);
-        assert_eq!(told["waveform"], "square");
-        assert_eq!(told["frequency_hz"], 2500.0);
-        assert_eq!(told["amplitude_v"], 2.0);
-        assert_eq!(told["offset_v"], -1.5);
-        assert!(set_signal(&mut signal, &json!({"waveform": "saw"})).is_err());
-        assert!(set_signal(&mut signal, &json!({"frequency": 1})).is_err());
-        assert!(set_signal(&mut signal, &json!({"frequency_hz": -1})).is_err());
     }
 
     #[test]
