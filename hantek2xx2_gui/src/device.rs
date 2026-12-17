@@ -15,6 +15,7 @@ use hantek2xx2_lib::instrument::{
 use hantek2xx2_lib::models::{VirtualSignal, VirtualWaveform};
 use hantek2xx2_lib::scpi::{Frame, ScpiError};
 use hantek2xx2_lib::serial::{self, PortInfo, SerialError};
+use hantek2xx2_lib::tcp;
 use log::{debug, warn};
 
 use crate::cfg::{DeviceFunction, DmmMode};
@@ -87,6 +88,10 @@ const DMM_POLL: Duration = Duration::from_millis(200);
 /// multimeter is read: its keys work then, and it has no way to tell by
 /// itself.
 const IDLE_POLL: Duration = Duration::from_millis(1000);
+
+/// How often to see whether the connection to a device that is not asked
+/// anything was closed.
+const CLOSED_POLL: Duration = Duration::from_millis(500);
 
 /// How many events may wait for the window before those that are only good
 /// while they are new are not sent any more: captures, readings of the
@@ -626,10 +631,17 @@ impl Worker {
                 }
             } else {
                 // Not a word to the device without need: it throws away the
-                // first key pressed on it after every command.
-                match self.rx.recv() {
+                // first key pressed on it after every command. That its
+                // connection was closed is seen without one.
+                match self.rx.recv_timeout(CLOSED_POLL) {
                     Ok(command) => Some(command),
-                    Err(_) => break,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if self.device.as_ref().is_some_and(Device::is_closed) {
+                            self.fail(ScpiError::Io(tcp::closed()).into());
+                        }
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
                 }
             };
 

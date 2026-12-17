@@ -15,7 +15,6 @@ mod capabilities;
 mod openosc;
 
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use thiserror::Error;
@@ -26,6 +25,7 @@ use crate::scpi::{
     DeviceError, Frame, FrameChannel, Preamble, Replies, Scpi, ScpiError, VirtualScpi,
 };
 use crate::serial::{SerialError, SerialPort};
+use crate::tcp::TcpPort;
 
 /// What every reply but the slow ones comes within.
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -99,7 +99,7 @@ type Result<V> = std::result::Result<V, InstrumentError>;
 /// device and learns only as it runs which kind.
 pub enum Port {
     Serial(SerialPort),
-    Tcp(TcpStream),
+    Tcp(TcpPort),
     Virtual(Box<VirtualScpi>),
 }
 
@@ -107,7 +107,7 @@ impl Read for Port {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Serial(port) => port.read(buf),
-            Self::Tcp(stream) => stream.read(buf),
+            Self::Tcp(port) => port.read(buf),
             Self::Virtual(device) => device.read(buf),
         }
     }
@@ -117,7 +117,7 @@ impl Write for Port {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
             Self::Serial(port) => port.write(buf),
-            Self::Tcp(stream) => stream.write(buf),
+            Self::Tcp(port) => port.write(buf),
             Self::Virtual(device) => device.write(buf),
         }
     }
@@ -125,7 +125,7 @@ impl Write for Port {
     fn flush(&mut self) -> io::Result<()> {
         match self {
             Self::Serial(port) => port.flush(),
-            Self::Tcp(stream) => stream.flush(),
+            Self::Tcp(port) => port.flush(),
             Self::Virtual(device) => device.flush(),
         }
     }
@@ -143,7 +143,17 @@ impl Instrument<Port> {
 
     /// As [`Instrument::connect`], for a device of any kind.
     pub fn connect_any(address: &str) -> Result<Self> {
-        Self::new(Port::Tcp(tcp_stream(address)?))
+        Self::new(Port::Tcp(tcp_port(address)?))
+    }
+
+    /// Whether the device is known to be gone without asking it: a network
+    /// connection that was closed. A serial port tells only when it is
+    /// used.
+    pub fn is_closed(&self) -> bool {
+        match self.scpi.port() {
+            Port::Tcp(port) => port.is_closed(),
+            _ => false,
+        }
     }
 
     /// The device made in the program, for a device of any kind.
@@ -616,36 +626,20 @@ impl Instrument<VirtualScpi> {
     }
 }
 
-/// A TCP connection to `address`, `127.0.0.1:5025`, set up as the client
-/// needs it.
-fn tcp_stream(address: &str) -> Result<TcpStream> {
-    let failed = |error: std::io::Error| InstrumentError::Connect {
+/// A connection to `address`, `127.0.0.1:5025`.
+fn tcp_port(address: &str) -> Result<TcpPort> {
+    TcpPort::open(address).map_err(|error| InstrumentError::Connect {
         address: address.to_string(),
         message: error.to_string(),
-    };
-    let resolved = address
-        .to_socket_addrs()
-        .map_err(failed)?
-        .next()
-        .ok_or_else(|| InstrumentError::Connect {
-            address: address.to_string(),
-            message: "the address has no host".to_string(),
-        })?;
-    let stream = TcpStream::connect_timeout(&resolved, TIMEOUT).map_err(failed)?;
-    // The client reads again until its own time is up.
-    stream
-        .set_read_timeout(Some(Duration::from_millis(10)))
-        .map_err(failed)?;
-    stream.set_nodelay(true).map_err(failed)?;
-    Ok(stream)
+    })
 }
 
-impl Instrument<TcpStream> {
+impl Instrument<TcpPort> {
     /// Connects to a device that answers SCPI on a TCP port at `address`,
     /// `127.0.0.1:5025`: the simulated device, `hantek2xx2_sim`, or a
     /// serial port that another computer has put on the network.
     pub fn connect(address: &str) -> Result<Self> {
-        Self::new(tcp_stream(address)?)
+        Self::new(tcp_port(address)?)
     }
 }
 

@@ -6,7 +6,7 @@
 //!
 //!     OPENOSC_EMULATOR=/path/to/openosc-emulator cargo test -p hantek2xx2_lib --test openosc
 
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
@@ -16,6 +16,7 @@ use hantek2xx2_lib::instrument::{
     TimeMode, TriggerState,
 };
 use hantek2xx2_lib::scpi::{Frame, ScpiError};
+use hantek2xx2_lib::tcp::TcpPort;
 
 /// The emulator, until it is dropped.
 struct Emulator {
@@ -56,7 +57,7 @@ impl Emulator {
         })
     }
 
-    fn connect(&self) -> Instrument<TcpStream> {
+    fn connect(&self) -> Instrument<TcpPort> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             match Instrument::connect(&self.address) {
@@ -81,7 +82,7 @@ fn close(a: f64, b: f64) -> bool {
 
 /// The first frame of which `what` is true: the one after a setting
 /// changed may be of before.
-fn frame_of(scope: &mut Instrument<TcpStream>, what: impl Fn(&Frame) -> bool) -> Frame {
+fn frame_of(scope: &mut Instrument<TcpPort>, what: impl Fn(&Frame) -> bool) -> Frame {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let frame = scope.frame().unwrap();
@@ -363,7 +364,7 @@ fn another_mode_keeps_the_connection() {
 
 /// The reading of the multimeter, once there is one of `function`: there
 /// is none before the meter has sent its first.
-fn reading_of(meter: &mut Instrument<TcpStream>, function: DmmFunction) -> DmmReading {
+fn reading_of(meter: &mut Instrument<TcpPort>, function: DmmFunction) -> DmmReading {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         match meter.dmm_function() {
@@ -378,10 +379,7 @@ fn reading_of(meter: &mut Instrument<TcpStream>, function: DmmFunction) -> DmmRe
 }
 
 /// Waits up to 5 s for `what` to be true.
-fn eventually(
-    meter: &mut Instrument<TcpStream>,
-    what: impl Fn(&mut Instrument<TcpStream>) -> bool,
-) {
+fn eventually(meter: &mut Instrument<TcpPort>, what: impl Fn(&mut Instrument<TcpPort>) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !what(meter) {
         assert!(Instant::now() < deadline, "not in time");

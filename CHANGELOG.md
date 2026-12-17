@@ -166,6 +166,9 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   preset that triggers on such a channel no longer stops the capture with
   `Settings conflict (-221)`: the scope triggers on the other channel.
   Run on the virtual device only.
+- A network connection that the device closes is reported at once, and not
+  as a device that does not answer. `tcp::TcpPort` in the library, which
+  `Instrument::connect` gives in place of a `TcpStream`.
 
 ### Removed
 
