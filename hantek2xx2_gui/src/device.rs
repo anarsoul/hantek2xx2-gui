@@ -1205,8 +1205,16 @@ mod tests {
             .iter()
             .filter(|event| matches!(event, Event::Capture(_)))
             .count();
+        let errors: Vec<&String> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Error(message) => Some(message),
+                _ => None,
+            })
+            .collect();
         panic!(
-            "the worker did not send what was waited for, but {} events, {captures} captures",
+            "the worker did not send what was waited for, but {} events, {captures} captures, \
+             errors {errors:?}",
             events.len()
         );
     }

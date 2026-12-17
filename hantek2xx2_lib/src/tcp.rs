@@ -111,6 +111,34 @@ mod tests {
         assert!(!is_listening("no address"));
     }
 
+    /// Replies that come while a read gives up are not lost.
+    #[test]
+    fn late_replies_all_come() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut port = TcpPort::open(&listener.local_addr().unwrap().to_string()).unwrap();
+        let (mut other, _) = listener.accept().unwrap();
+        std::thread::spawn(move || {
+            let mut number = [0];
+            while let Ok(1) = other.read(&mut number) {
+                // Around the time that a read waits, in steps of 0.1 ms.
+                std::thread::sleep(Duration::from_micros(8_000 + 100 * (number[0] as u64 % 40)));
+                other.write_all(&number).unwrap();
+            }
+        });
+        for number in 0..250 {
+            port.write_all(&[number]).unwrap();
+            let since = std::time::Instant::now();
+            let mut reply = [0];
+            while port.read(&mut reply).is_err() {
+                assert!(
+                    since.elapsed() < Duration::from_secs(5),
+                    "reply {number} was lost"
+                );
+            }
+            assert_eq!(reply, [number]);
+        }
+    }
+
     #[test]
     fn closed_connection_is_an_error() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

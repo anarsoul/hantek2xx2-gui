@@ -77,7 +77,7 @@ jobs:
           "$program" --version
           echo "HANTEK2XX2_SIM=$program" >> "$GITHUB_ENV"
       - name: Tests
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
   msrv:
     name: Oldest Rust
