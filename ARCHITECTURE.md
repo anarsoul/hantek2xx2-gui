@@ -116,7 +116,9 @@ address than `127.0.0.1:5025`, `--verbose` to see what goes over.
   `Instrument<Port>`; the UI sends it `Command`s and gets `Event`s over
   channels, and never blocks on the device. `Target` is what it connects
   to: a serial port, the device of a serial number, the virtual device
-  of the library, which its tests use, or an address, for `hantek2xx2_sim`. While there is no device it
+  of the library, which its tests use, or an address, for `hantek2xx2_sim`.
+  It sets the device from its own spectrum to Y-T when it connects and
+  when it starts capturing. While there is no device it
   looks every second for the serial ports that are devices and tells the
   UI when they are others.
 - `cfg.rs`: what the controls let choose, as enums with the names that

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use hantek2xx2_lib::instrument::{
     Capabilities, DmmStatistics, Firmware, GeneratorSettings, Instrument, InstrumentError, Mode,
-    Port, ScopeSettings, TriggerState,
+    Port, ScopeSettings, TimeMode, TriggerState,
 };
 use hantek2xx2_lib::models::{VirtualSignal, VirtualWaveform};
 use hantek2xx2_lib::scpi::{Frame, ScpiError};
@@ -56,6 +56,18 @@ fn set_remote(device: &mut Device, on: bool) -> Result<(), InstrumentError> {
         return Ok(());
     }
     device.set_remote(on)
+}
+
+/// Leaves the spectrum of the device for Y-T, if it shows it: the program
+/// makes its own spectrum of the samples, and the device's takes time of
+/// its processor, which then sends fewer captures. The device keeps the
+/// mode when it is turned off. Whether it was left.
+fn leave_spectrum(device: &mut Device, settings: &ScopeSettings) -> Result<bool, InstrumentError> {
+    if settings.time_mode != TimeMode::Fft {
+        return Ok(false);
+    }
+    device.set_time_mode(TimeMode::Main)?;
+    Ok(true)
 }
 
 /// Pause between attempts while the device has nothing captured. Short:
@@ -774,11 +786,18 @@ impl Worker {
             return Ok(());
         };
         // If the device does not say, take it to be running.
-        let stopped = device
-            .scope_settings()
-            .is_ok_and(|settings| settings.state == TriggerState::Stopped);
+        let settings = device.scope_settings().ok();
+        let stopped = settings
+            .as_ref()
+            .is_some_and(|settings| settings.state == TriggerState::Stopped);
         if stopped {
             device.run()?;
+        }
+        // Its keys may have chosen it since it was connected.
+        if let Some(settings) = &settings
+            && leave_spectrum(device, settings)?
+        {
+            self.readback_pending = true;
         }
         set_remote(device, true)?;
         // What is shown is to be newer than the request for it: not the
@@ -845,7 +864,13 @@ impl Worker {
         device.set_remote(false)?;
         // The scope stands still in the other functions.
         device.set_mode(Mode::Scope)?;
-        let settings = match device.scope_settings() {
+        let mut read = device.scope_settings();
+        if let Ok(settings) = &read
+            && leave_spectrum(&mut device, settings)?
+        {
+            read = device.scope_settings();
+        }
+        let settings = match read {
             Ok(settings) => Some(settings),
             Err(error) => {
                 warn!("can not read the device settings: {}", error);
@@ -1284,6 +1309,21 @@ mod tests {
         assert_eq!(name, "Virtual 2D72");
         assert!(settings.state != TriggerState::Stopped && settings.channels[0].on);
         assert!(matches!(&events[1], Event::Firmware(version) if !version.is_empty()));
+    }
+
+    /// The spectrum of the device, chosen with its keys, is left: the
+    /// program makes its own.
+    #[test]
+    fn leaves_the_spectrum_of_the_device() {
+        let (handle, _) = virtual_scope();
+        let is = |mode: TimeMode| move |event: &Event| matches!(event, Event::Settings(read, _) if read.time_mode == mode);
+        handle.send(Command::Apply(vec![Box::new(|device| {
+            device.set_time_mode(TimeMode::Fft)
+        })]));
+        events_until(&handle, is(TimeMode::Fft));
+        handle.send(acquire(AcquireMode::Run));
+        let events = events_until(&handle, is(TimeMode::Main));
+        assert!(is(TimeMode::Main)(events.last().unwrap()));
     }
 
     #[test]

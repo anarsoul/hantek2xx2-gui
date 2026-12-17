@@ -87,6 +87,12 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- A device that shows its own spectrum, `TIM:MODE FFT` of firmware from
+  `12f3dc1` on, which it keeps when it is turned off, is set to Y-T when
+  the program connects and when it starts capturing: the program makes
+  its own spectrum, and the device sends fewer captures while it makes
+  one. Before, the settings of such a device could not be read. Run on
+  the virtual device only.
 - When the settings of the scope, of the generator or of the test signal
   cannot be read from the device, the program no longer sends its own in
   their place. It reads them again every second, and its controls stay

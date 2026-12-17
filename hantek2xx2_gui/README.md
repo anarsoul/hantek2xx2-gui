@@ -151,6 +151,11 @@ capture does the same.
 If the scope was stopped with its `Run/Stop` key, `Run` and `Single` start
 it.
 
+If the device shows its own spectrum, `FFT` after its `Time` key, the
+program sets it to Y-T when it connects and when it starts capturing. The
+program computes its own spectrum, see [Spectrum](#spectrum), and the
+device sends fewer captures while it computes one.
+
 `Single` takes one capture and stops capturing. The program keeps the
 capture, and the scope itself keeps running. `Run` does
 the same when the trigger mode is `Single`. While running, `Single` stops
