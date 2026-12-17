@@ -23,6 +23,9 @@ one is found.
 - The multimeter on a 2C72, with a battery and a resistor: `Hold`, also by
   the `Run/Stop` key of the device, `Relative`, `Reset` and the
   statistics.
+- Of the firmware at `f8bfc0d`, on the virtual device and through
+  `hantek2xx2_sim` only: `Interleaved sampling`, and the device's
+  spectrum left for Y-T. Not tried on a device.
 - OpenOSC, the scope of the ZT703S and ZT706S: run on the emulator, both
   models, through the MCP server: each setting, the roll, a single
   capture, `Auto`, the views, a preset of a Hantek, the link cut. Not

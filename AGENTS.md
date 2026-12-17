@@ -124,7 +124,7 @@ and in the roll of the newest samples, which is a guess. Of the keys,
 answers what `WAV:DATA?` does: there are no corrections to leave out. How
 many captures there are a second was counted on a 2C72: more than the
 table of `docs/scpi.md` has. It was last compared with the firmware at its
-commit `6620f51`. It does not drop a reply that the program does not
+commit `f8bfc0d`. It does not drop a reply that the program does not
 read for 2 s, as the firmware does. The edge that triggers is up to 3
 samples before `pre`, another number in every capture, as measured on a
 2C72: see `Scope::edge_before`.
