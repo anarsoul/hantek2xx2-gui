@@ -112,7 +112,7 @@ the Hantek models. With OpenOSC these things differ:
 - The controls offer the device's own settings: 20 mV/div to 10 V/div, also
   40 mV/div and 2.5 V/div, 10 ns/div to 20 s/div, and probes from x1 to
   x10000. There is no GND coupling, no bandwidth limit, no trigger on both
-  edges and no `Max sample rate`. A preset that has a setting the device
+  edges, no `Max sample rate` and no `Interleaved sampling`. A preset that has a setting the device
   does not have gets the nearest one.
 - `Roll mode` is available at 200 ms/div and slower with the trigger mode
   `Auto`.
@@ -535,6 +535,13 @@ at 1 µs/div and faster with 142.9 MSa/s, at 2 µs/div and faster with
 76.9 MSa/s. With both channels enabled, each channel has half the rate. The
 device keeps this setting when it is turned off, and a preset does not
 change it.
+`Interleaved sampling` samples a channel that is enabled alone with both
+halves of the ADC in turn below 1 µs/div, at twice the sample rate: on by
+default. The gains of the two halves differ by 1 to 8 %, which puts an
+image of the signal into the spectrum at half the sample rate less the
+signal's frequency, 36 to 45 dB below it. Turn it off for a spectrum
+without the image, at half the sample rate. The device keeps this setting
+too, and a preset does not change it.
 `Control` turns the MCP server on or off, see [MCP server](#mcp-server).
 `Program` shows the program version; `Copy info` copies it with the
 operating system and the device, for a bug report. Esc closes the window.

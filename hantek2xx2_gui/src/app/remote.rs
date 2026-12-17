@@ -28,7 +28,7 @@ use crate::export;
 use crate::mcp::{Answer, Call, Content, Server};
 use crate::measure::{self, Value as Measured};
 use crate::screen::{MATH_CHANNEL, Trace};
-use crate::settings::{Action, AwgSettings, NUM_CHANNELS};
+use crate::settings::{Action, AwgSettings, INTERLEAVE_KEY, NUM_CHANNELS};
 use crate::state;
 
 /// What a client is told of the server when it connects.
@@ -1157,6 +1157,8 @@ fn values_hint(key: &str, can: &'static Capabilities) -> String {
     match key {
         "view" => return all(VIEWS.iter()),
         "math" => return all(MathOp::ALL.into_iter().map(MathOp::name)),
+        INTERLEAVE_KEY if !can.interleave => return "This device has none.".to_owned(),
+        INTERLEAVE_KEY => return "Valid values: true, false.".to_owned(),
         _ => {}
     }
     match key.split_once('_').map_or(key, |(_, rest)| rest) {
@@ -1424,7 +1426,11 @@ fn tools() -> Value {
          `time_roll` (true, false; roll mode, at 100 ms/div and slower, with OpenOSC at \
          200 ms/div and slower and the trigger mode Auto), `max_sample_rate` ({}; the highest \
          sample rate in MSa/s with one channel on, for the grade of the ADC: msa250 is above the \
-         rated speed of every grade; the device keeps it, a preset does not). Trigger: `trigger_source` (1, 2), \
+         rated speed of every grade; the device keeps it, a preset does not), \
+         `interleaved_sampling` (true, false; a channel enabled alone is sampled by both halves \
+         of the ADC below 1 us/div, at twice the rate, which puts an image of the signal into \
+         the spectrum at half the sample rate less its frequency; the device keeps it, a preset \
+         does not). Trigger: `trigger_source` (1, 2), \
          `trigger_slope` ({}), `trigger_mode` ({}), `trigger_level` (divisions from the centre \
          of the screen, not volts: -4 to 4). Display: `view` (time, xy, spectrum), `math`, \
          `smooth`, the cursors, `retain`, `measures`, the histogram and the spectrum, with the \

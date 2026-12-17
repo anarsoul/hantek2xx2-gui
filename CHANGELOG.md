@@ -71,6 +71,11 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Lib: `Instrument::set_max_sample_rate`, `ScopeSettings::max_sample_rate`
   and `Capabilities::max_sample_rates`, and `ACQ:SRAT:LIM`, `ACQ:SRAT:MAX`
   and `WAV:RAW?` in the virtual device.
+- `Interleaved sampling` in `Settings`: off, a channel enabled alone is
+  sampled by one half of the ADC below 1 µs/div, at half the rate, and the
+  spectrum has no image of the signal at half the sample rate less its
+  frequency. `interleaved_sampling` in the MCP server. Needs firmware with
+  `ACQ:INT`, from `294e610` on. Run on the virtual device only.
 - Lib: `Instrument::set_interleave`, `ScopeSettings::interleave` and
   `Capabilities::interleave`, and `ACQ:INT` in the virtual device.
 

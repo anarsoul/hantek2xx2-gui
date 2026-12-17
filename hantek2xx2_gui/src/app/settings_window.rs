@@ -13,6 +13,12 @@ const RATE_HINT: &str = "Highest sample rate of the device. Choose the one for t
      lower rate. With both channels enabled, each channel has half the rate. The device keeps \
      this setting when it is turned off.";
 
+const INTERLEAVE_HINT: &str = "Sample a channel that is enabled alone with both halves of the \
+     ADC in turn below 1 us/div, at twice the sample rate. The gains of the two halves differ by \
+     1 to 8 %, which puts an image of the signal into the spectrum at half the sample rate less \
+     the signal's frequency, 36 to 45 dB below it. Turn it off for a spectrum without the image, \
+     at half the sample rate. The device keeps this setting when it is turned off.";
+
 impl ScopeApp {
     pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
         let device = match &self.link {
@@ -26,7 +32,9 @@ impl ScopeApp {
         let signal = &mut self.test_signal;
         let can = self.settings.can;
         let has_max_rate = !can.max_sample_rates.is_empty();
+        let has_interleave = can.interleave;
         let max_rate = &mut self.settings.max_rate;
+        let interleave = &mut self.settings.interleave;
         let (mcp, remote) = (&mut self.mcp, &self.remote);
         egui::Window::new("Settings")
             .open(&mut self.settings_open)
@@ -63,6 +71,12 @@ impl ScopeApp {
                                 })
                                 .response
                                 .on_hover_text(RATE_HINT);
+                            ui.end_row();
+                        }
+                        if device.is_some() && has_interleave {
+                            ui.label("Interleaved sampling")
+                                .on_hover_text(INTERLEAVE_HINT);
+                            ui.checkbox(interleave, "").on_hover_text(INTERLEAVE_HINT);
                             ui.end_row();
                         }
                         if has_test_signal {

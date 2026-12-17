@@ -64,6 +64,11 @@ pub struct Settings {
     /// device keeps, and no part of a preset. 200 MSa/s is the firmware's
     /// default; 250 MSa/s is more than its ADC is made for.
     pub max_rate: MaxSampleRate,
+    /// One channel enabled alone is sampled by both halves of the ADC in
+    /// turn below 1 us/div, at twice the rate: a setting that the device
+    /// keeps, and no part of a preset. Off, the spectrum has no image at
+    /// half the sample rate less the signal's frequency.
+    pub interleave: bool,
 }
 
 impl Default for Settings {
@@ -88,6 +93,7 @@ impl Default for Settings {
             trigger_level_div: 0.0,
             roll: false,
             max_rate: MaxSampleRate::msa200,
+            interleave: true,
         }
     }
 }
@@ -110,6 +116,8 @@ fn take_units(div: &mut f32, units: f32, half_span_divs: f32, per_div: f32) {
 
 /// The name of [`Settings::max_rate`] among the settings as text.
 pub const MAX_RATE_KEY: &str = "max_sample_rate";
+/// And of [`Settings::interleave`].
+pub const INTERLEAVE_KEY: &str = "interleaved_sampling";
 
 /// The error of the device for something that cannot be done as it is set.
 const SETTINGS_CONFLICT: i32 = -221;
@@ -264,6 +272,9 @@ impl Settings {
                 self.max_rate = rate;
             }
         }
+        if let Some(on) = read.interleave {
+            self.interleave = on;
+        }
         let source = usize::from(read.trigger.source);
         if (1..=NUM_CHANNELS).contains(&source) {
             self.trigger_source = source;
@@ -321,6 +332,7 @@ impl Settings {
         text += &format!("time_position={}\n", self.time_offset_div);
         text += &format!("time_roll={}\n", self.roll);
         text += &format!("{MAX_RATE_KEY}={}\n", self.max_rate);
+        text += &format!("{INTERLEAVE_KEY}={}\n", self.interleave);
         text += &format!("trigger_source={}\n", self.trigger_source);
         text += &format!("trigger_slope={}\n", self.trigger_slope);
         text += &format!("trigger_mode={}\n", self.trigger_mode);
@@ -376,6 +388,7 @@ impl Settings {
                     .ok()
                     .filter(|rate| MaxSampleRate::offered(self.can).any(|it| it == *rate)),
             ),
+            INTERLEAVE_KEY => set(&mut self.interleave, on.filter(|_| self.can.interleave)),
             "trigger_source" => set(
                 &mut self.trigger_source,
                 value
@@ -508,6 +521,10 @@ impl Settings {
         if changed!(max_rate) && !self.can.max_sample_rates.is_empty() {
             let rate = self.max_rate.rate();
             actions.push(Box::new(move |d| d.set_max_sample_rate(rate)));
+        }
+        if changed!(interleave) && self.can.interleave {
+            let v = self.interleave;
+            actions.push(Box::new(move |d| d.set_interleave(v)));
         }
         let secs_per_div = self.time_scale.secs_per_div();
         if changed!(time_scale) {
@@ -825,6 +842,7 @@ mod tests {
             trigger_slope: TriggerSlope::Both,
             trigger_mode: TriggerMode::Normal,
             trigger_level_div: 1.48,
+            interleave: false,
             ..Settings::default()
         };
         settings.channels[1].enabled = true;
@@ -1192,12 +1210,16 @@ mod tests {
         read.time_mode = TimeMode::Roll;
         // As the device tells it, with seven digits.
         read.max_sample_rate = Some(7.692307e7);
+        read.interleave = Some(false);
         read.trigger.sweep = instrument::Sweep::Auto;
         settings.apply(&read);
         assert!(settings.roll && settings.max_rate == MaxSampleRate::msa76_9);
+        assert!(!settings.interleave);
         let mut other = settings.clone();
         other.max_rate = MaxSampleRate::msa250;
         assert_eq!(other.diff(Some(&settings)).len(), 1);
+        other.interleave = true;
+        assert_eq!(other.diff(Some(&settings)).len(), 2);
         assert_eq!(settings.trigger_mode, TriggerMode::Auto);
     }
 }
