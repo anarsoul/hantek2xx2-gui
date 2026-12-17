@@ -9,19 +9,46 @@
 //! makes it, `target/<host>/sim/hantek2xx2-fw`.
 
 use std::ffi::OsStr;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::process::{Child, ChildStderr, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// The virtual device, until it is dropped.
+/// The virtual device, until it is dropped. If the test failed, what the
+/// device printed is printed then.
 pub struct Simulator {
     child: Child,
     pub address: String,
-    /// Kept open: the program ends if it cannot write there.
-    messages: BufReader<ChildStderr>,
+    log: Log,
+}
+
+/// What the device printed, each line with the time since its start.
+#[derive(Clone)]
+struct Log {
+    start: Instant,
+    lines: Arc<Mutex<Vec<String>>>,
+}
+
+impl Log {
+    fn add(&self, line: &str) {
+        let at = self.start.elapsed().as_millis();
+        self.lines.lock().unwrap().push(format!("{at} ms: {line}"));
+    }
+
+    /// Keeps what comes from `output`, to its end, and gives the lines too.
+    fn follow(&self, output: impl Read + Send + 'static) -> mpsc::Receiver<String> {
+        let (log, (sender, lines)) = (self.clone(), mpsc::channel());
+        thread::spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                log.add(&line);
+                let _ = sender.send(line);
+            }
+        });
+        lines
+    }
 }
 
 impl Simulator {
@@ -49,27 +76,26 @@ impl Simulator {
     /// None if the program ends without listening at `address`.
     fn at(program: &OsStr, address: String, arguments: &[&str]) -> Option<Self> {
         let mut child = Command::new(program)
-            .args(["--headless", "--quiet", "--listen", &address])
+            .args(["--headless", "--listen", &address])
             .args(arguments)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .expect("HANTEK2XX2_SIM is to be the virtual device of hantek2xx2-fw");
-        let messages = BufReader::new(child.stderr.take().unwrap());
-        let mut simulator = Self {
+        let log = Log {
+            start: Instant::now(),
+            lines: Arc::default(),
+        };
+        log.follow(child.stdout.take().unwrap());
+        let messages = log.follow(child.stderr.take().unwrap());
+        let simulator = Self {
             child,
             address,
-            messages,
+            log,
         };
         // It says `SCPI on` once it listens.
-        let mut line = String::new();
-        while !line.starts_with("SCPI on") {
-            line.clear();
-            if simulator.messages.read_line(&mut line).unwrap() == 0 {
-                return None;
-            }
-        }
+        while !messages.recv().ok()?.starts_with("SCPI on") {}
         simulator.wait_for_a_capture().unwrap();
         Some(simulator)
     }
@@ -90,12 +116,17 @@ impl Simulator {
             state.clear();
             from.read_line(&mut state)?;
         }
+        self.log.add("the test goes on");
         Ok(())
     }
 }
 
 impl Drop for Simulator {
     fn drop(&mut self) {
+        if thread::panicking() {
+            let lines = self.log.lines.lock().unwrap();
+            eprintln!("{}:\n{}", self.address, lines.join("\n"));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
