@@ -19,7 +19,9 @@ A cargo workspace of two crates, edition 2024, all of the same version.
 - `scpi/mod.rs`: `Scpi`, the client, over anything that is `Read + Write`:
   `send`, `command` (which asks `SYST:ERR?` in the same line and so
   returns when the command is done, with its error), `query` and its
-  typed kinds, `query_block`, `query_frame_within`, `errors`. It knows the
+  typed kinds, `query_block`, `query_frame_within`, `command_block` (a
+  command whose value is a block of bytes: `SOUR:ARB:DATA`), `errors`. It
+  knows the
   syntax and, but for the frame, nothing of what the commands mean.
 - `scpi/frame.rs`: `Frame` and `Preamble`: what `WAV:FRAM?` answers, taken
   apart.
@@ -38,7 +40,8 @@ A cargo workspace of two crates, edition 2024, all of the same version.
   `connect` (TCP), then a method for each thing the
   device can be asked or told: `scope_settings` and the setters, `run`,
   `stop`, `single`, `force_trigger`, `auto_set`, `frame`, the mode, the
-  remote mode, the multimeter, the generator. It keeps no copy of what
+  remote mode, the multimeter, the generator and the table of its
+  arbitrary waveform. It keeps no copy of what
   the device is set to. After a reply that did not come in time it
   listens until the port is silent before it asks again. Its tests, in
   `instrument/tests.rs`, are against the virtual device of

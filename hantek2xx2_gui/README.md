@@ -575,7 +575,11 @@ produce, computed the way the device computes it: it is not a measurement.
 `Off`.
 
 The waveforms are `Square`, `Ramp`, `Sine` and `Trapezoid`, up to 10 MHz,
-1 MHz, 25 MHz and 5 MHz. The output stays within ±2.5 V: the amplitude
+1 MHz, 25 MHz and 5 MHz. An arbitrary waveform selected with the device's
+keys, `Arbitrary` or `Arb 1` to `Arb 4`, is shown under `Shape`, up to
+25 MHz, and is kept while the other settings are changed. It cannot be
+selected in the program, and the picture does not show its shape. The
+output stays within ±2.5 V: the amplitude
 and the offset together cannot exceed it. The output keeps its state when
 the device is switched to another function, so the scope can measure the
 generator's signal.

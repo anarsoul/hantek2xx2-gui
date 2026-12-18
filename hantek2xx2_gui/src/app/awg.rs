@@ -17,6 +17,11 @@ fn awg_type_label(waveform: &AwgType) -> &'static str {
         AwgType::Ramp => "Ramp",
         AwgType::Sin => "Sine",
         AwgType::Trap => "Trapezoid",
+        AwgType::Arb => "Arbitrary",
+        AwgType::Arb1 => "Arb 1",
+        AwgType::Arb2 => "Arb 2",
+        AwgType::Arb3 => "Arb 3",
+        AwgType::Arb4 => "Arb 4",
     }
 }
 

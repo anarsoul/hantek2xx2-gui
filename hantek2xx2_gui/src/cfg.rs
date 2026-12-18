@@ -313,6 +313,13 @@ pub enum AwgType {
     Sin,
     /// Trapezoid
     Trap,
+    /// The arbitrary waveform loaded over the remote control
+    Arb,
+    /// The arbitrary waveforms that the stock firmware saved
+    Arb1,
+    Arb2,
+    Arb3,
+    Arb4,
 }
 
 impl AwgType {
@@ -327,8 +334,17 @@ impl AwgType {
         }
     }
 
+    /// The waveforms that can be chosen here: those of which the shape is
+    /// known. The arbitrary ones are shown when the device has one.
     pub fn my_iter() -> impl Iterator<Item = AwgType> {
-        Self::iter()
+        Self::iter().filter(|waveform| !waveform.is_arbitrary())
+    }
+
+    pub fn is_arbitrary(&self) -> bool {
+        matches!(
+            self,
+            Self::Arb | Self::Arb1 | Self::Arb2 | Self::Arb3 | Self::Arb4
+        )
     }
 }
 
@@ -421,6 +437,11 @@ impl AwgType {
             Self::Ramp => Waveform::Ramp,
             Self::Sin => Waveform::Sine,
             Self::Trap => Waveform::Trapezoid,
+            Self::Arb => Waveform::Arbitrary,
+            Self::Arb1 => Waveform::Arb1,
+            Self::Arb2 => Waveform::Arb2,
+            Self::Arb3 => Waveform::Arb3,
+            Self::Arb4 => Waveform::Arb4,
         }
     }
 
@@ -430,6 +451,11 @@ impl AwgType {
             Waveform::Ramp => Self::Ramp,
             Waveform::Sine => Self::Sin,
             Waveform::Trapezoid => Self::Trap,
+            Waveform::Arbitrary => Self::Arb,
+            Waveform::Arb1 => Self::Arb1,
+            Waveform::Arb2 => Self::Arb2,
+            Waveform::Arb3 => Self::Arb3,
+            Waveform::Arb4 => Self::Arb4,
         }
     }
 }

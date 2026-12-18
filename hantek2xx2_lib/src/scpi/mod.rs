@@ -235,6 +235,41 @@ impl<T: Read + Write> Scpi<T> {
         }
     }
 
+    /// As [`Self::command`], for a command whose value is a block of
+    /// bytes: `SOUR:ARB:DATA`. Its bytes may hold LF, and do not count to
+    /// the length of the line.
+    pub fn command_block(&mut self, header: &str, block: &[u8]) -> Result<(), ScpiError> {
+        // A definite-length block: `#`, the number of digits of the
+        // length, the length, the bytes. hantek2xx2-fw takes one only
+        // after a space, and executes the line, the error query after the
+        // block too, when its LF comes after the bytes.
+        let length = block.len().to_string();
+        let text = format!("{header} #{}{length};{ERROR_QUERY}", length.len());
+        if text.contains(['\n', '\r']) {
+            return Err(ScpiError::LineBreak);
+        }
+        if text.len() > LINE_MAX {
+            return Err(ScpiError::LineTooLong);
+        }
+        let text = self.replies.line(&text).into_owned();
+        // The block goes before the error query, the last unit.
+        let (before, after) = text.split_at(text.rfind(';').unwrap_or(text.len()));
+        let mut line = before.as_bytes().to_vec();
+        line.extend_from_slice(block);
+        line.extend_from_slice(after.as_bytes());
+        line.push(b'\n');
+        trace!("> {before}<{} bytes>{after}", block.len());
+        self.port.write_all(&line)?;
+        self.port.flush()?;
+        let deadline = Instant::now() + self.timeout;
+        let reply = self.read_rest(self.replies.lines(&text), deadline)?;
+        trace!("< {reply}");
+        match DeviceError::parse(&reply)? {
+            Some(error) => Err(ScpiError::Device(error)),
+            None => Ok(()),
+        }
+    }
+
     /// Sends a line with a query in it and returns the reply, without the
     /// end of the line. With several queries in the line the replies have
     /// `;` between them.
@@ -572,6 +607,21 @@ mod tests {
         assert_eq!(scpi.query_block("WAV:DATA?").unwrap(), b"a\n\x00;b");
         // The line of the block is taken whole: the next reply is its own.
         assert_eq!(scpi.query_i64("X?").unwrap(), 7);
+    }
+
+    #[test]
+    fn command_with_a_block() {
+        let mut scpi = Script::new(&[b"0,\"No error\"\n", b"-223,\"Too much data\"\n"]);
+        scpi.command_block("SOUR:ARB:DATA", b"\n\x00;a").unwrap();
+        assert!(matches!(
+            scpi.command_block("SOUR:ARB:DATA", &[0; 12]),
+            Err(ScpiError::Device(DeviceError { code: -223, .. }))
+        ));
+        let mut sent = b"SOUR:ARB:DATA #14\n\x00;a;SYST:ERR?\n".to_vec();
+        sent.extend_from_slice(b"SOUR:ARB:DATA #212");
+        sent.extend_from_slice(&[0; 12]);
+        sent.extend_from_slice(b";SYST:ERR?\n");
+        assert_eq!(scpi.port().sent, sent);
     }
 
     #[test]

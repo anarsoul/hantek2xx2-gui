@@ -416,6 +416,38 @@ fn generator() {
     // Amplitude and offset together are 2.5 V at the most.
     assert_eq!(code(generator.set_amplitude(2.5)), -222);
     assert_eq!(code(generator.set_trapezoid(50.0, 50.0, 50.0)), -222);
+    // Each part that does not fit is refused, and the errors of those
+    // after the first are still in the queue.
+    let left: Vec<_> = generator.errors().unwrap().iter().map(|e| e.0).collect();
+    assert_eq!(left, [-222, -222]);
+
+    // Of the stock firmware's arbitrary waveforms, the virtual device has
+    // the first, a ramp it makes up, and the other three are blank.
+    generator.set_waveform(Waveform::Arb1).unwrap();
+    assert_eq!(
+        generator.generator_settings().unwrap().waveform,
+        Waveform::Arb1
+    );
+    assert_eq!(code(generator.set_waveform(Waveform::Arb2)), -221);
+    // The loaded one: none until a table is loaded.
+    assert_eq!(generator.arbitrary_points().unwrap(), 0);
+    assert!(generator.arbitrary().unwrap().is_empty());
+    assert_eq!(code(generator.set_waveform(Waveform::Arbitrary)), -221);
+    // LF and `;` in the bytes of the block are not taken for the line's.
+    let table: Vec<u16> = vec![0x0a, 0x3b, 4095, 0, 2048];
+    generator.set_arbitrary(&table).unwrap();
+    assert_eq!(generator.arbitrary_points().unwrap(), table.len());
+    assert_eq!(generator.arbitrary().unwrap(), table);
+    generator.set_waveform(Waveform::Arbitrary).unwrap();
+    let read = generator.generator_settings().unwrap();
+    assert_eq!((read.waveform, read.frequency), (Waveform::Arbitrary, 25e6));
+    // A table that is refused leaves none.
+    assert_eq!(code(generator.set_arbitrary(&[4096, 0])), -222);
+    assert_eq!(code(generator.set_arbitrary(&[0])), -223);
+    assert_eq!(code(generator.set_arbitrary(&[0; 1025])), -223);
+    assert_eq!(generator.arbitrary_points().unwrap(), 0);
+    generator.set_arbitrary(&[0; 1024]).unwrap();
+    assert_eq!(generator.arbitrary_points().unwrap(), 1024);
 
     // A model without one has the test signal only.
     let Some(mut without) = device(false) else {
@@ -427,6 +459,7 @@ fn generator() {
     assert_eq!(without.signal().unwrap(), (5000.0, 25.0));
     assert_eq!(without.generator_settings().unwrap().frequency, 5000.0);
     assert_eq!(code(without.set_waveform(Waveform::Sine)), -241);
+    assert_eq!(code(without.set_arbitrary(&[0, 4095])), -241);
     assert!(without.errors().unwrap().is_empty());
 }
 

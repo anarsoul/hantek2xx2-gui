@@ -795,6 +795,8 @@ impl AwgSettings {
                     -1.0
                 })
             }
+            // Its table is on the device.
+            _ => None,
         }
     }
 }

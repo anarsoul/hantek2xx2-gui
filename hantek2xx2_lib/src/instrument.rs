@@ -315,7 +315,23 @@ words! {
     }
 }
 words! {
-    Waveform { Square => "SQU", Ramp => "RAMP", Sine => "SIN", Trapezoid => "TRAP" }
+    /// The arbitrary waveforms are in hantek2xx2-fw from its commit
+    /// `c04f101` on, and can be chosen with the device's keys too.
+    Waveform {
+        Square => "SQU",
+        Ramp => "RAMP",
+        Sine => "SIN",
+        Trapezoid => "TRAP",
+        /// The one loaded with [`Instrument::set_arbitrary`]. Without one
+        /// the output stays at the offset.
+        Arbitrary => "ARB",
+        /// The four that the stock firmware saved to the flash, where they
+        /// may still be: choosing one that is not there fails with -221.
+        Arb1 => "ARB1",
+        Arb2 => "ARB2",
+        Arb3 => "ARB3",
+        Arb4 => "ARB4",
+    }
 }
 
 /// A channel as it is set. Voltages are at the tip of the probe.
@@ -1398,7 +1414,9 @@ impl<T: Read + Write> Instrument<T> {
     }
 
     /// In Hz, in steps of 1 Hz: up to 10 MHz for a square wave, 1 MHz
-    /// for a ramp, 25 MHz for a sine wave and 5 MHz for a trapezoid.
+    /// for a ramp, 25 MHz for a sine wave and an arbitrary waveform, and
+    /// 5 MHz for a trapezoid. That of an arbitrary waveform is the one of
+    /// its whole table.
     pub fn set_frequency(&mut self, hertz: f64) -> Result<()> {
         self.command(&format!("SOUR:FREQ {}", hertz.round()))
     }
@@ -1442,6 +1460,46 @@ impl<T: Read + Write> Instrument<T> {
 
     pub fn set_output(&mut self, on: bool) -> Result<()> {
         self.command(&format!("OUTP {}", on_off(on)))
+    }
+
+    /// Loads one period of [`Waveform::Arbitrary`]: 2 to 1024 codes,
+    /// from 0, the offset less the amplitude, to 4095, the offset plus
+    /// the amplitude. The device plays 512 samples a period, each code
+    /// for 512 / `codes.len()` of them. If the waveform is selected, the
+    /// output changes at once. The table is kept until the next one or
+    /// until the device is turned off.
+    ///
+    /// Too few or too many codes fail with -223, a code above 4095 with
+    /// -222, and a model without a generator with -241. The device then
+    /// has no table: the output stays at the offset.
+    pub fn set_arbitrary(&mut self, codes: &[u16]) -> Result<()> {
+        let bytes: Vec<u8> = codes.iter().flat_map(|code| code.to_le_bytes()).collect();
+        self.window = None;
+        self.ask(|scpi| scpi.command_block("SOUR:ARB:DATA", &bytes))
+    }
+
+    /// The table loaded with [`Self::set_arbitrary`], empty if there is
+    /// none.
+    pub fn arbitrary(&mut self) -> Result<Vec<u16>> {
+        let bytes = self.ask(|scpi| scpi.query_block("SOUR:ARB:DATA?"))?;
+        Ok(bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|code| u16::from_le_bytes(*code))
+            .collect())
+    }
+
+    /// How many codes the table loaded with [`Self::set_arbitrary`] has,
+    /// 0 if there is none.
+    pub fn arbitrary_points(&mut self) -> Result<usize> {
+        let points = self.ask(|scpi| scpi.query_i64("SOUR:ARB:POIN?"))?;
+        usize::try_from(points).map_err(|_| {
+            ScpiError::Unexpected {
+                reply: points.to_string(),
+            }
+            .into()
+        })
     }
 }
 

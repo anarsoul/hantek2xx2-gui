@@ -1163,19 +1163,28 @@ fn connect_target(map: &Map<String, Value>) -> Result<Target, String> {
     }
 }
 
-/// The shapes of the generator, by the names they are told with.
-const SHAPES: [(AwgType, &str); 4] = [
+/// The waveforms of the generator, by the names they are told with.
+const WAVEFORMS: [(AwgType, &str); 9] = [
     (AwgType::Square, "square"),
     (AwgType::Ramp, "ramp"),
     (AwgType::Sin, "sine"),
     (AwgType::Trap, "trapezoid"),
+    (AwgType::Arb, "arbitrary"),
+    (AwgType::Arb1, "arb1"),
+    (AwgType::Arb2, "arb2"),
+    (AwgType::Arb3, "arb3"),
+    (AwgType::Arb4, "arb4"),
 ];
+
+/// Those that can be set: an arbitrary one is only told, where the device
+/// has it selected.
+const SHAPES: &[(AwgType, &str)] = WAVEFORMS.split_at(4).0;
 
 /// The generator as it is set, and whether its output is on if the device
 /// has told.
 fn generator_json(awg: &AwgSettings, output: Option<bool>) -> Value {
     json!({
-        "waveform": name_of(&awg.waveform, &SHAPES),
+        "waveform": name_of(&awg.waveform, &WAVEFORMS),
         "frequency_hz": awg.frequency_hz,
         "amplitude_v": tidy(awg.amplitude_v as f64),
         "offset_v": tidy(awg.offset_v as f64),
@@ -1205,7 +1214,7 @@ fn set_generator(awg: &mut AwgSettings, value: &Value) -> Result<Option<bool>, S
     ];
     let map = object(value, "generator", &KEYS)?;
     if let Some(value) = map.get("waveform") {
-        awg.waveform = choice(value, "waveform", &SHAPES)?;
+        awg.waveform = choice(value, "waveform", SHAPES)?;
     }
     let most = awg.waveform.max_frequency();
     if let Some(value) = map.get("frequency_hz") {
@@ -1443,7 +1452,9 @@ fn tools() -> Value {
                             `generator`: set it first, in a separate call. Values not given \
                             stay unchanged. Amplitude plus offset must stay within ±2.5 V; \
                             the amplitude is measured from the offset to the peak. \
-                            `output` turns the output on or off.",
+                            `output` turns the output on or off. If an arbitrary waveform \
+                            is selected on the device, `get_state` reports it as \
+                            `arbitrary` or `arb1` to `arb4`; these cannot be selected here.",
                         "properties": {
                             "waveform": {"enum": ["square", "ramp", "sine", "trapezoid"]},
                             "frequency_hz": {"type": "integer", "description": "From 1 Hz \
@@ -1625,11 +1636,18 @@ mod tests {
             json!({"waveform": "ramp", "frequency_hz": 2_000_000})
         ));
         assert!(fails(json!({"waveform": "saw"})));
+        assert!(fails(json!({"waveform": "arb1"})));
         assert!(fails(
             json!({"trapezoid_rise_percent": 60, "trapezoid_high_percent": 50})
         ));
         assert!(fails(json!({"duty": 10})));
         assert_eq!(set_generator(&mut awg, &json!({})), Ok(None));
+
+        // An arbitrary waveform chosen on the device is told, and kept.
+        awg.waveform = AwgType::Arb2;
+        assert_eq!(generator_json(&awg, None)["waveform"], "arb2");
+        set_generator(&mut awg, &json!({"frequency_hz": 20_000_000})).unwrap();
+        assert_eq!(awg.waveform, AwgType::Arb2);
     }
 
     #[test]

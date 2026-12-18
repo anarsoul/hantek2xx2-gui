@@ -61,6 +61,18 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `ACQ:INT`, from `294e610` on. Run on the virtual device only.
 - Lib: `Instrument::set_interleave`, `ScopeSettings::interleave`,
   `Capabilities::interleave` and `TimeMode::Fft`.
+- The `Generator` tab shows an arbitrary waveform that is selected on the
+  device, `Arbitrary` or `Arb 1` to `Arb 4`, and keeps it while other
+  settings are changed. The program cannot select one or show its shape
+  yet. `get_state` of the MCP server reports it as `arbitrary` or `arb1`
+  to `arb4`. Before, the generator's settings could not be read while one
+  was selected. Needs firmware from `c04f101` on to select one. Run on the
+  virtual device only.
+- Lib: the arbitrary waveforms of the generator: `Waveform::Arbitrary`
+  and `Waveform::Arb1` to `Arb4`, and `Instrument::set_arbitrary`,
+  `arbitrary` and `arbitrary_points` to load and read the table of
+  `Waveform::Arbitrary`. `Scpi::command_block` sends a command whose
+  value is a block of bytes.
 
 ### Changed
 

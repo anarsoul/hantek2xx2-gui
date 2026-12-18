@@ -20,6 +20,11 @@ one is found.
   device tells it, and the signal captured on CH2 of the scope.
   The user has no 2D42 or 2D72: whether it works on one is to be learned
   from reports of those who have.
+- The arbitrary waveforms of the firmware at `f159e78`, on the virtual
+  device, by the tests of the library only: a table loaded, with LF and
+  `;` among its bytes, and read back, the ones that are refused, `ARB1`
+  selected and read back. The GUI was not run with an arbitrary waveform
+  selected.
 - The multimeter on a 2C72, with a battery and a resistor: `Hold`, also by
   the `Run/Stop` key of the device, `Relative`, `Reset` and the
   statistics.
@@ -52,7 +57,12 @@ one is found.
    is then only in the state they answer. They are to answer with the
    error. And a test of a batch of settings of which the second fails:
    the readback after it should bring the window back to the device.
-4. Later, if at all: the transitions of the connection and the capture out
+4. The arbitrary waveforms in the `Generator` tab and the MCP server: to
+   select `Arbitrary` and `Arb 1` to `Arb 4`, those the device has, and
+   to load a table, from a file for one. The picture can show the loaded
+   table, read with `SOUR:ARB:DATA?`; the firmware has no command that
+   gives the tables of `ARB1` to `ARB4`.
+5. Later, if at all: the transitions of the connection and the capture out
    of `ScopeApp`, to be tested without a window; the emulator of OpenOSC in
    one job of the CI, at a pinned commit, which fails without it. The
    number of channels in `Capabilities` comes with the ZT702S (item 1).
