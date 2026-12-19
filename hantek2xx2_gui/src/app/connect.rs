@@ -74,7 +74,10 @@ impl ScopeApp {
         // The menu has a text field: a click into it is not to close it.
         let config =
             MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-        let arrow = egui::Button::new("⏷").min_size(egui::vec2(0.0, connect.rect.height()));
+        // Hack, the monospace font egui always has, has this arrow: the
+        // proportional one does not, nor do the fonts of Windows.
+        let arrow = egui::Button::new(egui::RichText::new("▾").monospace())
+            .min_size(egui::vec2(0.0, connect.rect.height()));
         let (menu, _) = MenuButton::from_button(arrow)
             .config(config)
             .ui(ui, |ui| chosen = self.connect_menu(ui));
