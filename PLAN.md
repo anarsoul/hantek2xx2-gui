@@ -36,6 +36,11 @@ one is found.
   macOS, nor was the search for it, which takes a port in use for a program
   that listens, tried there but by the tests in the CI. What the lines
   above say of a virtual device was run on the one this repository had.
+- The write timeout of 2 s on Windows: built for Windows and checked
+  with clippy on Linux only, not run on Windows. With the read timeout
+  of 10 ms for writes too, the GUI lost the device at times on Windows,
+  with an error of a semaphore while the port was found (seen by the
+  user), most likely `ERROR_SEM_TIMEOUT` of a write.
 - OpenOSC, the scope of the ZT703S and ZT706S: run on the emulator, both
   models, through the MCP server: each setting, the roll, a single
   capture, `Auto`, the views, a preset of a Hantek, the link cut. Not

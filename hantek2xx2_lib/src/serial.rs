@@ -23,6 +23,13 @@ const OPENOSC_IDS: (u16, u16) = (0x0483, 0x572A);
 /// How long a read waits for bytes. The client reads again until its own
 /// time is up.
 const READ_TIMEOUT: Duration = Duration::from_millis(10);
+/// How long a write waits for the device to take the bytes, on Windows.
+/// The device holds them off (NAK) while its input buffer, 128 bytes, is
+/// full, for as long as it takes to execute what came before: a write
+/// with the read timeout of 10 ms fails then with `ERROR_SEM_TIMEOUT`. On
+/// Linux and macOS the driver buffers what is written.
+#[cfg(windows)]
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 /// A CDC ACM port has no baud rate, but one has to be named.
 const BAUD_RATE: u32 = 115_200;
 
@@ -137,34 +144,39 @@ impl SerialPort {
     /// Opens the port at `path`. No other program can open it meanwhile.
     pub fn open(path: &str) -> Result<Self, SerialError> {
         let path = path.to_string();
-        let mut port = serialport::new(&path, BAUD_RATE)
-            .timeout(READ_TIMEOUT)
-            .open()
-            .map_err(|error| {
-                let message = error.to_string();
-                match error.kind() {
-                    serialport::ErrorKind::NoDevice
-                    | serialport::ErrorKind::Io(io::ErrorKind::NotFound) => {
-                        SerialError::NoPort { path: path.clone() }
-                    }
-                    serialport::ErrorKind::Io(io::ErrorKind::PermissionDenied) => {
-                        // Windows says so of a port that another program
-                        // has.
-                        if cfg!(windows) {
-                            SerialError::Busy { path: path.clone() }
-                        } else {
-                            SerialError::Denied { path: path.clone() }
-                        }
-                    }
-                    _ if message.to_ascii_lowercase().contains("busy") => {
-                        SerialError::Busy { path: path.clone() }
-                    }
-                    _ => SerialError::Open {
-                        path: path.clone(),
-                        message,
-                    },
+        let builder = serialport::new(&path, BAUD_RATE).timeout(READ_TIMEOUT);
+        #[cfg(windows)]
+        let opened = builder.open_native().and_then(|port| {
+            windows::set_timeouts(&port)?;
+            Ok(Box::new(port) as Box<dyn serialport::SerialPort>)
+        });
+        #[cfg(not(windows))]
+        let opened = builder.open();
+        let mut port = opened.map_err(|error| {
+            let message = error.to_string();
+            match error.kind() {
+                serialport::ErrorKind::NoDevice
+                | serialport::ErrorKind::Io(io::ErrorKind::NotFound) => {
+                    SerialError::NoPort { path: path.clone() }
                 }
-            })?;
+                serialport::ErrorKind::Io(io::ErrorKind::PermissionDenied) => {
+                    // Windows says so of a port that another program
+                    // has.
+                    if cfg!(windows) {
+                        SerialError::Busy { path: path.clone() }
+                    } else {
+                        SerialError::Denied { path: path.clone() }
+                    }
+                }
+                _ if message.to_ascii_lowercase().contains("busy") => {
+                    SerialError::Busy { path: path.clone() }
+                }
+                _ => SerialError::Open {
+                    path: path.clone(),
+                    message,
+                },
+            }
+        })?;
         // The firmware knows by DTR that a program has the port: it locks
         // the keys in the remote mode then, and ends that mode when the
         // line drops.
@@ -181,6 +193,36 @@ impl SerialPort {
         let ports = ports()?;
         let first = ports.first().ok_or(SerialError::NotFound)?;
         Self::open(&first.path)
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::io;
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Devices::Communication::{COMMTIMEOUTS, SetCommTimeouts};
+
+    use super::{READ_TIMEOUT, WRITE_TIMEOUT};
+
+    /// Gives reads and writes timeouts of their own. The serial port
+    /// library has one timeout for both.
+    pub(super) fn set_timeouts(port: &serialport::COMPort) -> serialport::Result<()> {
+        let timeouts = COMMTIMEOUTS {
+            // As the library does: a read returns what has come, and
+            // waits up to the timeout for the first byte only.
+            ReadIntervalTimeout: u32::MAX,
+            ReadTotalTimeoutMultiplier: u32::MAX,
+            ReadTotalTimeoutConstant: READ_TIMEOUT.as_millis() as u32,
+            WriteTotalTimeoutMultiplier: 0,
+            WriteTotalTimeoutConstant: WRITE_TIMEOUT.as_millis() as u32,
+        };
+        // Safety: the handle is that of the open port, which outlives the
+        // call, and `timeouts` is a valid structure.
+        if unsafe { SetCommTimeouts(port.as_raw_handle() as _, &timeouts) } == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok(())
     }
 }
 

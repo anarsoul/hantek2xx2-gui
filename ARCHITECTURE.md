@@ -32,7 +32,11 @@ A cargo workspace of two crates, edition 2024, all of the same version.
   underneath can be changed without changing the API. It is built without
   libudev, which it does not need to tell the USB IDs and strings of a
   port. It sets
-  DTR, by which the firmware knows that a program has the port.
+  DTR, by which the firmware knows that a program has the port. On
+  Windows it gives writes a timeout of their own, 2 s, through
+  `SetCommTimeouts`: the crate has one timeout for reads and writes, and
+  a write there ends only when the device has taken the bytes, which it
+  holds off while its input buffer is full.
 - `tcp.rs`: `TcpPort`, a connection to a device on a TCP port, whose end is
   an error and not silence, and `is_listening`, which tells whether a
   program listens at an address of this computer without connecting to it.
