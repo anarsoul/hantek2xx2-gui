@@ -35,6 +35,9 @@ pub struct Capabilities {
     /// The keys of the device work while a program captures: the settings
     /// may change without it.
     pub keys_while_capturing: bool,
+    /// The remote mode can be turned on for more captures a second: see
+    /// [`super::Instrument::set_remote`]. The keys are locked in it.
+    pub remote_mode: bool,
     /// [`super::TimeMode::Xy`] is there.
     pub xy: bool,
     /// A channel has a bandwidth limit of 20 MHz.
@@ -85,6 +88,7 @@ const HANTEK2XX2: Capabilities = Capabilities {
     roll_from: 0.1,
     rolls_by_itself: false,
     keys_while_capturing: false,
+    remote_mode: true,
     xy: true,
     bandwidth_limit: true,
     // 500 MHz / 2, / 2.5, / 3.5 and / 6.5: the firmware's `RateLimit`.
@@ -125,6 +129,7 @@ const OPENOSC: Capabilities = Capabilities {
     roll_from: openosc::ROLL_FROM,
     rolls_by_itself: true,
     keys_while_capturing: true,
+    remote_mode: false,
     xy: false,
     bandwidth_limit: false,
     max_sample_rates: &[],
