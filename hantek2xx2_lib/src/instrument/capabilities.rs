@@ -53,6 +53,9 @@ pub struct Capabilities {
     /// The functions of the multimeter that can be set from here. The
     /// device may be in another that was chosen at it.
     pub dmm_functions: &'static [DmmFunction],
+    /// The calibration record of the FPGA can be read: see
+    /// [`super::Instrument::calibration_record`].
+    pub calibration_record: bool,
 }
 
 impl Capabilities {
@@ -102,6 +105,7 @@ const HANTEK2XX2: Capabilities = Capabilities {
         DmmFunction::Diode,
         DmmFunction::Capacitance,
     ],
+    calibration_record: true,
 };
 
 const OPENOSC: Capabilities = Capabilities {
@@ -143,4 +147,5 @@ const OPENOSC: Capabilities = Capabilities {
         DmmFunction::Diode,
         DmmFunction::Capacitance,
     ],
+    calibration_record: false,
 };

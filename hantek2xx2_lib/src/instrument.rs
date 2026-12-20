@@ -48,6 +48,9 @@ const QUIET: Duration = Duration::from_millis(200);
 const OPENOSC_AUTO_SET_TIMEOUT: Duration = Duration::from_secs(60);
 /// The points of a capture of hantek2xx2-fw.
 pub const DEPTH: usize = 3072;
+/// The bytes of the calibration record of the FPGA:
+/// [`Instrument::calibration_record`].
+pub const CALIBRATION_RECORD_LEN: usize = 768;
 /// The error of OpenOSC for a part of a record that it has not.
 const OUT_OF_RANGE: i32 = -222;
 /// What `MEAS?` answers for a reading over the range.
@@ -1564,6 +1567,28 @@ impl<T: Read + Write> Instrument<T> {
         match fields.fields.next() {
             None => Ok(slots),
             Some(_) => Err(fields.unexpected()),
+        }
+    }
+
+    /// The calibration record that the device read from the user flash
+    /// (UFM) of its FPGA at power-on, [`CALIBRATION_RECORD_LEN`] bytes as
+    /// they were read: the gains of the channels, the factors of the
+    /// multimeter and of the generator, the serial number, and what the
+    /// self-calibration of the stock firmware found. Nothing else holds
+    /// them on a device that keeps them there, so it is worth a file. The
+    /// device does not read the UFM again for it.
+    ///
+    /// Fails with -230 if the device could not read the record. The
+    /// virtual device answers one that it makes up.
+    pub fn calibration_record(&mut self) -> Result<Vec<u8>> {
+        let record = self.ask(|scpi| scpi.query_block("DIAG:UFM?"))?;
+        if record.len() == CALIBRATION_RECORD_LEN {
+            Ok(record)
+        } else {
+            Err(ScpiError::Unexpected {
+                reply: format!("a calibration record of {} bytes", record.len()),
+            }
+            .into())
         }
     }
 }

@@ -45,7 +45,8 @@ A cargo workspace of two crates, edition 2024, all of the same version.
   device can be asked or told: `scope_settings` and the setters, `run`,
   `stop`, `single`, `force_trigger`, `auto_set`, `frame`, the mode, the
   remote mode, the multimeter, the generator, the table of its
-  arbitrary waveform and the slots that save it. It keeps no copy of what
+  arbitrary waveform and the slots that save it, the calibration record
+  of the FPGA. It keeps no copy of what
   the device is set to. After a reply that did not come in time it
   listens until the port is silent before it asks again. Its tests, in
   `instrument/tests.rs`, are against the virtual device of

@@ -545,6 +545,19 @@ fn interleaved_sampling() {
     assert_eq!((off.interleave, off.sample_rate), (Some(false), 100e6));
 }
 
+/// The record is that of the power-on: every read answers the same.
+#[test]
+fn calibration_record_read() {
+    let Some(mut scope) = device(true) else {
+        return;
+    };
+    assert!(scope.capabilities().calibration_record);
+    let record = scope.calibration_record().unwrap();
+    assert_eq!(record.len(), CALIBRATION_RECORD_LEN);
+    assert_eq!(scope.calibration_record().unwrap(), record);
+    assert!(scope.errors().unwrap().is_empty());
+}
+
 #[test]
 fn connects_as_any_port() {
     let Some(simulator) = Simulator::start(&[]) else {
