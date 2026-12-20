@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use hantek2xx2_lib::instrument::arbitrary::SLOTS;
 use hantek2xx2_lib::instrument::{
     Capabilities, DmmStatistics, Firmware, GeneratorSettings, Instrument, InstrumentError, Mode,
     Port, ScopeSettings, TimeMode, TriggerState,
@@ -37,6 +38,16 @@ pub fn has_function(can: &Capabilities, function: &DeviceFunction) -> bool {
         DeviceFunction::DMM => can.multimeter,
         DeviceFunction::AWG => can.generator,
     }
+}
+
+/// The tables of the arbitrary waveforms.
+fn read_arbitrary(device: &mut Device) -> Result<Arbitrary, InstrumentError> {
+    let loaded = device.arbitrary()?;
+    let mut slots: [Vec<u16>; SLOTS] = Default::default();
+    for (slot, table) in (1..).zip(&mut slots) {
+        *table = device.arbitrary_slot(slot)?;
+    }
+    Ok(Arbitrary { loaded, slots })
 }
 
 /// Whether the device seems to be gone, unplugged: the port failed.
@@ -202,6 +213,11 @@ pub enum Command {
     Connect(Target),
     Disconnect,
     Apply(Vec<Action>),
+    /// As [`Command::Apply`], with what changes the tables of the
+    /// arbitrary waveform: they are read again after it. Only these can
+    /// change them, the keys of the device cannot, and they are up to
+    /// 10 KB.
+    ApplyTables(Vec<Action>),
     Acquire(AcquireMode),
     /// Keep reading the multimeter, with the device locked, or stop that.
     Dmm(bool),
@@ -254,6 +270,9 @@ pub enum Event {
     /// The generator settings, read while the device is switched to the
     /// generator. Not sent while they cannot be read.
     Awg(GeneratorSettings, Applied),
+    /// The tables of the arbitrary waveforms, read with the generator
+    /// settings the first time and after [`Command::ApplyTables`].
+    Arbitrary(Arbitrary, Applied),
     /// The square that a device without a generator puts out instead.
     /// Not sent while it cannot be read.
     TestSignal(TestSignal, Applied),
@@ -271,6 +290,16 @@ pub enum Event {
     /// The device is done finding its settings, or has failed to.
     AutoSetDone,
     Error(String),
+}
+
+/// The tables of the arbitrary waveforms of the generator.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Arbitrary {
+    /// The loaded table, empty if there is none.
+    pub loaded: Vec<u16>,
+    /// The table saved in each slot, empty where it plays its built-in
+    /// shape.
+    pub slots: [Vec<u16>; SLOTS],
 }
 
 /// What there is to connect to.
@@ -354,7 +383,7 @@ impl DeviceHandle {
     }
 
     pub fn send(&self, command: Command) {
-        if matches!(command, Command::Apply(_)) {
+        if matches!(command, Command::Apply(_) | Command::ApplyTables(_)) {
             self.applies.set(self.applies.get() + 1);
         }
         if self.tx.send(command).is_err() {
@@ -439,6 +468,9 @@ struct Worker {
     capture_at: Instant,
     /// [`Command::Apply`] carried out so far, one for each sent.
     applied: Applied,
+    /// The tables of the arbitrary waveform are to be read: they were
+    /// not yet, or what was applied may have changed them.
+    table_stale: bool,
     /// When to read the function and the settings back if nothing else does.
     next_poll: Instant,
     /// The device is locked while acquiring: it leaves its keys and its
@@ -512,6 +544,7 @@ impl Worker {
             told_waiting: false,
             capture_at: Instant::now(),
             applied: 0,
+            table_stale: true,
             next_poll: Instant::now(),
             locked: false,
             has_generator: None,
@@ -695,6 +728,10 @@ impl Worker {
                 self.apply(actions);
                 self.readback_pending = self.device.is_some();
             }
+            Command::ApplyTables(actions) => {
+                self.table_stale = true;
+                self.handle(Command::Apply(actions));
+            }
             Command::Dmm(read) => {
                 self.dmm_failing = false;
                 let Some(device) = self.device.as_mut() else {
@@ -841,6 +878,7 @@ impl Worker {
             scope: settings.is_none(),
             ..Unread::default()
         };
+        self.table_stale = true;
         let identity = device.identity();
         // Not told of one that the generator is not supported of: it is not
         // without one, and has no test signal in place of it.
@@ -868,8 +906,14 @@ impl Worker {
         };
         let can = device.capabilities();
         let function = device.mode().map(DeviceFunction::of);
+        let stale = self.table_stale;
         let awg = match function {
-            Ok(DeviceFunction::AWG) if can.generator => Some(device.generator_settings()),
+            Ok(DeviceFunction::AWG) if can.generator => {
+                Some(device.generator_settings().and_then(|awg| {
+                    let tables = stale.then(|| read_arbitrary(device)).transpose()?;
+                    Ok((awg, tables))
+                }))
+            }
             _ => None,
         };
         match device.scope_settings() {
@@ -891,7 +935,14 @@ impl Worker {
         // Not to be read in another function.
         self.unread.generator = false;
         match awg {
-            Some(Ok(awg)) => self.emit(Event::Awg(awg, self.applied)),
+            // The tables first: who waits for the settings has them then.
+            Some(Ok((awg, tables))) => {
+                if let Some(tables) = tables {
+                    self.table_stale = false;
+                    self.emit(Event::Arbitrary(tables, self.applied));
+                }
+                self.emit(Event::Awg(awg, self.applied));
+            }
             Some(Err(error)) if is_gone(&error) => return self.fail(error),
             Some(Err(error)) => {
                 debug!("can not read the generator: {}", error);
@@ -1256,6 +1307,44 @@ mod tests {
             .filter(|event| matches!(event, Event::Settings(..)))
             .count();
         assert_eq!(readbacks, 2);
+    }
+
+    /// The tables of the arbitrary waveform come with the generator the
+    /// first time, and after a change of them only.
+    #[test]
+    fn arbitrary_read() {
+        let Some(simulator) = Simulator::start(&[]) else {
+            return;
+        };
+        let handle = DeviceHandle::spawn(egui::Context::default());
+        connect(&handle, &simulator.address);
+        let tables = |event: &Event| match event {
+            Event::Arbitrary(read, _) => Some(read.clone()),
+            _ => None,
+        };
+        let read_with = |command: Command| {
+            handle.send(command);
+            let events = events_until(&handle, |event| matches!(event, Event::Awg(..)));
+            events.iter().find_map(tables)
+        };
+        let read = read_with(Command::Apply(vec![Box::new(|device| {
+            device.set_mode(Mode::Generator)
+        })]))
+        .unwrap();
+        assert!(read.loaded.is_empty());
+        assert!(read.slots.iter().all(Vec::is_empty));
+        let read = read_with(Command::ApplyTables(vec![Box::new(|device| {
+            device.set_arbitrary(&[1, 2, 3])?;
+            device.save_arbitrary(3)
+        })]))
+        .unwrap();
+        assert_eq!(read.loaded, [1, 2, 3]);
+        assert_eq!(read.slots[2], [1, 2, 3]);
+        assert!(read.slots[1].is_empty());
+        let other = read_with(Command::Apply(vec![Box::new(|device| {
+            device.set_frequency(2000.0)
+        })]));
+        assert_eq!(other, None);
     }
 
     #[test]

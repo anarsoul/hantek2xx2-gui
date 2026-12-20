@@ -138,6 +138,8 @@ pub struct ScopeApp {
     /// What the device has been told so far, once it has told what it is set
     /// to: nothing is sent before.
     awg_applied: Option<AwgSettings>,
+    /// The tables of the arbitrary waveform.
+    tables: awg::Tables,
     /// Whether the output of the generator is on, as the device told or as
     /// it was turned on or off here. Not known until the device has told.
     awg_output: Option<bool>,
@@ -208,6 +210,10 @@ pub struct ScopeApp {
     saves: (Sender<Saved>, Receiver<Saved>),
     /// The user is being asked where to save a file.
     saving: bool,
+    /// Tables of the arbitrary waveform opened from a file arrive here.
+    table_files: (Sender<export::Opened>, Receiver<export::Opened>),
+    /// The user is being asked for a table to open.
+    opening: bool,
     /// Where the last file was saved: the next is offered to go there, too.
     export_dir: Option<PathBuf>,
 
@@ -396,6 +402,7 @@ impl ScopeApp {
             applied: None,
             awg: AwgSettings::default(),
             awg_applied: None,
+            tables: awg::Tables::default(),
             awg_output: None,
             has_generator: None,
             aliased_lately: 0,
@@ -465,6 +472,8 @@ impl ScopeApp {
             shots: channel(),
             saves: channel(),
             saving: false,
+            table_files: channel(),
+            opening: false,
             export_dir: state.export_dir,
             dmm_mode: DmmMode::DcV,
             dmm_mode_pending: false,
@@ -543,6 +552,7 @@ impl ScopeApp {
                     }
                     self.awg_applied = None;
                     self.awg_output = None;
+                    self.tables = awg::Tables::default();
                     // Connecting switches the device to the scope.
                     self.settings.function = DeviceFunction::Scope;
                     self.applied = raw.map(|raw| {
@@ -606,6 +616,7 @@ impl ScopeApp {
                     }
                     Some(_) => {}
                 },
+                Event::Arbitrary(read, applied) => self.tables.take(read, applied),
                 // Not while a change made here is still on its way.
                 Event::TestSignal(read, applied) => {
                     if self.test_signal_applied.is_none() || self.device.is_current(applied) {
@@ -1078,7 +1089,7 @@ impl ScopeApp {
     fn export_csv(&mut self, ctx: &egui::Context) {
         let math = self.math_trace();
         let text = export::csv(&self.traces, &self.settings, math.as_ref());
-        self.save(ctx, text.into_bytes(), "csv");
+        self.save(ctx, text.into_bytes(), export::CAPTURE_CSV);
     }
 
     fn export_png(&mut self, ctx: &egui::Context) {
@@ -1317,12 +1328,12 @@ impl ScopeApp {
     }
 
     /// Asks the user where to save `contents` and saves them there.
-    fn save(&mut self, ctx: &egui::Context, contents: Vec<u8>, extension: &'static str) {
+    fn save(&mut self, ctx: &egui::Context, contents: Vec<u8>, kind: export::Kind) {
         self.saving = true;
         self.notice = None;
         export::save(
             contents,
-            extension,
+            kind,
             self.export_dir.clone(),
             self.saves.0.clone(),
             ctx.clone(),
@@ -1339,7 +1350,7 @@ impl ScopeApp {
                 None => Err("the scope screen is not visible".to_owned()),
             };
             match png {
-                Ok(file) => self.save(ctx, file, "png"),
+                Ok(file) => self.save(ctx, file, export::CAPTURE_PNG),
                 Err(message) => self.error = Some(format!("could not create the image: {message}")),
             }
         }
@@ -2320,6 +2331,7 @@ impl eframe::App for ScopeApp {
         self.handle_events();
         self.handle_remote(ui.ctx());
         self.handle_export(ui.ctx());
+        self.handle_table_files();
         // Where the screen of the scope was is of the draw before: it is
         // there again only if this one draws it.
         self.screen_rect = None;

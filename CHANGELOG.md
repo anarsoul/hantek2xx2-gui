@@ -73,6 +73,13 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `arbitrary` and `arbitrary_points` to load and read the table of
   `Waveform::Arbitrary`. `Scpi::command_block` sends a command whose
   value is a block of bytes.
+- The `Generator` tab selects the arbitrary waveforms, `Arbitrary` and
+  `Arb 1` to `Arb 4`, and shows their shape. `Arbitrary waveform` loads a
+  table from a file and saves it to one, and saves it in the slots of the
+  device, loads it from them and clears them. The MCP server selects them
+  with `set`, tells the points of the tables in `get_state`, and has the
+  tool `arbitrary` for the tables. Needs firmware from `c8c6c2e` on. Run on
+  the virtual device only; the file dialogs were not run.
 - Lib: the slots of the arbitrary waveforms, `Waveform::Arb1` to `Arb4`:
   `Instrument::save_arbitrary`, `load_arbitrary`, `clear_arbitrary`,
   `arbitrary_slots` and `arbitrary_slot`, which reads the table of a slot,

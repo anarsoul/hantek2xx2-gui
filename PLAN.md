@@ -20,11 +20,15 @@ one is found.
   device tells it, and the signal captured on CH2 of the scope.
   The user has no 2D42 or 2D72: whether it works on one is to be learned
   from reports of those who have.
-- The arbitrary waveforms of the firmware at `f159e78`, on the virtual
-  device, by the tests of the library only: a table loaded, with LF and
-  `;` among its bytes, and read back, the ones that are refused, `ARB1`
-  selected and read back. The GUI was not run with an arbitrary waveform
-  selected.
+- The arbitrary waveforms and their slots, of the firmware at `c8c6c2e`,
+  on the virtual device: the tests of the library (a table loaded, with
+  LF and `;` among its bytes, and read back, the ones that are refused,
+  the slots saved, recalled and cleared) and of the worker, and the GUI
+  through the MCP server: each of them selected, a table loaded, saved,
+  recalled and cleared, the built-in shapes and the saved ones drawn,
+  one saved before the GUI connected too.
+  The dialogs of `Open…` and `Save as…` were not run. Not tried on a
+  device.
 - The multimeter on a 2C72, with a battery and a resistor: `Hold`, also by
   the `Run/Stop` key of the device, `Relative`, `Reset` and the
   statistics.
@@ -62,21 +66,11 @@ one is found.
    is then only in the state they answer. They are to answer with the
    error. And a test of a batch of settings of which the second fails:
    the readback after it should bring the window back to the device.
-4. The arbitrary waveforms in the `Generator` tab and the MCP server: to
-   select `Arbitrary` and `Arb 1` to `Arb 4`, those the device has, and
-   to load a table, from a file for one. The picture can show the loaded
-   table, the table saved in a slot, and the built-in shape of a slot,
-   which `instrument::arbitrary` makes by the formulas of the firmware.
-5. The firmware at `d7d2382` has what this program does not use yet, as
+4. The firmware at `d7d2382` has what this program does not use yet, as
    its `docs/scpi.md` and its commits say; none of it was run from here,
    on a device or on the virtual one but the slots. `FIRMWARE` in
    `.github/workflows/ci.yml` is at `c8c6c2e`.
-   1. The slots of the arbitrary waveforms are in the library, run on
-      the virtual device, and the table of a slot read with
-      `SOUR:ARB:DATA? <1-4>` of `c8c6c2e`; with item 4 they are to come
-      to the `Generator` tab and the MCP server. The firmware did not run
-      the slots on a device.
-   2. The zero calibration, which this program does not start at all:
+   1. The zero calibration, which this program does not start at all:
       `CAL:ZERO` now takes about 70 s, is of both channels, wants the
       probes disconnected and not the inputs shorted, and leaves both
       channels as they were with `-340`. Its result is for the supply
@@ -86,22 +80,22 @@ one is found.
       one: the pages of the flash moved. `CAL:ZERO:CLE` discards it.
       The read timeout and the note of 20 s in `scpi/mod.rs` and in
       `AGENTS.md` have to follow.
-   3. A line that is not executed (too long, a byte that is not UTF-8, a
+   2. A line that is not executed (too long, a byte that is not UTF-8, a
       bad block) answers `NAN` for each of its queries, where it
       answered nothing: see that the library takes it for the error of
       the line and reads `SYST:ERR?`, with a test.
-   4. To look at, most likely without a change: `TRIG:EDGE:LEV?` is
+   3. To look at, most likely without a change: `TRIG:EDGE:LEV?` is
       exact to the step of 1/25 division, 0.4 mV at 10 mV/div, and no
       more cut to whole mV, where the GUI or a test may round;
       `ACQ:SRAT?` and `ACQ:SRAT:MAX?` have nine digits; a change of the
       generator starts a new capture; the scope drops what a program
       left of its line, a wait of `*OPC` or `*WAI` too, when the port
       is opened anew.
-   5. If asked for: the factory calibration saved to a file, `CAL:FACT?`
+   4. If asked for: the factory calibration saved to a file, `CAL:FACT?`
       and `DIAG:UFM?`, which `tools/scpi.py --factory` and `--ufm` of
       the firmware do already. `SYST:STOR?` has `damaged` and `absent`
       now; the library does not ask it.
-6. Later, if at all: the transitions of the connection and the capture out
+5. Later, if at all: the transitions of the connection and the capture out
    of `ScopeApp`, to be tested without a window; the emulator of OpenOSC in
    one job of the CI, at a pinned commit, which fails without it. The
    number of channels in `Capabilities` comes with the ZT702S (item 1).

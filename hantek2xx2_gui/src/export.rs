@@ -1,10 +1,13 @@
-//! Saving what is on the screen: the samples as CSV, the picture as PNG.
+//! Saving what is on the screen: the samples as CSV, the picture as PNG;
+//! and the tables of the arbitrary waveform, saved and opened.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
 use eframe::egui::{self, ColorImage, Rect};
+
+use hantek2xx2_lib::instrument::arbitrary::{CODE_MAX, POINTS};
 
 use crate::analysis::Math;
 use crate::screen::Trace;
@@ -96,19 +99,47 @@ pub fn png(shot: &ColorImage, rect: Rect, pixels_per_point: f32) -> Result<Vec<u
 /// it after all.
 pub type Saved = Result<Option<PathBuf>, String>;
 
+/// What a file is, for the dialog that asks where to save it: its title,
+/// the name it is offered under, and its extension.
+pub struct Kind {
+    pub title: &'static str,
+    pub name: &'static str,
+    pub extension: &'static str,
+}
+
+pub const CAPTURE_CSV: Kind = Kind {
+    title: "Save the capture",
+    name: "capture",
+    extension: "csv",
+};
+pub const CAPTURE_PNG: Kind = Kind {
+    extension: "png",
+    ..CAPTURE_CSV
+};
+pub const TABLE: Kind = Kind {
+    title: "Save the arbitrary waveform",
+    name: "waveform",
+    extension: "csv",
+};
+
 /// Asks where to save `contents` and saves them. That takes the user a
 /// while, so it is done by a thread of its own: the result goes to `done`.
 pub fn save(
     contents: Vec<u8>,
-    extension: &'static str,
+    kind: Kind,
     directory: Option<PathBuf>,
     done: Sender<Saved>,
     ctx: egui::Context,
 ) {
+    let Kind {
+        title,
+        name,
+        extension,
+    } = kind;
     std::thread::spawn(move || {
         let mut dialog = rfd::FileDialog::new()
-            .set_title("Save the capture")
-            .set_file_name(format!("capture.{extension}"))
+            .set_title(title)
+            .set_file_name(format!("{name}.{extension}"))
             .add_filter(extension.to_uppercase(), &[extension]);
         if let Some(directory) = directory {
             dialog = dialog.set_directory(directory);
@@ -129,12 +160,113 @@ pub fn save(
     });
 }
 
+/// How opening a file ended: where it was and what it holds, `None` if
+/// the user did not want one after all.
+pub type Opened = Result<Option<(PathBuf, Vec<u8>)>, String>;
+
+/// Asks for a table of the arbitrary waveform to open and reads it, in a
+/// thread of its own as [`save`]: the result goes to `done`.
+pub fn open_table(directory: Option<PathBuf>, done: Sender<Opened>, ctx: egui::Context) {
+    std::thread::spawn(move || {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Open an arbitrary waveform")
+            .add_filter("CSV or text", &["csv", "txt"])
+            .add_filter("All files", &["*"]);
+        if let Some(directory) = directory {
+            dialog = dialog.set_directory(directory);
+        }
+        let opened = match dialog.pick_file() {
+            Some(path) => std::fs::read(&path)
+                .map(|bytes| Some((path.clone(), bytes)))
+                .map_err(|err| format!("{}: {}", path.display(), err)),
+            None => Ok(None),
+        };
+        let _ = done.send(opened);
+        ctx.request_repaint();
+    });
+}
+
+/// A table of the arbitrary waveform as a file: one code a line.
+pub fn table_csv(codes: &[u16]) -> String {
+    let mut text = String::from("# One period of an arbitrary waveform: codes from 0 to 4095\n");
+    for code in codes {
+        let _ = writeln!(text, "{code}");
+    }
+    text
+}
+
+/// A table of the arbitrary waveform from a file: whole numbers from 0 to
+/// 4095, as many as the device takes, apart by commas, semicolons, spaces
+/// or line ends. A line that begins with `#` is a comment.
+pub fn parse_table(text: &str) -> Result<Vec<u16>, String> {
+    let mut codes = Vec::new();
+    // Spreadsheets and editors on Windows put a byte order mark first, and
+    // some programs end lines with CR alone.
+    let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    for (number, line) in (1..).zip(text.split(['\n', '\r'])) {
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        let values = line
+            .split([',', ';', ' ', '\t'])
+            .filter(|value| !value.is_empty());
+        for value in values {
+            match value.trim().parse::<u16>() {
+                Ok(code) if code <= CODE_MAX => codes.push(code),
+                _ => {
+                    return Err(format!(
+                        "line {number}: `{value}` is not a whole number from 0 to {CODE_MAX}"
+                    ));
+                }
+            }
+        }
+    }
+    if !POINTS.contains(&codes.len()) {
+        return Err(format!(
+            "the file has {} values; a table has {} to {}",
+            codes.len(),
+            POINTS.start(),
+            POINTS.end()
+        ));
+    }
+    Ok(codes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::analysis::{MathOp, Volts, math};
     use crate::cfg::{Scale, TimeScale};
     use crate::screen::{decode_at, test_frame};
+
+    #[test]
+    fn tables() {
+        let codes = [0, 4095, 2048];
+        assert_eq!(parse_table(&table_csv(&codes)), Ok(codes.to_vec()));
+        assert_eq!(
+            parse_table("1, 2;3\r\n\t4 5\n# 9999\n"),
+            Ok(vec![1, 2, 3, 4, 5])
+        );
+        assert!(
+            parse_table("1,4096")
+                .unwrap_err()
+                .starts_with("line 1: `4096`")
+        );
+        assert!(
+            parse_table("1\n-2")
+                .unwrap_err()
+                .starts_with("line 2: `-2`")
+        );
+        assert!(parse_table("x,1").is_err());
+        assert_eq!(parse_table("\u{feff}1,2\r\n3"), Ok(vec![1, 2, 3]));
+        assert_eq!(parse_table("# 9\r1\r2\r"), Ok(vec![1, 2]));
+        assert!(parse_table("7").unwrap_err().contains("has 1 values"));
+        assert_eq!(
+            parse_table(&"1\n".repeat(1024)).map(|it| it.len()),
+            Ok(1024)
+        );
+        assert!(parse_table(&"1\n".repeat(1025)).is_err());
+    }
 
     #[test]
     fn csv_columns() {

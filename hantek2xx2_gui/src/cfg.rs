@@ -315,7 +315,8 @@ pub enum AwgType {
     Trap,
     /// The arbitrary waveform loaded over the remote control
     Arb,
-    /// The arbitrary waveforms that the stock firmware saved
+    /// The slots of the arbitrary waveforms: a saved table, or a built-in
+    /// shape
     Arb1,
     Arb2,
     Arb3,
@@ -334,10 +335,8 @@ impl AwgType {
         }
     }
 
-    /// The waveforms that can be chosen here: those of which the shape is
-    /// known. The arbitrary ones are shown when the device has one.
     pub fn my_iter() -> impl Iterator<Item = AwgType> {
-        Self::iter().filter(|waveform| !waveform.is_arbitrary())
+        Self::iter()
     }
 
     pub fn is_arbitrary(&self) -> bool {

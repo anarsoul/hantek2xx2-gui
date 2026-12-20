@@ -29,6 +29,9 @@ use crate::mcp::{Answer, Call, Content, Server};
 use crate::measure::{self, Value as Measured};
 use crate::screen::{MATH_CHANNEL, Trace};
 use crate::settings::{Action, AwgSettings, INTERLEAVE_KEY, NUM_CHANNELS};
+use hantek2xx2_lib::instrument::arbitrary::{self, CODE_MAX, SLOTS};
+
+use super::awg::Tables;
 use crate::state;
 
 /// What a client is told of the server when it connects.
@@ -107,6 +110,11 @@ enum Wait {
     Capture(u64),
     /// The device having told what its generator is set to.
     Generator,
+    /// The device having told its tables of the arbitrary waveform after
+    /// a change of them; the answer has the codes of one if it is to.
+    Arbitrary {
+        codes: Codes,
+    },
 }
 
 /// What a tool does with a call.
@@ -285,6 +293,7 @@ impl ScopeApp {
             "get_measurements" => self.remote_measurements().map(Reply::Now),
             "get_samples" => self.remote_samples(arguments).map(Reply::Now),
             "get_spectrum" => self.remote_spectrum(arguments).map(Reply::Now),
+            "arbitrary" => self.remote_arbitrary(arguments),
             other => Err(format!("Unknown tool `{other}`.")),
         }
     }
@@ -558,6 +567,16 @@ impl ScopeApp {
                 );
             }
             output = set_generator(&mut awg, value)?;
+            if awg.waveform == AwgType::Arb
+                && self.awg.waveform != AwgType::Arb
+                && !self.tables.has_loaded()
+            {
+                return Err(
+                    "waveform `arbitrary` needs a loaded table. Load one with the \
+                     `arbitrary` tool first, with action `load` or `recall`."
+                        .to_owned(),
+                );
+            }
         }
 
         // The square a device without a generator puts out instead, which
@@ -661,6 +680,10 @@ impl ScopeApp {
                         "The device has not reported its generator settings. It may have no \
                          generator. Call `get_state` to see its current function."
                     }
+                    Wait::Arbitrary { .. } => {
+                        "The change was sent, but the device has not reported its arbitrary \
+                         waveforms since. Call `arbitrary` with action `read` to see them."
+                    }
                     Wait::Capture(_) => {
                         "No capture yet: the device is slow at this time base, or, in \
                          trigger mode Normal, the signal has not crossed the trigger level."
@@ -728,6 +751,16 @@ impl ScopeApp {
                     })));
                 }
                 self.awg_applied.is_some()
+            }
+            // Of what failed the device tells only after it was read.
+            Wait::Arbitrary { codes } => {
+                if !self.tables.fresh {
+                    return None;
+                }
+                if let Some(fault) = &self.error {
+                    return Some(Err(fault.clone()));
+                }
+                return Some(Ok(text(&arbitrary_json(&self.tables, *codes))));
             }
             Wait::Capture(after) => {
                 // One that was asked for after all that was set.
@@ -841,6 +874,9 @@ impl ScopeApp {
         }
         if self.settings.function == DeviceFunction::AWG && self.awg_applied.is_some() {
             state["generator"] = generator_json(&self.awg, self.awg_output);
+            if self.tables.known() {
+                state["generator"]["arbitrary"] = arbitrary_json(&self.tables, Codes::None);
+            }
         }
         if self.has_generator == Some(false) && self.test_signal_applied.is_some() {
             state["test_signal"] = test_signal_json(&self.test_signal);
@@ -1176,10 +1212,6 @@ const WAVEFORMS: [(AwgType, &str); 9] = [
     (AwgType::Arb4, "arb4"),
 ];
 
-/// Those that can be set: an arbitrary one is only told, where the device
-/// has it selected.
-const SHAPES: &[(AwgType, &str)] = WAVEFORMS.split_at(4).0;
-
 /// The generator as it is set, and whether its output is on if the device
 /// has told.
 fn generator_json(awg: &AwgSettings, output: Option<bool>) -> Value {
@@ -1214,7 +1246,7 @@ fn set_generator(awg: &mut AwgSettings, value: &Value) -> Result<Option<bool>, S
     ];
     let map = object(value, "generator", &KEYS)?;
     if let Some(value) = map.get("waveform") {
-        awg.waveform = choice(value, "waveform", SHAPES)?;
+        awg.waveform = choice(value, "waveform", &WAVEFORMS)?;
     }
     let most = awg.waveform.max_frequency();
     if let Some(value) = map.get("frequency_hz") {
@@ -1262,6 +1294,131 @@ fn set_generator(awg: &mut AwgSettings, value: &Value) -> Result<Option<bool>, S
     map.get("output")
         .map(|value| boolean(value, "output"))
         .transpose()
+}
+
+/// Which table of the arbitrary waveform a reply tells the codes of.
+#[derive(Clone, Copy)]
+enum Codes {
+    None,
+    Loaded,
+    /// 1 to 4.
+    Slot(usize),
+}
+
+/// The points of the tables of the arbitrary waveform, and the codes of
+/// one.
+fn arbitrary_json(tables: &Tables, codes: Codes) -> Value {
+    let points = |table: Option<&[u16]>| table.map(<[u16]>::len);
+    let slots: Vec<Option<usize>> = (1..=SLOTS).map(|slot| points(tables.slot(slot))).collect();
+    let mut told = json!({
+        "loaded_points": points(tables.loaded()),
+        "slot_points": slots,
+    });
+    match codes {
+        Codes::None => {}
+        Codes::Loaded => told["codes"] = json!(tables.loaded()),
+        Codes::Slot(slot) => {
+            told["slot"] = json!(slot);
+            told["codes"] = json!(tables.slot(slot));
+        }
+    }
+    told
+}
+
+impl ScopeApp {
+    /// The tool `arbitrary`.
+    fn remote_arbitrary(&mut self, arguments: &Value) -> Result<Reply, String> {
+        let map = object(
+            arguments,
+            "arbitrary",
+            &["action", "codes", "slot", "timeout_s"],
+        )?;
+        if self.settings.function != DeviceFunction::AWG || !self.connected() {
+            return Err(
+                "The device is not in generator mode. First call `set` with only the \
+                 function `generator`."
+                    .to_owned(),
+            );
+        }
+        if !self.tables.known() {
+            return Err(
+                "The device has not reported its arbitrary waveforms yet. Retry in a \
+                 moment."
+                    .to_owned(),
+            );
+        }
+        let slot = || {
+            map.get("slot")
+                .and_then(Value::as_u64)
+                .filter(|slot| (1..=SLOTS as u64).contains(slot))
+                .map(|slot| slot as usize)
+                .ok_or_else(|| format!("slot must be a whole number from 1 to {SLOTS}."))
+        };
+        let action: Action = match map.get("action").and_then(Value::as_str) {
+            Some("read") => {
+                let codes = match map.get("slot") {
+                    None => Codes::Loaded,
+                    Some(_) => Codes::Slot(slot()?),
+                };
+                return Ok(Reply::Now(text(&arbitrary_json(&self.tables, codes))));
+            }
+            Some("load") => {
+                let codes = map
+                    .get("codes")
+                    .and_then(Value::as_array)
+                    .and_then(|codes| {
+                        codes
+                            .iter()
+                            .map(|code| {
+                                code.as_u64()
+                                    .filter(|&code| code <= u64::from(CODE_MAX))
+                                    .map(|code| code as u16)
+                            })
+                            .collect::<Option<Vec<u16>>>()
+                    })
+                    .filter(|codes| arbitrary::POINTS.contains(&codes.len()))
+                    .ok_or_else(|| {
+                        format!(
+                            "codes must be an array of {} to {} whole numbers from 0 to \
+                             {CODE_MAX}.",
+                            arbitrary::POINTS.start(),
+                            arbitrary::POINTS.end()
+                        )
+                    })?;
+                Box::new(move |d| d.set_arbitrary(&codes))
+            }
+            Some("save") => {
+                let slot = slot()?;
+                if !self.tables.has_loaded() {
+                    return Err("No table is loaded to save. Load one first.".to_owned());
+                }
+                Box::new(move |d| d.save_arbitrary(slot))
+            }
+            Some("recall") => {
+                let slot = slot()?;
+                if self.tables.slot(slot).is_some_and(<[u16]>::is_empty) {
+                    return Err(format!(
+                        "Slot {slot} holds no saved table: it plays its built-in shape, \
+                         which cannot be loaded."
+                    ));
+                }
+                Box::new(move |d| d.load_arbitrary(slot))
+            }
+            Some("clear") => {
+                let slot = slot()?;
+                Box::new(move |d| d.clear_arbitrary(slot))
+            }
+            _ => {
+                return Err("action must be one of: read, load, save, recall, clear.".to_owned());
+            }
+        };
+        let codes = match map.get("action").and_then(Value::as_str) {
+            Some("recall") => Codes::Loaded,
+            _ => Codes::None,
+        };
+        self.change_tables(action);
+        Ok(self.wait(Wait::Arbitrary { codes }))
+    }
 }
 
 fn test_signal_json(signal: &TestSignal) -> Value {
@@ -1452,11 +1609,14 @@ fn tools() -> Value {
                             `generator`: set it first, in a separate call. Values not given \
                             stay unchanged. Amplitude plus offset must stay within ±2.5 V; \
                             the amplitude is measured from the offset to the peak. \
-                            `output` turns the output on or off. If an arbitrary waveform \
-                            is selected on the device, `get_state` reports it as \
-                            `arbitrary` or `arb1` to `arb4`; these cannot be selected here.",
+                            `output` turns the output on or off. `arbitrary` plays the \
+                            loaded table, which the `arbitrary` tool loads; `arb1` to `arb4` \
+                            play the table saved in their slot, or a built-in shape if the \
+                            slot holds none. `get_state` tells under `arbitrary` the points \
+                            of the loaded table and of each slot, 0 for the built-in shape.",
                         "properties": {
-                            "waveform": {"enum": ["square", "ramp", "sine", "trapezoid"]},
+                            "waveform": {"enum": ["square", "ramp", "sine", "trapezoid",
+                                "arbitrary", "arb1", "arb2", "arb3", "arb4"]},
                             "frequency_hz": {"type": "integer", "description": "From 1 Hz \
                                 up to 10 MHz for square, 1 MHz for ramp, 5 MHz for \
                                 trapezoid, and 25 MHz for the other waveforms."},
@@ -1575,6 +1735,31 @@ fn tools() -> Value {
             },
         },
         {
+            "name": "arbitrary",
+            "description": "The tables of the arbitrary waveform of the generator, in \
+                generator mode. A table is one period of 2 to 1024 codes from 0 (the offset \
+                minus the amplitude) to 4095 (the offset plus the amplitude); the device \
+                plays 512 samples a period. `read` returns the loaded table. `load` loads \
+                `codes`; the waveform `arbitrary` plays it, and it is lost when the device \
+                is turned off. `save` saves the loaded table in `slot` 1 to 4, in the flash \
+                of the device: `arb1` to `arb4` then play it in place of the built-in shape. \
+                `recall` loads the table of a slot, in place of the loaded one, and returns \
+                it. `clear` erases the table of a slot. `read` with `slot` returns the table \
+                saved in it, empty for the built-in shape. Returns the points of the loaded \
+                table and of each slot once the device has reported them.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"enum": ["read", "load", "save", "recall", "clear"]},
+                    "codes": {"type": "array", "items": {"type": "integer"}},
+                    "slot": {"type": "integer", "description": "1 to 4."},
+                    "timeout_s": timeout,
+                },
+                "required": ["action"],
+                "additionalProperties": false,
+            },
+        },
+        {
             "name": "screenshot",
             "description": "A PNG image of the whole window or, with `area` set to \
                 `screen`, of the scope screen only.",
@@ -1597,7 +1782,7 @@ mod tests {
     fn tools_told() {
         let tools = tools();
         let tools = tools.as_array().unwrap();
-        assert_eq!(tools.len(), 11);
+        assert_eq!(tools.len(), 12);
         for tool in tools {
             assert!(tool["name"].is_string());
             assert!(
@@ -1636,15 +1821,14 @@ mod tests {
             json!({"waveform": "ramp", "frequency_hz": 2_000_000})
         ));
         assert!(fails(json!({"waveform": "saw"})));
-        assert!(fails(json!({"waveform": "arb1"})));
         assert!(fails(
             json!({"trapezoid_rise_percent": 60, "trapezoid_high_percent": 50})
         ));
         assert!(fails(json!({"duty": 10})));
         assert_eq!(set_generator(&mut awg, &json!({})), Ok(None));
 
-        // An arbitrary waveform chosen on the device is told, and kept.
-        awg.waveform = AwgType::Arb2;
+        // An arbitrary waveform is told, and kept.
+        set_generator(&mut awg, &json!({"waveform": "arb2"})).unwrap();
         assert_eq!(generator_json(&awg, None)["waveform"], "arb2");
         set_generator(&mut awg, &json!({"frequency_hz": 20_000_000})).unwrap();
         assert_eq!(awg.waveform, AwgType::Arb2);

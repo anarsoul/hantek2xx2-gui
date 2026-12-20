@@ -117,7 +117,8 @@ A cargo workspace of two crates, edition 2024, all of the same version.
   toolbar, keys, status bar and the screen with its views. Below it, in
   `app/`, parts of `ScopeApp` that see its fields: `controls.rs`, the
   panel of the controls; `readout.rs`, the table of the measurements;
-  `spectrum.rs`, the view of the spectrum; `awg.rs`, the `Generator` tab;
+  `spectrum.rs`, the view of the spectrum; `awg.rs`, the `Generator` tab
+  and the tables of the arbitrary waveform;
   `dmm.rs`, the reading of the multimeter; `connect.rs`, `Connect` and
   the menu of what to connect to; `wheel.rs`, the wheel of the
   mouse; `presets.rs`, the menu of the presets and what it does;
@@ -129,7 +130,8 @@ A cargo workspace of two crates, edition 2024, all of the same version.
   was at each level.
 - `format.rs`: values as they are told, with their units.
 - `measure.rs`: measurements from the samples. `analysis.rs`: math trace
-  and spectrum. `export.rs`: CSV and PNG. `state.rs`: what is remembered
+  and spectrum. `export.rs`: CSV and PNG, and the files of the tables of
+  the arbitrary waveform. `state.rs`: what is remembered
   between runs, in `hantek2xx2-gui/gui.conf` of the user's configuration
   folder, and the presets, files in `presets` next to it.
 - `mcp.rs`: the MCP server, HTTP on 127.0.0.1 with JSON, which knows
@@ -184,6 +186,12 @@ of the protocol of Hantek's firmware is left in the library.
   them, also while it captures and while it would wait otherwise. A
   failed read is no reason to change what the device is set to.
   `Lossy` in the tests of `device.rs` loses a reply for them.
+- With the settings of the generator the worker reads the tables of the
+  arbitrary waveform, the loaded one and those of the slots, the first
+  time and after `Command::ApplyTables` only: the keys of the device
+  cannot change them, and they are up to 10 KB. The GUI draws the
+  built-in shape of a slot by the formulas of the firmware
+  (`instrument::arbitrary`).
 
 ## OpenOSC
 

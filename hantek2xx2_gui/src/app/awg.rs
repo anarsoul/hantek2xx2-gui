@@ -1,13 +1,19 @@
-//! The `Generator` tab: its controls, and the picture of what they make.
+//! The `Generator` tab: its controls, the tables of the arbitrary
+//! waveform, and the picture of what they make.
+
+use std::path::PathBuf;
 
 use crate::cfg::AwgType;
 use crate::settings::AWG_MAX_LEVEL;
 use eframe::egui;
+use hantek2xx2_lib::instrument::arbitrary::{self, SAMPLES, SLOTS};
 
-use crate::device::Command;
+use crate::device::{Arbitrary, Command};
+use crate::export::{self, Opened};
 use crate::format::{format_si, format_volts};
 use crate::screen;
 use crate::screen::Waveform;
+use crate::settings::Action;
 
 use super::{ERROR_COLOR, IDLE_COLOR, Link, OK_COLOR, ScopeApp, frequency_control, grid, section};
 
@@ -22,6 +28,82 @@ fn awg_type_label(waveform: &AwgType) -> &'static str {
         AwgType::Arb2 => "Arb 2",
         AwgType::Arb3 => "Arb 3",
         AwgType::Arb4 => "Arb 4",
+    }
+}
+
+/// What is known here of the tables of the arbitrary waveform.
+#[derive(Default)]
+pub(super) struct Tables {
+    /// As the device told them; `None` until it did.
+    read: Option<Arbitrary>,
+    /// The device has told them since the last change was sent.
+    pub(super) fresh: bool,
+    /// How many changes were sent when the last one of the tables was:
+    /// what was read after fewer has the tables of before it.
+    sent: crate::device::Applied,
+}
+
+impl Tables {
+    /// Takes over what the device told after `applied` changes, unless a
+    /// change of the tables was sent since. Other changes sent since do
+    /// not matter: they leave the tables alone, and the worker does not
+    /// read the tables again after them.
+    pub(super) fn take(&mut self, read: Arbitrary, applied: crate::device::Applied) {
+        if self.read.is_none() || applied >= self.sent {
+            self.read = Some(read);
+            self.fresh = true;
+        }
+    }
+
+    /// Whether the device has told them.
+    pub(super) fn known(&self) -> bool {
+        self.read.is_some()
+    }
+
+    /// The loaded table, empty if there is none.
+    pub(super) fn loaded(&self) -> Option<&[u16]> {
+        self.read.as_ref().map(|read| read.loaded.as_slice())
+    }
+
+    /// The table saved in a slot, 1 to 4, empty if there is none.
+    pub(super) fn slot(&self, slot: usize) -> Option<&[u16]> {
+        self.read
+            .as_ref()
+            .map(|read| read.slots[slot - 1].as_slice())
+    }
+
+    /// Whether a table is loaded.
+    pub(super) fn has_loaded(&self) -> bool {
+        self.loaded().is_some_and(|table| !table.is_empty())
+    }
+
+    /// Before a change of the tables is sent, as change number `applies`.
+    pub(super) fn sending(&mut self, applies: crate::device::Applied) {
+        self.fresh = false;
+        self.sent = applies;
+    }
+
+    /// The period of an arbitrary waveform as the device plays it, levels
+    /// from -1 to 1, or why it is not known here.
+    pub(super) fn shape(&self, waveform: &AwgType) -> Result<Vec<f64>, &'static str> {
+        let table = match waveform.waveform().slot() {
+            None => self.loaded(),
+            Some(slot) => self.slot(slot),
+        };
+        match (table, waveform.waveform().slot()) {
+            (None, _) => Err("The device has not reported its arbitrary waveforms yet."),
+            (Some([]), None) => Err("No arbitrary waveform is loaded. Open a file to load one."),
+            (Some([]), Some(slot)) => Ok(arbitrary::builtin_shape(slot).unwrap_or_default()),
+            (Some(table), _) => Ok(arbitrary::table_shape(table)),
+        }
+    }
+}
+
+/// What a slot of the arbitrary waveform holds.
+fn slot_text(points: usize) -> String {
+    match points {
+        0 => "Built-in".to_owned(),
+        points => format!("Saved, {points} points"),
     }
 }
 
@@ -53,6 +135,7 @@ impl ScopeApp {
         });
 
         let awg = &mut self.awg;
+        let tables = &self.tables;
         section(ui, "Waveform", None, |ui| {
             ui.add_enabled_ui(known, |ui| {
                 grid(ui, "awg", |ui| {
@@ -63,7 +146,15 @@ impl ScopeApp {
                         .show_ui(ui, |ui| {
                             for option in AwgType::my_iter() {
                                 let text = awg_type_label(&option);
-                                ui.selectable_value(&mut awg.waveform, option, text);
+                                // It plays nothing without a table.
+                                let can = option != AwgType::Arb || tables.has_loaded();
+                                ui.add_enabled_ui(can, |ui| {
+                                    ui.selectable_value(&mut awg.waveform, option, text)
+                                        .on_disabled_hover_text(
+                                            "Load an arbitrary waveform first: Open, or Recall \
+                                             of a slot.",
+                                        );
+                                });
                             }
                         });
                     ui.end_row();
@@ -149,6 +240,162 @@ impl ScopeApp {
         if let Some(on) = output {
             self.set_awg_output(on);
         }
+
+        self.arbitrary_controls(ui, known && self.tables.known());
+    }
+
+    /// The loaded table of the arbitrary waveform and the slots of the
+    /// device that keep tables.
+    fn arbitrary_controls(&mut self, ui: &mut egui::Ui, known: bool) {
+        enum Do {
+            Open,
+            SaveFile,
+            Save(usize),
+            Recall(usize),
+            Clear(usize),
+        }
+        let mut what = None;
+        let tables = &self.tables;
+        let busy = self.saving || self.opening;
+        section(ui, "Arbitrary waveform", None, |ui| {
+            ui.add_enabled_ui(known, |ui| {
+                grid(ui, "arbitrary", |ui| {
+                    ui.label("Loaded");
+                    ui.label(match tables.loaded() {
+                        Some([]) => "None".to_owned(),
+                        Some(table) => format!("{} points", table.len()),
+                        None => String::new(),
+                    });
+                    ui.end_row();
+
+                    ui.label("");
+                    ui.horizontal(|ui| {
+                        let open = ui.add_enabled(!busy, egui::Button::new("Open…"));
+                        if open
+                            .on_hover_text(
+                                "Load a table from a file into Arbitrary: 2 to 1024 codes \
+                                 from 0 to 4095, separated by commas or line breaks. 0 is the \
+                                 offset less the amplitude, 4095 the offset plus the amplitude.",
+                            )
+                            .clicked()
+                        {
+                            what = Some(Do::Open);
+                        }
+                        let save = ui.add_enabled(
+                            !busy && tables.has_loaded(),
+                            egui::Button::new("Save as…"),
+                        );
+                        if save
+                            .on_hover_text("Save the loaded table to a file.")
+                            .clicked()
+                        {
+                            what = Some(Do::SaveFile);
+                        }
+                    });
+                    ui.end_row();
+
+                    for slot in 1..=SLOTS {
+                        let points = tables.slot(slot).map_or(0, <[u16]>::len);
+                        ui.label(format!("Arb {slot}"));
+                        ui.label(slot_text(points));
+                        ui.end_row();
+                        ui.label("");
+                        ui.horizontal(|ui| {
+                            let save = ui
+                                .add_enabled(tables.has_loaded(), egui::Button::new("Save"))
+                                .on_hover_text(format!(
+                                    "Save the loaded table in slot {slot}, in place of what \
+                                     it holds. Arb {slot} then plays it, also after the device \
+                                     is turned off."
+                                ));
+                            if save.clicked() {
+                                what = Some(Do::Save(slot));
+                            }
+                            let recall = ui
+                                .add_enabled(points > 0, egui::Button::new("Recall"))
+                                .on_hover_text(format!(
+                                    "Load the table of slot {slot} into Arbitrary, in place of \
+                                     the loaded one."
+                                ));
+                            if recall.clicked() {
+                                what = Some(Do::Recall(slot));
+                            }
+                            let clear = ui
+                                .add_enabled(points > 0, egui::Button::new("Clear"))
+                                .on_hover_text(format!(
+                                    "Erase the table of slot {slot}: Arb {slot} plays its \
+                                     built-in shape again."
+                                ));
+                            if clear.clicked() {
+                                what = Some(Do::Clear(slot));
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            ui.weak(
+                "The loaded table is lost when the device is turned off; the slots keep \
+                 theirs.",
+            );
+        });
+
+        let action: Action = match what {
+            None => return,
+            Some(Do::Open) => {
+                self.opening = true;
+                export::open_table(
+                    self.export_dir.clone(),
+                    self.table_files.0.clone(),
+                    ui.ctx().clone(),
+                );
+                return;
+            }
+            Some(Do::SaveFile) => {
+                if let Some(table) = self.tables.loaded() {
+                    let text = export::table_csv(table);
+                    self.save(ui.ctx(), text.into_bytes(), export::TABLE);
+                }
+                return;
+            }
+            Some(Do::Save(slot)) => Box::new(move |d| d.save_arbitrary(slot)),
+            Some(Do::Recall(slot)) => Box::new(move |d| d.load_arbitrary(slot)),
+            Some(Do::Clear(slot)) => Box::new(move |d| d.clear_arbitrary(slot)),
+        };
+        self.change_tables(action);
+    }
+
+    /// Sends what changes the tables of the arbitrary waveform: they are
+    /// read again after it.
+    pub(super) fn change_tables(&mut self, action: Action) {
+        self.tables.sending(self.device.applies() + 1);
+        self.device.send(Command::ApplyTables(vec![action]));
+    }
+
+    /// Loads a table into the arbitrary waveform.
+    pub(super) fn load_table(&mut self, codes: Vec<u16>) {
+        self.change_tables(Box::new(move |d| d.set_arbitrary(&codes)));
+    }
+
+    /// Takes a file of a table that was opened.
+    pub(super) fn handle_table_files(&mut self) {
+        while let Ok(opened) = self.table_files.1.try_recv() {
+            self.opening = false;
+            match opened_table(opened) {
+                Ok(None) => {}
+                Ok(Some((path, codes))) => {
+                    self.export_dir = path.parent().map(PathBuf::from);
+                    if self.connected() {
+                        self.load_table(codes);
+                        self.notice = Some(format!("Loaded {}", path.display()));
+                    }
+                }
+                Err(message) => {
+                    self.error = Some(format!("could not open the file: {message}"));
+                }
+            }
+        }
     }
 
     /// Turns the output of the generator on or off.
@@ -161,6 +408,23 @@ impl ScopeApp {
     /// What the generator is set to put out.
     pub(super) fn awg_view(&mut self, ui: &mut egui::Ui) {
         let awg = &self.awg;
+        // That of an arbitrary waveform is known by its table.
+        let samples = awg
+            .waveform
+            .is_arbitrary()
+            .then(|| self.tables.shape(&awg.waveform));
+        let unknown = match &samples {
+            Some(Err(why)) => why,
+            _ => "",
+        };
+        let shape = |phase: f32| match &samples {
+            None => awg.shape(phase),
+            Some(Ok(samples)) => {
+                let at = ((phase * SAMPLES as f32) as usize).min(samples.len() - 1);
+                Some(samples[at] as f32)
+            }
+            Some(Err(_)) => None,
+        };
         let period = 1.0 / awg.frequency_hz.max(1) as f64;
         let caption = format!(
             "{}    {}    {} … {}",
@@ -184,17 +448,61 @@ impl ScopeApp {
             ui,
             ui.available_size(),
             &Waveform {
-                shape: &|phase| awg.shape(phase),
+                shape: &shape,
                 amplitude: awg.amplitude_v,
                 offset: awg.offset_v,
                 limit: AWG_MAX_LEVEL,
                 times: &times,
-                unknown: "This waveform is stored on the device; its shape is not known here.",
-
+                unknown,
                 caption: &caption,
                 state,
                 state_color,
             },
         );
+    }
+}
+
+/// A table from a file that was opened.
+fn opened_table(opened: Opened) -> Result<Option<(PathBuf, Vec<u16>)>, String> {
+    let Some((path, bytes)) = opened? else {
+        return Ok(None);
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let codes = export::parse_table(&text).map_err(|e| format!("{}: {}", path.display(), e))?;
+    Ok(Some((path, codes)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tables() {
+        let mut tables = Tables::default();
+        assert!(tables.shape(&AwgType::Arb1).is_err());
+        assert!(tables.shape(&AwgType::Arb).is_err());
+        let mut slots: [Vec<u16>; SLOTS] = Default::default();
+        slots[1] = vec![0, 4095, 0];
+        let read = Arbitrary {
+            loaded: vec![],
+            slots,
+        };
+        tables.take(read.clone(), 0);
+        assert!(tables.fresh && tables.known() && !tables.has_loaded());
+        assert!(tables.shape(&AwgType::Arb).is_err());
+        // Built-in where nothing is saved.
+        let builtin = |slot| Ok(arbitrary::builtin_shape(slot).unwrap());
+        assert_eq!(tables.shape(&AwgType::Arb1), builtin(1));
+        assert_eq!(tables.shape(&AwgType::Arb4), builtin(4));
+        let shape = tables.shape(&AwgType::Arb2).unwrap();
+        assert_eq!((shape[0], shape[200], shape[400]), (-1.0, 1.0, -1.0));
+        tables.sending(3);
+        assert!(!tables.fresh);
+        // Read before the change was made.
+        tables.take(read.clone(), 2);
+        assert!(!tables.fresh);
+        // Read after it, and after a change of something else.
+        tables.take(read, 4);
+        assert!(tables.fresh);
     }
 }

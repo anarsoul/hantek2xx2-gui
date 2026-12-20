@@ -575,14 +575,34 @@ produce, computed the way the device computes it: it is not a measurement.
 `Off`.
 
 The waveforms are `Square`, `Ramp`, `Sine` and `Trapezoid`, up to 10 MHz,
-1 MHz, 25 MHz and 5 MHz. An arbitrary waveform selected with the device's
-keys, `Arbitrary` or `Arb 1` to `Arb 4`, is shown under `Shape`, up to
-25 MHz, and is kept while the other settings are changed. It cannot be
-selected in the program, and the picture does not show its shape. The
-output stays within ±2.5 V: the amplitude
+1 MHz, 25 MHz and 5 MHz, and the arbitrary waveforms `Arbitrary` and
+`Arb 1` to `Arb 4`, up to 25 MHz. The output stays within ±2.5 V: the amplitude
 and the offset together cannot exceed it. The output keeps its state when
 the device is switched to another function, so the scope can measure the
 generator's signal.
+
+### Arbitrary waveforms
+
+An arbitrary waveform is a table of one period: 2 to 1024 codes from 0,
+the offset less the amplitude, to 4095, the offset plus the amplitude. The
+device plays 512 samples a period, each code for 512 / points samples, and
+the frequency is that of the whole table.
+
+`Arbitrary` plays the loaded table, which `Loaded` shows the points of.
+`Open…` loads one from a file: CSV or text, with the codes separated by
+commas, semicolons, spaces or line breaks, and comments in lines that
+begin with `#`. `Save as…` saves the loaded table to such a file, one code
+a line. The device loses the loaded table when it is turned off.
+
+`Arb 1` to `Arb 4` play the table saved in their slot of the device's
+flash, which it keeps when it is turned off, or a built-in shape if the
+slot holds none: steps up, steps down, a decaying sine and pulses. For each
+slot, `Save` saves the loaded table in it, `Recall` loads its table into
+`Arbitrary`, in place of the loaded one, and `Clear` erases its table.
+
+The picture shows the table that plays, or the built-in shape.
+
+The slots need firmware from `c8c6c2e` on.
 
 The `Generator` tab has been tested with the virtual device only, not with
 a 2D42 or 2D72. If you have one of these models, please report whether it
@@ -644,6 +664,7 @@ window answers nothing.
 | `get_samples` | The samples as CSV, decimated |
 | `get_spectrum` | The highest peaks of a channel's spectrum |
 | `preset` | List, load, save and delete presets |
+| `arbitrary` | Read or load the table of the arbitrary waveform, and save, recall or clear the slots of the device |
 | `screenshot` | A picture of the window or of the screen |
 
 Settings have the names and values they have in a preset file: `ch1_scale`
