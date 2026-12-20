@@ -44,7 +44,14 @@ impl ScopeApp {
 
     pub(super) fn toggle_hold(&mut self) {
         let hold = self.dmm_reading.as_ref().is_some_and(|it| it.hold);
-        self.change_dmm(Box::new(move |d| d.set_dmm_hold(!hold)));
+        self.set_hold(!hold);
+    }
+
+    /// Holds the reading or releases it. The next reading tells it: the
+    /// device does not keep the hold when its function changes, so it is
+    /// not kept here.
+    pub(super) fn set_hold(&mut self, hold: bool) {
+        self.change_dmm(Box::new(move |d| d.set_dmm_hold(hold)));
     }
 
     /// Whether there is a reading to take as the reference, or one taken.
@@ -85,7 +92,7 @@ impl ScopeApp {
                     "Hold the reading. Readings that arrive while it is held are not \
                      counted in the statistics. Key: H",
                 )
-                .on_disabled_hover_text("No reading. Press Run to read the multimeter.")
+                .on_disabled_hover_text("No reading has arrived yet.")
                 .clicked()
             {
                 self.toggle_hold();
@@ -99,9 +106,7 @@ impl ScopeApp {
                     "Take the present reading as the reference and show the difference \
                      from it. Restarts the statistics. Key: R",
                 )
-                .on_disabled_hover_text(
-                    "Needs a reading within the range. Press Run to read the multimeter.",
-                )
+                .on_disabled_hover_text("Needs a reading within the range.")
                 .clicked()
             {
                 self.toggle_relative();

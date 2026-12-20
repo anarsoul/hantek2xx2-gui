@@ -326,6 +326,14 @@ impl ScopeApp {
             .and_then(Value::as_str)
             .ok_or("mode must be one of: run, stop, single, auto.")?;
         if mode == "stop" {
+            if self.connected() && self.settings.function == DeviceFunction::DMM && !self.can_hold()
+            {
+                return Err(
+                    "No reading has arrived yet to hold. Call `get_state` to see the next \
+                     one."
+                        .to_owned(),
+                );
+            }
             self.stop();
             self.sync();
             return Ok(Reply::Now(text(&self.state_json())));
@@ -339,12 +347,19 @@ impl ScopeApp {
         match mode {
             "run" => {
                 if !self.can_acquire() {
-                    return Err(
-                        "Cannot capture: no channel is enabled, or the device is in \
-                         generator mode. Enable a channel with `set`, or set the function \
-                         `scope` or `multimeter`."
-                            .to_owned(),
-                    );
+                    return Err(match self.settings.function {
+                        DeviceFunction::Scope => {
+                            "Cannot capture: no channel is enabled. Enable a channel with \
+                             `set`."
+                        }
+                        // Never refused: see `can_acquire`.
+                        DeviceFunction::DMM => "The multimeter cannot be read now.",
+                        DeviceFunction::AWG => {
+                            "The device has not reported its generator settings yet. Call \
+                             `get_state` to see them."
+                        }
+                    }
+                    .to_owned());
                 }
                 self.run();
                 self.sync();
@@ -524,9 +539,8 @@ impl ScopeApp {
             let reading = self.dmm_reading.as_ref();
             let Some(reading) = reading.filter(|_| function.is_none() && dmm_mode.is_none()) else {
                 return Err(
-                    "multimeter needs a reading in the present mode. Call `acquire` with \
-                     mode `run` first, and set the function and `multimeter_mode` in a \
-                     separate call."
+                    "multimeter needs a reading in the present mode. Set the function and \
+                     `multimeter_mode` in a separate call first."
                         .to_owned(),
                 );
             };
@@ -748,10 +762,12 @@ impl ScopeApp {
             Wait::Single => self.mode != AcquireMode::Single,
             Wait::Auto => !self.auto_setting,
             Wait::Multimeter => {
-                if self.dmm_reading.is_none() && self.mode == AcquireMode::Stop {
+                // It is read while the device is the multimeter.
+                if self.settings.function != DeviceFunction::DMM {
                     let fault = self.error.clone();
                     return Some(Err(fault.unwrap_or_else(|| {
-                        "Reading the multimeter stopped before a reading arrived.".to_owned()
+                        "The device left the multimeter function before a reading arrived."
+                            .to_owned()
                     })));
                 }
                 // The one there was is told with the new relative mode until
@@ -816,12 +832,17 @@ impl ScopeApp {
         let mut state = json!({
             "program": format!("hantek2xx2-gui {VERSION}"),
             "connected": self.connected(),
-            // Stopped with the `Run/Stop` key of the device as well.
+            // Stopped with the `Run/Stop` key of the device as well. With
+            // the multimeter whether the reading is not held, with the
+            // generator whether the output is on.
             "acquiring": match self.mode {
-                _ if self.halted => "stop",
-                AcquireMode::Stop => "stop",
-                AcquireMode::Run => "run",
-                AcquireMode::Single => "single",
+                AcquireMode::Single
+                    if !self.halted && self.settings.function == DeviceFunction::Scope =>
+                {
+                    "single"
+                }
+                _ if self.running() => "run",
+                _ => "stop",
             },
             "captures": self.captures,
         });
@@ -1620,8 +1641,7 @@ fn tools() -> Value {
                     },
                     "multimeter": {
                         "type": "object",
-                        "description": "Needs a reading: call `acquire` with mode `run` \
-                            first. `hold` holds the reading. `relative` takes the present \
+                        "description": "Needs a reading. `hold` holds the reading. `relative` takes the present \
                             reading as the reference and shows the difference from it, and \
                             restarts the statistics. `reset_statistics` restarts the \
                             statistics that `get_state` shows: the count, minimum, maximum \
@@ -1695,8 +1715,11 @@ fn tools() -> Value {
                 the scope, as its Run/Stop key does; `single` \
                 takes one capture, stops the scope and returns when the capture arrives; `auto` lets the device choose \
                 settings for the signal, like its Auto key, and returns when it is done \
-                (only while capturing is stopped). With the function `multimeter`, `run` \
-                reads the multimeter. While capturing, the device's keys and screen are \
+                (only while capturing is stopped). In the other functions `run` and `stop` \
+                do what the Run/Stop key does there: with the function `multimeter`, \
+                which is read all the time, `stop` holds the reading and `run` releases \
+                it; with the function `generator`, `run` turns the output on and `stop` \
+                turns it off. While capturing, the device's keys and screen are \
                 off, unless `remote_mode` of `set` is false. While the scope is stopped, \
                 they are usable: capturing starts again when the scope is started with \
                 its Run/Stop key, and stops when it is stopped with it without \

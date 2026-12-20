@@ -198,6 +198,16 @@ of the protocol of Hantek's firmware is left in the library.
   `Stop` in the window does what the key does: `Command::Halt` stops
   the scope, and the window stays in `Run`, following it. So it is
   after a single capture, `Event::SingleTaken`.
+- `Run` and `Stop` are what the `Run/Stop` key of the device is in each
+  function, `ScopeApp::running`, `run` and `stop`. With the multimeter
+  they are its hold, which the reading tells and the window does not
+  keep: the device drops it when its function changes. With the
+  generator they are its output, as the device told it. The window's
+  mode is of the scope alone. In another function `ScopeApp::sync` sends
+  `Command::Acquire` with `Stop`, for the scope stands still there, and
+  `Command::Dmm` for as long as the device is the multimeter. Back at
+  the scope, a mode of `Run` sends `Command::Follow`, as after
+  connecting, after `Command::Dmm`, which ends the remote mode.
 - After connecting the window goes to `Run` by itself, unless the
   trigger mode is `Single`, and sends `Command::Follow` in place of
   `Command::Acquire`: that does not start a scope that is stopped. The

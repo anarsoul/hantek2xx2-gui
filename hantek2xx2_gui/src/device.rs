@@ -226,7 +226,8 @@ pub enum Command {
     /// 10 KB.
     ApplyTables(Vec<Action>),
     Acquire(AcquireMode),
-    /// Keep reading the multimeter, with the device locked, or stop that.
+    /// Keep reading the multimeter, or stop that. The device keeps its
+    /// keys and its screen: the remote mode is of the scope.
     Dmm(bool),
     /// Read the function and the settings back from the device.
     Sync,

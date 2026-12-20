@@ -147,9 +147,18 @@ the Hantek models. With OpenOSC these things differ:
 ## Capturing
 
 `Run` and `Stop` start and stop the scope, as its `Run/Stop` key does.
-While the scope is running, the program captures continuously. With the
-device in the multimeter function, `Run` reads the multimeter instead, see
-[Multimeter](#multimeter).
+While the scope is running, the program captures continuously.
+
+In the other functions, `Run` and `Stop` also do what the device's
+`Run/Stop` key does there. With the multimeter, `Stop` holds the reading
+and `Run` releases it, see [Multimeter](#multimeter). With the generator,
+`Run` turns the output on and `Stop` turns it off, see
+[Generator](#generator).
+
+When `Scope` is selected again, the program follows the scope as it does
+after `Connect`: it captures if the scope is running, and shows `STOP` if
+the scope was stopped. A single capture that has not arrived when another
+function is selected is cancelled.
 
 The program follows the scope from `Connect` on. It starts capturing by
 itself if the scope is running, unless the trigger mode is `Single`. If
@@ -215,14 +224,16 @@ while capturing is stopped.
 
 With the device in the `Multimeter` function, the row at the top chooses
 what it measures: `AC A`, `DC A`, `AC mA`, `DC mA`, `DC mV`, `DC V`,
-`AC V`, `Capacitance`, `Resistance`, `Continuity` or `Diode`. `Run` reads
-the multimeter. The reading is shown as the device's screen shows it, four
+`AC V`, `Capacitance`, `Resistance`, `Continuity` or `Diode`. The program
+reads the multimeter as long as this function is selected. The reading is shown as the device's screen shows it, four
 digits with the unit (five with OpenOSC), with its minimum, maximum and average below. The
 device keeps these statistics: it counts each reading within the range once,
 and starts them when a measurement is chosen. `Reset` restarts them.
 
-`Hold` holds the reading, as the device's `Run/Stop` key does. Readings
-that arrive while it is held are not counted. `Relative` takes the present
+`Hold` holds the reading, as the device's `Run/Stop` key does, and so do
+`Stop` and `Run` in the toolbar. Readings that arrive while it is held are
+not counted. The device releases the hold when another function is
+selected. `Relative` takes the present
 reading as the reference, shows the difference from it and restarts the
 statistics; press it again to show the readings themselves. Choosing
 another measurement ends both.
@@ -236,7 +247,7 @@ These work whenever no text is being typed. On macOS, `Ctrl` is `Cmd`.
 
 | Key | Action |
 | --- | --- |
-| `Space` | Run / Stop |
+| `Space` | Run / Stop; with the multimeter, hold the reading; with the generator, output on or off |
 | `S` | Single |
 | `A` | Auto |
 | `←` `→` | Slower / faster time base |
@@ -594,7 +605,9 @@ device's own keys allow. The amplitude is the peak value: 1 V means a
 signal from -1 V to 1 V. The picture shows the waveform the settings
 produce, computed the way the device computes it: it is not a measurement.
 `Output` shows whether the device's output is on, and turns it `On` or
-`Off`.
+`Off`. `Run` and `Stop` in the toolbar do the same, as the device's
+`Run/Stop` key does. The output keeps its state when another function is
+selected, so the scope can measure the generator's signal.
 
 The waveforms are `Square`, `Ramp`, `Sine` and `Trapezoid`, up to 10 MHz,
 1 MHz, 25 MHz and 5 MHz, and the arbitrary waveforms `Arbitrary` and

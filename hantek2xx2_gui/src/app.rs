@@ -315,8 +315,9 @@ pub struct ScopeApp {
     dmm_mode_pending: bool,
     /// Whether the device was told to keep reading the multimeter.
     sent_dmm_read: Option<bool>,
-    /// The function `mode` was chosen for: a change of function stops.
-    run_function: DeviceFunction,
+    /// The function that `sync` saw last: `mode` is of the scope, which
+    /// is followed anew when it is turned back to.
+    function_was: DeviceFunction,
     /// Whether the window had the focus and the pointer in the last frame.
     attention: (bool, bool),
     dmm_mode_changed: Instant,
@@ -494,7 +495,7 @@ impl ScopeApp {
             dmm_mode: DmmMode::DcV,
             dmm_mode_pending: false,
             sent_dmm_read: None,
-            run_function: DeviceFunction::Scope,
+            function_was: DeviceFunction::Scope,
             attention: (false, false),
             dmm_mode_changed: Instant::now(),
             dmm_reading: None,
@@ -590,7 +591,7 @@ impl ScopeApp {
                         && self.settings.trigger_mode != TriggerMode::Single
                     {
                         self.mode = AcquireMode::Run;
-                        self.run_function = DeviceFunction::Scope;
+                        self.function_was = DeviceFunction::Scope;
                         self.sent_acquire = Some(AcquireMode::Run);
                         // As it was read on connecting: the worker tells
                         // what it is a moment later.
@@ -840,14 +841,35 @@ impl ScopeApp {
             self.test_signal_applied = Some(signal);
         }
 
-        // Run is for the function it was pressed in.
-        if self.settings.function != self.run_function {
-            self.run_function = self.settings.function.clone();
-            self.mode = AcquireMode::Stop;
-        }
+        // Run and Stop are what the `Run/Stop` key of the device is in
+        // each function: of the scope, the hold of the multimeter, the
+        // output of the generator. `mode` is of the scope alone, and kept
+        // while the device is something else.
+        let scope = self.settings.function == DeviceFunction::Scope;
         let dmm = self.settings.function == DeviceFunction::DMM;
-        // Of the capture it was stopped in.
-        if dmm || self.mode == AcquireMode::Stop {
+        let mut follow = false;
+        if self.settings.function != self.function_was {
+            // A single capture that was waited for is given up.
+            if self.function_was == DeviceFunction::Scope && self.mode == AcquireMode::Single {
+                self.mode = AcquireMode::Stop;
+            }
+            self.function_was = self.settings.function.clone();
+            // Back to the scope: it is followed as after connecting. One
+            // that runs is captured from, one that was stopped with its
+            // key is left so, and none is started for its single capture.
+            if scope && self.mode == AcquireMode::Run {
+                if self.settings.trigger_mode == TriggerMode::Single {
+                    self.mode = AcquireMode::Stop;
+                } else {
+                    self.sent_acquire = Some(AcquireMode::Run);
+                    follow = true;
+                }
+            }
+        }
+        // Of the capture it was stopped in. Kept while the device is
+        // something else: the scope is still stopped when it is turned
+        // back to, until the worker tells otherwise.
+        if self.mode == AcquireMode::Stop {
             self.halted = false;
         }
 
@@ -860,12 +882,19 @@ impl ScopeApp {
             self.dmm_mode_changed = Instant::now();
             self.dmm_stats = None;
         }
-        let dmm_read = dmm && self.mode == AcquireMode::Run;
+        // The multimeter is read while the device is it: that takes
+        // neither its keys nor its screen.
+        let dmm_read = dmm;
         if self.sent_dmm_read != Some(dmm_read) {
             self.device.send(Command::Dmm(dmm_read));
             self.sent_dmm_read = Some(dmm_read);
             self.dmm_stats = None;
             self.dmm_reading = None;
+        }
+        // After the multimeter is no longer read: the worker ends the
+        // remote mode with that, which capturing begins.
+        if follow {
+            self.device.send(Command::Follow);
         }
 
         // With the trigger mode Single the device stops after a capture, but
@@ -873,7 +902,9 @@ impl ScopeApp {
         // go on and on. It is to end after the one capture then.
         let single = self.settings.trigger_mode == TriggerMode::Single;
         let acquire = match self.mode {
-            _ if dmm => AcquireMode::Stop,
+            // The scope stands still in the other functions: there is no
+            // capture to ask for.
+            _ if !scope => AcquireMode::Stop,
             AcquireMode::Run if single => AcquireMode::Single,
             mode => mode,
         };
@@ -929,12 +960,23 @@ impl ScopeApp {
 
             ui.separator();
 
-            // Run captures with the scope and reads the multimeter.
             let scope = self.settings.function == DeviceFunction::Scope;
             // Also while a single capture is waited for: it can take
             // minutes at the slow time bases.
             let running = self.running();
             let label = if running { "Stop" } else { "Run" };
+            // What the `Run/Stop` key of the device does in the function.
+            let hint = match self.settings.function {
+                DeviceFunction::Scope => "Start or stop continuous capture. Key: Space",
+                DeviceFunction::DMM => {
+                    "Hold or release the reading, as the device's Run/Stop key does. \
+                     Key: Space"
+                }
+                DeviceFunction::AWG => {
+                    "Turn the generator's output on or off, as the device's Run/Stop key \
+                     does. Key: Space"
+                }
+            };
             if ui
                 .add_enabled(
                     self.can_acquire(),
@@ -942,7 +984,7 @@ impl ScopeApp {
                         .selected(running)
                         .min_size(egui::vec2(64.0, 0.0)),
                 )
-                .on_hover_text("Start or stop continuous capture. Key: Space")
+                .on_hover_text(hint)
                 .clicked()
             {
                 self.toggle_run();
@@ -1071,14 +1113,19 @@ impl ScopeApp {
             });
     }
 
-    /// Whether Run, Single and Auto are to be had.
+    /// Whether Run and Stop are to be had, and with the scope Single and
+    /// Auto.
     fn can_acquire(&self) -> bool {
         self.connected()
             && !self.auto_setting
             && match self.settings.function {
                 DeviceFunction::Scope => !self.settings.enabled_channels().is_empty(),
+                // Without a reading too: one that was held before its
+                // first reading came has none until it is released, and
+                // Run does that.
                 DeviceFunction::DMM => true,
-                DeviceFunction::AWG => false,
+                // Once the device has told whether it is on.
+                DeviceFunction::AWG => self.awg_output.is_some(),
             }
     }
 
@@ -1118,9 +1165,17 @@ impl ScopeApp {
         self.settings.can.remote_mode && !self.remote_mode
     }
 
-    /// Whether it captures: not while the scope is stopped at the device.
+    /// Whether it runs, as the LED of the device's `Run/Stop` key tells
+    /// in each function: the scope captures, and not while it is stopped
+    /// at the device; the reading of the multimeter is not held; the
+    /// output of the generator is on. The last two are what the device
+    /// told: it does not keep the hold when its function changes.
     fn running(&self) -> bool {
-        self.mode != AcquireMode::Stop && !self.halted
+        match self.settings.function {
+            DeviceFunction::Scope => self.mode != AcquireMode::Stop && !self.halted,
+            DeviceFunction::DMM => self.dmm_reading.as_ref().is_some_and(|it| !it.hold),
+            DeviceFunction::AWG => self.awg_output == Some(true),
+        }
     }
 
     fn toggle_run(&mut self) {
@@ -1133,17 +1188,26 @@ impl ScopeApp {
 
     /// Stops the scope, as its `Run/Stop` key does: the program goes on
     /// following it, and captures again when it is started there. A
-    /// single capture that is waited for is given up. The multimeter is
-    /// no longer read.
+    /// single capture that is waited for is given up. With the
+    /// multimeter the reading is held, with the generator the output is
+    /// turned off, as that key does there.
     fn stop(&mut self) {
-        let scope = self.settings.function == DeviceFunction::Scope;
-        if self.connected() && scope && self.mode != AcquireMode::Stop {
-            if !self.halted {
-                self.device.send(Command::Halt);
+        let connected = self.connected();
+        match self.settings.function {
+            // Only a reading that there is: see `can_acquire`.
+            DeviceFunction::DMM if connected => {
+                if self.can_hold() {
+                    self.set_hold(true);
+                }
             }
-            self.followed();
-        } else {
-            self.mode = AcquireMode::Stop;
+            DeviceFunction::AWG if connected => self.set_awg_output(false),
+            DeviceFunction::Scope if connected && self.mode != AcquireMode::Stop => {
+                if !self.halted {
+                    self.device.send(Command::Halt);
+                }
+                self.followed();
+            }
+            _ => self.mode = AcquireMode::Stop,
         }
     }
 
@@ -1162,8 +1226,14 @@ impl ScopeApp {
     }
 
     /// Starts continuous capture, and the scope if it was stopped at the
-    /// device.
+    /// device. With the multimeter the reading is released, with the
+    /// generator the output is turned on.
     fn run(&mut self) {
+        match self.settings.function {
+            DeviceFunction::DMM => return self.set_hold(false),
+            DeviceFunction::AWG => return self.set_awg_output(true),
+            DeviceFunction::Scope => {}
+        }
         if self.halted {
             // Asked for again: the worker starts the scope then.
             self.halted = false;
@@ -1412,7 +1482,7 @@ impl ScopeApp {
             ui.weak("Reading the settings from the device.");
             return;
         }
-        if self.halted {
+        if self.halted && self.settings.function == DeviceFunction::Scope {
             ui.label(RichText::new("Stopped.").strong().color(WARN_COLOR));
             ui.weak(
                 "The scope is stopped and the device's own keys work. Press Run or the \
@@ -1420,8 +1490,13 @@ impl ScopeApp {
             );
             return;
         }
-        let stopped = self.mode == AcquireMode::Stop;
-        if stopped && self.settings.function != DeviceFunction::AWG {
+        let stopped = match self.settings.function {
+            DeviceFunction::Scope => self.mode == AcquireMode::Stop,
+            // Held, which is what `Stop` does there.
+            DeviceFunction::DMM => self.dmm_reading.as_ref().is_some_and(|it| it.hold),
+            DeviceFunction::AWG => false,
+        };
+        if stopped && self.settings.function == DeviceFunction::Scope {
             ui.label(RichText::new("Stopped.").strong().color(WARN_COLOR));
         }
         let can = self.settings.can;
@@ -1440,7 +1515,7 @@ impl ScopeApp {
             // The device is locked for the scope alone: its message would
             // be over the reading.
             (DeviceFunction::DMM, true) => {
-                "The device's own keys work. Press Run to take multimeter readings here."
+                "The reading is held. Press Run or the device's Run/Stop key to release it."
             }
             (DeviceFunction::DMM, false) => "Reading the multimeter. The device's own keys work.",
             (DeviceFunction::AWG, _) => "Ready",
@@ -2404,7 +2479,10 @@ fn beyond_line(ui: &egui::Ui, rect: egui::Rect) -> f32 {
 }
 
 const KEYS: [(&str, &str); 14] = [
-    ("Space", "Run or stop"),
+    (
+        "Space",
+        "Run or stop; multimeter: hold the reading; generator: output on or off",
+    ),
     ("S", "Single capture"),
     ("A", "Auto set"),
     ("← →", "Slower or faster time base"),

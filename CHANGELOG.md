@@ -103,6 +103,13 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `Run` and `Stop` do what the device's `Run/Stop` key does in each
+  function. The multimeter is read as long as it is selected, and `Stop`
+  holds the reading; before, `Run` had to be pressed to read it. With the
+  generator, `Run` and `Stop` turn the output on and off. When `Scope` is
+  selected again, the program captures if the scope is running; before, a
+  change of function stopped capturing. In the MCP server, `run` and
+  `stop` of `acquire` do the same. Not tested with a device.
 - A device that shows its own spectrum, `TIM:MODE FFT` of firmware from
   `12f3dc1` on, which it keeps when it is turned off, is set to Y-T when
   the program connects and when it starts capturing: the program makes
