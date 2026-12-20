@@ -421,14 +421,12 @@ fn generator() {
     let left: Vec<_> = generator.errors().unwrap().iter().map(|e| e.0).collect();
     assert_eq!(left, [-222, -222]);
 
-    // Of the stock firmware's arbitrary waveforms, the virtual device has
-    // the first, a ramp it makes up, and the other three are blank.
-    generator.set_waveform(Waveform::Arb1).unwrap();
-    assert_eq!(
-        generator.generator_settings().unwrap().waveform,
-        Waveform::Arb1
-    );
-    assert_eq!(code(generator.set_waveform(Waveform::Arb2)), -221);
+    // The slots play their built-in shapes while they hold no table.
+    for waveform in [Waveform::Arb1, Waveform::Arb4] {
+        generator.set_waveform(waveform).unwrap();
+        assert_eq!(generator.generator_settings().unwrap().waveform, waveform);
+    }
+    assert_eq!(generator.arbitrary_slots().unwrap(), [0; 4]);
     // The loaded one: none until a table is loaded.
     assert_eq!(generator.arbitrary_points().unwrap(), 0);
     assert!(generator.arbitrary().unwrap().is_empty());
@@ -448,6 +446,31 @@ fn generator() {
     assert_eq!(generator.arbitrary_points().unwrap(), 0);
     generator.set_arbitrary(&[0; 1024]).unwrap();
     assert_eq!(generator.arbitrary_points().unwrap(), 1024);
+
+    // The slots: saved, loaded back, and erased.
+    assert_eq!(code(generator.load_arbitrary(2)), -221);
+    generator.save_arbitrary(2).unwrap();
+    assert_eq!(generator.arbitrary_slots().unwrap(), [0, 1024, 0, 0]);
+    generator.set_arbitrary(&table).unwrap();
+    generator.save_arbitrary(4).unwrap();
+    assert_eq!(generator.arbitrary_slots().unwrap(), [0, 1024, 0, 5]);
+    // Read without loading it.
+    assert_eq!(generator.arbitrary_slot(2).unwrap(), [0; 1024]);
+    assert_eq!(generator.arbitrary_slot(4).unwrap(), table);
+    assert!(generator.arbitrary_slot(1).unwrap().is_empty());
+    assert_eq!(generator.arbitrary().unwrap(), table);
+    assert_eq!(code(generator.arbitrary_slot(5)), -222);
+    generator.load_arbitrary(2).unwrap();
+    assert_eq!(generator.arbitrary().unwrap(), [0; 1024]);
+    generator.load_arbitrary(4).unwrap();
+    assert_eq!(generator.arbitrary().unwrap(), table);
+    generator.clear_arbitrary(2).unwrap();
+    assert_eq!(generator.arbitrary_slots().unwrap(), [0, 0, 0, 5]);
+    assert_eq!(code(generator.load_arbitrary(2)), -221);
+    // The loaded table stays.
+    assert_eq!(generator.arbitrary().unwrap(), table);
+    assert_eq!(code(generator.save_arbitrary(5)), -222);
+    assert_eq!(code(generator.clear_arbitrary(0)), -222);
 
     // A model without one has the test signal only.
     let Some(mut without) = device(false) else {

@@ -11,6 +11,7 @@
 //! copy of what the device is set to: the keys of the device work during
 //! remote control, and a query answers what is set now.
 
+pub mod arbitrary;
 mod capabilities;
 mod openosc;
 
@@ -325,12 +326,26 @@ words! {
         /// The one loaded with [`Instrument::set_arbitrary`]. Without one
         /// the output stays at the offset.
         Arbitrary => "ARB",
-        /// The four that the stock firmware saved to the flash, where they
-        /// may still be: choosing one that is not there fails with -221.
+        /// The four slots: each plays the table saved in it with
+        /// [`Instrument::save_arbitrary`], and its built-in shape
+        /// ([`arbitrary::builtin_shape`]) while it holds none.
         Arb1 => "ARB1",
         Arb2 => "ARB2",
         Arb3 => "ARB3",
         Arb4 => "ARB4",
+    }
+}
+
+impl Waveform {
+    /// The slot, 1 to 4, of [`Waveform::Arb1`] to [`Waveform::Arb4`].
+    pub fn slot(self) -> Option<usize> {
+        match self {
+            Self::Arb1 => Some(1),
+            Self::Arb2 => Some(2),
+            Self::Arb3 => Some(3),
+            Self::Arb4 => Some(4),
+            _ => None,
+        }
     }
 }
 
@@ -1481,7 +1496,19 @@ impl<T: Read + Write> Instrument<T> {
     /// The table loaded with [`Self::set_arbitrary`], empty if there is
     /// none.
     pub fn arbitrary(&mut self) -> Result<Vec<u16>> {
-        let bytes = self.ask(|scpi| scpi.query_block("SOUR:ARB:DATA?"))?;
+        self.query_table("SOUR:ARB:DATA?")
+    }
+
+    /// The table saved in a slot, 1 to 4, with
+    /// [`Self::save_arbitrary`], empty if it plays its built-in shape.
+    /// The loaded table stays as it is. A slot other than 1 to 4 fails
+    /// with -222.
+    pub fn arbitrary_slot(&mut self, slot: usize) -> Result<Vec<u16>> {
+        self.query_table(&format!("SOUR:ARB:DATA? {slot}"))
+    }
+
+    fn query_table(&mut self, query: &str) -> Result<Vec<u16>> {
+        let bytes = self.ask(|scpi| scpi.query_block(query))?;
         Ok(bytes
             .as_chunks::<2>()
             .0
@@ -1500,6 +1527,44 @@ impl<T: Read + Write> Instrument<T> {
             }
             .into()
         })
+    }
+
+    /// Saves the loaded table in a slot, 1 to 4, in the flash, where it
+    /// stays when the device is turned off: [`Waveform::Arb1`] to
+    /// [`Waveform::Arb4`] then plays it in place of its built-in shape, at
+    /// once if it plays. Without a loaded table it fails with -221, a
+    /// slot other than 1 to 4 with -222, and with -250 if the flash did
+    /// not take it.
+    pub fn save_arbitrary(&mut self, slot: usize) -> Result<()> {
+        self.command(&format!("SOUR:ARB:SAVE {slot}"))
+    }
+
+    /// Makes the table saved in a slot the loaded one, as
+    /// [`Self::set_arbitrary`] would: [`Waveform::Arbitrary`] plays it and
+    /// [`Self::arbitrary`] reads it. A slot without one fails with -221.
+    pub fn load_arbitrary(&mut self, slot: usize) -> Result<()> {
+        self.command(&format!("SOUR:ARB:LOAD {slot}"))
+    }
+
+    /// Erases the table saved in a slot: it plays its built-in shape
+    /// again.
+    pub fn clear_arbitrary(&mut self, slot: usize) -> Result<()> {
+        self.command(&format!("SOUR:ARB:CLE {slot}"))
+    }
+
+    /// How many codes the table saved in each slot has, 0 where there is
+    /// none and the built-in shape plays.
+    pub fn arbitrary_slots(&mut self) -> Result<[usize; arbitrary::SLOTS]> {
+        let reply = self.query_line("SOUR:ARB:CAT?")?;
+        let mut fields = Fields::split(&reply, ',');
+        let mut slots = [0; arbitrary::SLOTS];
+        for slot in &mut slots {
+            *slot = fields.with(|field| field.parse().ok())?;
+        }
+        match fields.fields.next() {
+            None => Ok(slots),
+            Some(_) => Err(fields.unexpected()),
+        }
     }
 }
 

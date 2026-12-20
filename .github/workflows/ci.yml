@@ -11,7 +11,7 @@ env:
   CARGO_TERM_COLOR: always
   # The commit of hantek2xx2-fw whose virtual device the tests run against.
   # Pinned: a change there is not to fail the checks here unasked.
-  FIRMWARE: f159e78f083752336a88f60f98e192fa4bcf0675
+  FIRMWARE: c8c6c2e226abcde877caffd6039b317c1c4c8386
 
 defaults:
   run:

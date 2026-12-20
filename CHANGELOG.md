@@ -73,6 +73,12 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `arbitrary` and `arbitrary_points` to load and read the table of
   `Waveform::Arbitrary`. `Scpi::command_block` sends a command whose
   value is a block of bytes.
+- Lib: the slots of the arbitrary waveforms, `Waveform::Arb1` to `Arb4`:
+  `Instrument::save_arbitrary`, `load_arbitrary`, `clear_arbitrary`,
+  `arbitrary_slots` and `arbitrary_slot`, which reads the table of a slot,
+  and in `instrument::arbitrary` the built-in shape of a slot that holds
+  no table and the period that the device plays of a table. Needs
+  firmware from `c8c6c2e` on. Run on the virtual device only.
 
 ### Changed
 

@@ -65,24 +65,17 @@ one is found.
 4. The arbitrary waveforms in the `Generator` tab and the MCP server: to
    select `Arbitrary` and `Arb 1` to `Arb 4`, those the device has, and
    to load a table, from a file for one. The picture can show the loaded
-   table, read with `SOUR:ARB:DATA?`. With the slots of item 5 a table
-   that was saved in `ARB1` to `ARB4` can be shown too; the firmware has
-   no command that gives the built-in shape of a slot.
+   table, the table saved in a slot, and the built-in shape of a slot,
+   which `instrument::arbitrary` makes by the formulas of the firmware.
 5. The firmware at `d7d2382` has what this program does not use yet, as
    its `docs/scpi.md` and its commits say; none of it was run from here,
-   on a device or on the virtual one. `FIRMWARE` in
-   `.github/workflows/ci.yml` is at `f159e78` and has to follow for the
-   tests of any of it.
-   1. The slots of the arbitrary waveforms, first in the library, then
-      with item 4 in the `Generator` tab and the MCP server:
-      `SOUR:ARB:SAVE <1-4>` saves the loaded table in a slot, which
-      `ARB1` to `ARB4` then plays, after a restart too;
-      `SOUR:ARB:LOAD <1-4>` makes a saved table the loaded one, so that
-      `SOUR:ARB:DATA?` reads it; `SOUR:ARB:CLE <1-4>` brings the
-      built-in shape back; `SOUR:ARB:CAT?` answers the codes in each
-      slot, `0` for a built-in shape. `LOAD` of such a slot gives
-      `-221`, a write that the flash did not take the new `-250`. The
-      firmware did not run the slots on a device.
+   on a device or on the virtual one but the slots. `FIRMWARE` in
+   `.github/workflows/ci.yml` is at `c8c6c2e`.
+   1. The slots of the arbitrary waveforms are in the library, run on
+      the virtual device, and the table of a slot read with
+      `SOUR:ARB:DATA? <1-4>` of `c8c6c2e`; with item 4 they are to come
+      to the `Generator` tab and the MCP server. The firmware did not run
+      the slots on a device.
    2. The zero calibration, which this program does not start at all:
       `CAL:ZERO` now takes about 70 s, is of both channels, wants the
       probes disconnected and not the inputs shorted, and leaves both

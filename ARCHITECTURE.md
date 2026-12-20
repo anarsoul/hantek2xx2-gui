@@ -44,8 +44,8 @@ A cargo workspace of two crates, edition 2024, all of the same version.
   `connect` (TCP), then a method for each thing the
   device can be asked or told: `scope_settings` and the setters, `run`,
   `stop`, `single`, `force_trigger`, `auto_set`, `frame`, the mode, the
-  remote mode, the multimeter, the generator and the table of its
-  arbitrary waveform. It keeps no copy of what
+  remote mode, the multimeter, the generator, the table of its
+  arbitrary waveform and the slots that save it. It keeps no copy of what
   the device is set to. After a reply that did not come in time it
   listens until the port is silent before it asks again. Its tests, in
   `instrument/tests.rs`, are against the virtual device of
@@ -54,6 +54,9 @@ A cargo workspace of two crates, edition 2024, all of the same version.
   unless `HANTEK2XX2_SIM` names it. `Port` is any of
   what a device is talked to through, for a program that learns only as
   it runs which: `Instrument::open_any`, `connect_any`.
+- `instrument/arbitrary.rs`: the period of an arbitrary waveform as the
+  generator plays it, of a table or of the built-in shape of a slot, made
+  by the formulas of the firmware, which has no query for it.
 - `instrument/openosc.rs`, `instrument/capabilities.rs`: what is different
   with OpenOSC, the firmware of the ZOYI ZT703S and ZT706S, of which
   hantek2xx2-fw took its commands and frames, and what each of the two can
