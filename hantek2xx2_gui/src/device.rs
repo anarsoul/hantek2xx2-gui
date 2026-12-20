@@ -234,6 +234,15 @@ pub enum Command {
     /// see [`set_remote`]. Without, its keys and its screen work, and it
     /// sends about a third of the captures. Takes effect at once.
     RemoteMode(bool),
+    /// Capture as [`Command::Acquire`] with [`AcquireMode::Run`] does,
+    /// but leave a scope that is stopped as it is: [`Event::Halted`]
+    /// tells, and it keeps its keys until they start it. After
+    /// connecting.
+    Follow,
+    /// Stop the scope, as its `Run/Stop` key does, while it captures for
+    /// the program: [`Event::Halted`] tells, and the device has its keys
+    /// again, which start it as `Command::Acquire` does.
+    Halt,
     /// Have the device find its settings by itself, as its Auto key does.
     AutoSet,
     /// Read the calibration record of the FPGA, for a file of it.
@@ -298,8 +307,15 @@ pub enum Event {
     /// Acquisition is running but the device did not deliver data in time,
     /// e.g. it is waiting for a trigger.
     Waiting,
-    /// Acquisition has ended: after a single capture, or because of an error.
+    /// Acquisition has ended, because of an error.
     AcquireStopped,
+    /// The single capture that was asked for is here, and the scope is
+    /// stopped, as after `Command::Halt`.
+    SingleTaken,
+    /// Whether the scope is stopped while it is to capture for the
+    /// program: with its `Run/Stop` key, which works without the remote
+    /// mode. Told every time the settings are read meanwhile.
+    Halted(bool),
     /// The device is done finding its settings, or has failed to.
     AutoSetDone,
     /// The calibration record of the FPGA, asked for with
@@ -499,6 +515,15 @@ struct Worker {
     locked: bool,
     /// Whether it is to be locked then: see [`Command::RemoteMode`].
     remote_mode: bool,
+    /// The scope was stopped at the device while acquiring: see
+    /// [`Event::Halted`].
+    halted: bool,
+    /// The settings were read before their time since it was, because
+    /// captures came again: once, should a device send them while it
+    /// says that it is stopped.
+    halt_checked: bool,
+    /// The captures that came since it was.
+    halted_captures: u32,
     /// Whether the device has a generator, if it tells.
     has_generator: Option<bool>,
     /// The version of the firmware of the device.
@@ -571,6 +596,9 @@ impl Worker {
             next_poll: Instant::now(),
             locked: false,
             remote_mode: true,
+            halted: false,
+            halt_checked: false,
+            halted_captures: 0,
             has_generator: None,
             firmware: String::new(),
             dmm: false,
@@ -624,8 +652,21 @@ impl Worker {
     /// Whether the keys of the device work while it captures for the
     /// program: its settings may change without a word then.
     fn keys_while_capturing(&self) -> bool {
-        let can = self.can();
-        can.keys_while_capturing || (can.remote_mode && !self.remote_mode)
+        self.can().keys_while_capturing || !self.locked
+    }
+
+    /// Puts the device into its remote mode, if it is to be in it, while
+    /// it captures and the scope runs. A scope that is stopped keeps its
+    /// keys: `Run/Stop` starts it.
+    fn lock(&mut self) -> Result<(), InstrumentError> {
+        let lock = self.remote_mode && self.acquiring() && !self.halted;
+        if lock != self.locked
+            && let Some(device) = self.device.as_mut()
+        {
+            set_remote(device, lock)?;
+            self.locked = lock;
+        }
+        Ok(())
     }
 
     fn run(mut self) {
@@ -783,15 +824,29 @@ impl Worker {
                 if !self.acquiring() {
                     return;
                 }
-                let Some(device) = self.device.as_mut() else {
+                match self.lock() {
+                    // What the keys changed since is not known here.
+                    Ok(()) => self.readback_pending = true,
+                    Err(error) => self.fail(error),
+                }
+            }
+            Command::Follow => {
+                if self.device.is_none() || self.acquire != AcquireMode::Stop {
                     return;
-                };
-                match set_remote(device, on) {
-                    Ok(()) => {
-                        self.locked = on;
-                        // What the keys changed since is not known here.
-                        self.readback_pending = true;
-                    }
+                }
+                self.told_waiting = false;
+                self.capture_at = Instant::now();
+                self.acquire = AcquireMode::Run;
+                if let Err(error) = self.begin_acquiring(false) {
+                    self.fail(error);
+                }
+            }
+            Command::Halt => {
+                if !self.acquiring() {
+                    return;
+                }
+                match self.halt() {
+                    Ok(()) => self.emit(Event::Halted(true)),
                     Err(error) => self.fail(error),
                 }
             }
@@ -835,7 +890,12 @@ impl Worker {
                 self.acquire = acquire;
                 let result = match (was, self.acquire) {
                     (AcquireMode::Stop, AcquireMode::Run | AcquireMode::Single) => {
-                        self.begin_acquiring()
+                        self.begin_acquiring(true)
+                    }
+                    // Asked for again after the scope was stopped at the
+                    // device: it is to be started.
+                    (_, AcquireMode::Run | AcquireMode::Single) if self.halted => {
+                        self.begin_acquiring(true)
                     }
                     (AcquireMode::Run | AcquireMode::Single, AcquireMode::Stop) => {
                         self.end_acquiring()
@@ -849,10 +909,10 @@ impl Worker {
         }
     }
 
-    /// Locks the device, unless it is to stay as it is, and starts the
-    /// scope if it is stopped: it has no captures to send else, and its
-    /// keys are locked from here on.
-    fn begin_acquiring(&mut self) -> Result<(), InstrumentError> {
+    /// Starts the scope if it is stopped, for it has no captures to send
+    /// else, and locks the device, unless it is to stay as it is. Without
+    /// `start` a stopped scope is left so, for its keys to start.
+    fn begin_acquiring(&mut self, start: bool) -> Result<(), InstrumentError> {
         let Some(device) = self.device.as_mut() else {
             return Ok(());
         };
@@ -861,7 +921,7 @@ impl Worker {
         let stopped = settings
             .as_ref()
             .is_some_and(|settings| settings.state == TriggerState::Stopped);
-        if stopped {
+        if stopped && start {
             device.run()?;
         }
         // Its keys may have chosen it since it was connected.
@@ -870,24 +930,52 @@ impl Worker {
         {
             self.readback_pending = true;
         }
-        if self.remote_mode {
-            set_remote(device, true)?;
-        }
+        self.set_halted(stopped && !start);
+        self.lock()?;
         // What is shown is to be newer than the request for it: not the
         // capture that the device holds now.
-        self.sequence = Some(device.sequence()?);
-        self.locked = self.remote_mode;
+        if let Some(device) = self.device.as_mut() {
+            self.sequence = Some(device.sequence()?);
+        }
+        // The last word on it, whatever was told before: locked, the
+        // device is not asked again.
+        self.emit(Event::Halted(self.halted));
         Ok(())
     }
 
     /// Unlocks the device. The scope goes on running: it is not stopped
     /// from here, after a single capture neither.
     fn end_acquiring(&mut self) -> Result<(), InstrumentError> {
+        self.set_halted(false);
         let Some(device) = self.device.as_mut() else {
             return Ok(());
         };
         self.locked = false;
         device.set_remote(false)
+    }
+
+    /// Stops the scope, as its `Run/Stop` key does, and gives the device
+    /// its keys back. It is followed from here on: a single capture that
+    /// was waited for is not any more.
+    fn halt(&mut self) -> Result<(), InstrumentError> {
+        let Some(device) = self.device.as_mut() else {
+            return Ok(());
+        };
+        // Stopped first: the device draws the capture that it holds when
+        // it leaves the remote mode.
+        device.stop()?;
+        self.acquire = AcquireMode::Run;
+        self.set_halted(true);
+        self.readback_pending = true;
+        self.lock()
+    }
+
+    fn set_halted(&mut self, halted: bool) {
+        if halted != self.halted {
+            self.halted = halted;
+            self.halt_checked = false;
+            self.halted_captures = 0;
+        }
     }
 
     fn connect(
@@ -987,7 +1075,17 @@ impl Worker {
                 {
                     self.emit(Event::Function(function, self.applied));
                 }
+                // The device does not tell when its `Run/Stop` key was
+                // pressed: this is where it is seen.
+                let halted = settings.state == TriggerState::Stopped;
                 self.emit(Event::Settings(settings, self.applied));
+                if self.acquiring() {
+                    self.set_halted(halted);
+                    self.emit(Event::Halted(halted));
+                    if let Err(error) = self.lock() {
+                        return self.fail(error);
+                    }
+                }
             }
             // Told once: it is tried again.
             Err(error) if self.unread.scope && !is_gone(&error) => {
@@ -1086,6 +1184,7 @@ impl Worker {
             debug!("can not unlock the device: {}", error);
         }
         self.acquire = AcquireMode::Stop;
+        self.set_halted(false);
         self.firmware.clear();
         if let Some(mut device) = self.device.take() {
             // Give the device its keys and its screen back. Even if it was
@@ -1178,6 +1277,15 @@ impl Worker {
             Ok(Some(frame)) => {
                 self.sequence = Some(frame.sequence);
                 let complete = device.is_complete(&frame);
+                // Captures come again: it was started at the device. Not
+                // after the first, which is the one it was stopped with.
+                if self.halted && !self.halt_checked {
+                    self.halted_captures += 1;
+                    if self.halted_captures > 1 {
+                        self.halt_checked = true;
+                        self.readback_pending = true;
+                    }
+                }
                 // A single capture is over when it is complete: until then
                 // its parts are shown as they come.
                 let last = self.acquire == AcquireMode::Single && complete;
@@ -1195,10 +1303,9 @@ impl Worker {
                 self.told_waiting = false;
                 self.capture_at = Instant::now();
                 if last {
-                    self.acquire = AcquireMode::Stop;
-                    self.emit(Event::AcquireStopped);
-                    if let Err(error) = self.end_acquiring() {
-                        self.fail(error);
+                    match self.halt() {
+                        Ok(()) => self.emit(Event::SingleTaken),
+                        Err(error) => self.fail(error),
                     }
                 }
             }
@@ -1699,6 +1806,134 @@ mod tests {
         assert!(in_remote_mode(&handle));
     }
 
+    /// Without the remote mode the `Run/Stop` key of the device works
+    /// while it captures: the window is told that the scope was stopped,
+    /// and that it runs again, started there or from here.
+    #[test]
+    fn tells_that_the_scope_was_stopped_at_the_device() {
+        let Some((handle, _)) = virtual_scope(SINE) else {
+            return;
+        };
+        let halted = |handle: &DeviceHandle, halted: bool| {
+            events_until(
+                handle,
+                |event| matches!(event, Event::Halted(it) if *it == halted),
+            );
+        };
+        handle.send(Command::RemoteMode(false));
+        handle.send(acquire(AcquireMode::Run));
+        halted(&handle, false);
+
+        // As the key does it.
+        handle.send(Command::Apply(vec![Box::new(|device| device.stop())]));
+        halted(&handle, true);
+        handle.send(Command::Apply(vec![Box::new(|device| device.run())]));
+        halted(&handle, false);
+        events_until(&handle, |event| matches!(event, Event::Capture(_)));
+
+        // Run asked for again starts it.
+        handle.send(Command::Apply(vec![Box::new(|device| device.stop())]));
+        halted(&handle, true);
+        handle.send(acquire(AcquireMode::Run));
+        halted(&handle, false);
+        events_until(&handle, |event| matches!(event, Event::Capture(_)));
+    }
+
+    /// Following a device leaves a stopped scope stopped and with its
+    /// keys, and captures once it is started there, locked then.
+    #[test]
+    fn follows_a_stopped_scope() {
+        let Some((handle, _)) = virtual_scope(SINE) else {
+            return;
+        };
+        handle.send(Command::Apply(vec![Box::new(|device| device.stop())]));
+        handle.send(Command::Follow);
+        events_until(&handle, |event| matches!(event, Event::Halted(true)));
+        assert!(!in_remote_mode(&handle));
+        let (tx, rx) = std::sync::mpsc::channel();
+        handle.send(Command::Apply(vec![Box::new(move |device| {
+            let _ = tx.send(device.scope_settings()?.state);
+            Ok(())
+        })]));
+        let state = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(state, TriggerState::Stopped);
+
+        handle.send(Command::Apply(vec![Box::new(|device| device.run())]));
+        events_until(&handle, |event| matches!(event, Event::Halted(false)));
+        events_until(&handle, |event| matches!(event, Event::Capture(_)));
+        assert!(in_remote_mode(&handle));
+    }
+
+    /// And captures at once from one that runs.
+    #[test]
+    fn follows_a_running_scope() {
+        let Some((handle, _)) = virtual_scope(SINE) else {
+            return;
+        };
+        handle.send(Command::Follow);
+        let events = events_until(&handle, |event| matches!(event, Event::Capture(_)));
+        let told = |event: &Event| matches!(event, Event::Halted(false));
+        assert!(events.iter().any(told));
+        assert!(in_remote_mode(&handle));
+    }
+
+    /// `Stop` of the window stops the scope and gives the device its keys
+    /// back; `Run` starts it, and so does the device.
+    #[test]
+    fn stops_the_scope() {
+        let Some((handle, _)) = virtual_scope(SINE) else {
+            return;
+        };
+        let state = |handle: &DeviceHandle| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            handle.send(Command::Apply(vec![Box::new(move |device| {
+                let _ = tx.send(device.scope_settings()?.state);
+                Ok(())
+            })]));
+            rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        };
+        handle.send(acquire(AcquireMode::Run));
+        events_until(&handle, |event| matches!(event, Event::Capture(_)));
+        assert!(in_remote_mode(&handle));
+
+        handle.send(Command::Halt);
+        events_until(&handle, |event| matches!(event, Event::Halted(true)));
+        assert_eq!(state(&handle), TriggerState::Stopped);
+        assert!(!in_remote_mode(&handle));
+
+        handle.send(acquire(AcquireMode::Run));
+        events_until(&handle, |event| matches!(event, Event::Halted(false)));
+        events_until(&handle, |event| matches!(event, Event::Capture(_)));
+        assert!(state(&handle) != TriggerState::Stopped);
+        assert!(in_remote_mode(&handle));
+
+        handle.send(Command::Halt);
+        events_until(&handle, |event| matches!(event, Event::Halted(true)));
+        handle.send(Command::Apply(vec![Box::new(|device| device.run())]));
+        events_until(&handle, |event| matches!(event, Event::Halted(false)));
+        events_until(&handle, |event| matches!(event, Event::Capture(_)));
+        assert!(in_remote_mode(&handle));
+    }
+
+    /// The remote mode turned on while the scope is stopped at the device
+    /// leaves it its keys.
+    #[test]
+    fn does_not_lock_a_stopped_scope() {
+        let Some((handle, _)) = virtual_scope(SINE) else {
+            return;
+        };
+        handle.send(Command::RemoteMode(false));
+        handle.send(acquire(AcquireMode::Run));
+        handle.send(Command::Apply(vec![Box::new(|device| device.stop())]));
+        events_until(&handle, |event| matches!(event, Event::Halted(true)));
+        handle.send(Command::RemoteMode(true));
+        assert!(!in_remote_mode(&handle));
+        // `Run` asked for again starts and locks it.
+        handle.send(acquire(AcquireMode::Run));
+        events_until(&handle, |event| matches!(event, Event::Halted(false)));
+        assert!(in_remote_mode(&handle));
+    }
+
     #[test]
     fn slow_capture_comes_in_parts() {
         let Some((handle, _)) = virtual_scope("sine,2,2") else {
@@ -1708,7 +1943,7 @@ mod tests {
             device.set_time_scale(0.1)
         })]));
         handle.send(acquire(AcquireMode::Single));
-        let events = events_within(&handle, 15, |event| matches!(event, Event::AcquireStopped));
+        let events = events_within(&handle, 15, |event| matches!(event, Event::SingleTaken));
         let points: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
@@ -1731,7 +1966,7 @@ mod tests {
             return;
         };
         handle.send(acquire(AcquireMode::Single));
-        let events = events_until(&handle, |event| matches!(event, Event::AcquireStopped));
+        let events = events_until(&handle, |event| matches!(event, Event::SingleTaken));
         let captures: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
@@ -1747,13 +1982,18 @@ mod tests {
                 .iter()
                 .all(|it| it.abs_diff(128) <= 3)
         );
-        // The scope itself is not stopped after the one capture.
+        // The scope is stopped after the one capture, with its keys.
         handle.send(Command::Sync);
         let events = events_until(&handle, |event| matches!(event, Event::Settings(..)));
         let Some(Event::Settings(settings, _)) = events.last() else {
             unreachable!();
         };
-        assert!(settings.state != TriggerState::Stopped);
+        assert_eq!(settings.state, TriggerState::Stopped);
+        assert!(!in_remote_mode(&handle));
+        // It is followed: started, it is captured from.
+        handle.send(Command::Apply(vec![Box::new(|device| device.run())]));
+        events_until(&handle, |event| matches!(event, Event::Halted(false)));
+        events_until(&handle, |event| matches!(event, Event::Capture(_)));
     }
 
     #[test]

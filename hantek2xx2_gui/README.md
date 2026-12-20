@@ -24,7 +24,8 @@ supported experimentally, see [ZOYI with OpenOSC](#zoyi-with-openosc).
                                to the oscilloscope with a serial number
                                (serial:CN22040082065948-70), or to a network
                                address (127.0.0.1:5025)
-    hantek2xx2_gui --run         connect and start capturing; takes a TARGET too
+    hantek2xx2_gui --run         connect and start capturing, also if the scope
+                               is stopped; takes a TARGET too
     hantek2xx2_gui --log FILE    write the log to FILE
     hantek2xx2_gui --mcp         enable the MCP server for this run
     hantek2xx2_gui --no-mcp      disable the MCP server for this run
@@ -145,39 +146,42 @@ the Hantek models. With OpenOSC these things differ:
 
 ## Capturing
 
-`Run` starts continuous capture. With the device in the multimeter
-function, `Run` reads the multimeter instead, see
+`Run` and `Stop` start and stop the scope, as its `Run/Stop` key does.
+While the scope is running, the program captures continuously. With the
+device in the multimeter function, `Run` reads the multimeter instead, see
 [Multimeter](#multimeter).
 
-While running, the device is in its remote mode: its keys are locked,
-except the power key, and its screen shows `Remote control is active.` in
-place of the traces. The device then sends captures faster, up to about
-60 per second. `Stop` ends the remote mode. The scope itself keeps
-running, and its screen shows the signal again. An error that stops the
-capture does the same.
+The program follows the scope from `Connect` on. It starts capturing by
+itself if the scope is running, unless the trigger mode is `Single`. If
+the scope is stopped, the program shows `STOP` and waits: press `Run` or
+the scope's `Run/Stop` key to start it.
+
+While the scope is running, the device is in its remote mode: its keys
+are locked, except the power key, and its screen shows `Remote control is
+active.` in place of the traces. The device then sends captures faster,
+up to about 60 per second. `Stop` ends the remote mode: the device's keys
+work again, and its screen shows the capture that the scope holds. An
+error that stops the capture ends the remote mode too, but leaves the
+scope running.
 
 To use the device's keys and screen while the program captures, turn off
 `Remote mode` in `Settings`. The device then sends about 20 captures per
 second with one channel enabled and 17 with both, and its own screen is
 updated less often. The program reads the settings from the device once
 per second and follows what is changed with the device's keys. If the
-scope is stopped with its `Run/Stop` key, the program waits for the next
-capture. The change takes effect at once, also while running, and the
-program keeps the setting. OpenOSC has no remote mode.
-
-If the scope was stopped with its `Run/Stop` key, `Run` and `Single` start
-it.
+scope is stopped with its `Run/Stop` key, the program shows `STOP` within
+a second. The change of `Remote mode` takes effect at once, also while
+running, and the program keeps the setting. OpenOSC has no remote mode.
 
 If the device shows its own spectrum, `FFT` after its `Time` key, the
 program sets it to Y-T when it connects and when it starts capturing. The
 program computes its own spectrum, see [Spectrum](#spectrum), and the
 device sends fewer captures while it computes one.
 
-`Single` takes one capture and stops capturing. The program keeps the
-capture, and the scope itself keeps running. `Run` does
-the same when the trigger mode is `Single`. While running, `Single` stops
+`Single` takes one capture and stops the scope. `Run` does the same when
+the trigger mode is `Single`. While running, `Single` stops the scope
 after the next capture. While a single capture is pending, `Stop` cancels
-it.
+it and stops the scope.
 
 The remote mode ends when the program exits, also when it is ended by a
 signal, by Ctrl-C or by closing its terminal: the device leaves it when

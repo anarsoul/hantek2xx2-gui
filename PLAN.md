@@ -60,9 +60,55 @@ one is found.
   server: 45 captures a second with the remote mode and 21 without,
   turned off and on while it captured and before `Run`, the settings as
   they were afterwards. The user ran it in the window too. Not tried
-  from here: the keys of the device while the program reads frames, and
-  its `Run/Stop` key, after which the window shows `WAIT` and nothing
-  tells that the scope was stopped at the device.
+  from here: the keys of the device while the program reads frames.
+- The scope stopped at the device while the program captures without
+  the remote mode: the worker, on the virtual device, with `STOP` and
+  `RUN` sent in place of the key: `Event::Halted` both ways, and `Run`
+  asked for again starts the scope. On a 2C72 with its `Run/Stop` key,
+  CH1 at 500 us/div with the test signal, 22 captures a second, through
+  the MCP server: `stopped_at_device` 0.6 s after the last capture,
+  gone 70 ms after the first capture when the key started the scope,
+  there again after the next press; `STOP`, `Run` and the hint in the
+  window, `wait_for_capture` answers why, `acquire` with `run` starts
+  the scope, the settings as they were afterwards. `Single` and the
+  button of the window while it is stopped so, and OpenOSC, are in the
+  items below.
+- Following the scope after `Connect`: the worker on the virtual
+  device, a scope that runs and one that is stopped, which is not put
+  into the remote mode before it runs. On a 2C72 through the MCP
+  server, CH1 at 500 us/div. Without the remote mode: connected while
+  it ran, captures at once, 22 a second; stopped with its `Run/Stop`
+  key, `stopped_at_device`. With the remote mode: connected to the
+  stopped scope, `stopped_at_device` and no capture; its key started
+  it, so it was not locked, and captures came, 31 a second, as the
+  remote mode gives; connected while it ran, captures at once. Not
+  tried: the trigger mode `Single` at connecting. OpenOSC is below.
+  `stopped_at_device` was in the state of the MCP server then: now
+  its `acquiring` is `stop`.
+- `Stop` that stops the scope, `Command::Halt`: the worker on the
+  virtual device: the scope stopped and out of the remote mode, started
+  by `Run` and by `RUN` sent in place of the key, in the remote mode
+  again. So after a single capture. On a 2C72 through the MCP server,
+  CH1 at 200 us/div with the test signal, with the remote mode (45
+  captures a second) and without (21 to 22): `stop` and `single`, also
+  `single` while it captured, each left the scope stopped, as a new
+  connection found it; `run` started it again; `stop` ended a `single`
+  that waited for a trigger in `Normal`, the scope stopped. One or two
+  captures more came after `stop`: the frame that was being read, and
+  the capture the scope holds. Connecting to the stopped scope answers
+  `acquiring` `stop`. The settings as they were afterwards. The user
+  tried the buttons of the window on the 2C72. Not tried: the keys of
+  the window, and what the screen of the device shows after `Stop` and
+  `Single`.
+- The same with OpenOSC: run on the emulator, the ZT703S, through the
+  MCP server, 21 captures a second: connected while it ran, captures at
+  once; `stop`, `single`, `single` while it captured, and `stop` of a
+  `single` that waited for a trigger in `Normal` with no signal, each
+  left the scope stopped, as a new connection found it, with
+  `acquiring` `stop`; `run` started it. Not tried: the scope stopped
+  and started at the device while the program captures. The emulator
+  has no key for it, and a second connection takes the link from the
+  first. Not tried on a device.
 
 ## What is to come
 

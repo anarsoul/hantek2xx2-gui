@@ -11,8 +11,10 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Remote mode` in `Settings`: turn it off to capture without the remote
   mode of the device, so that its keys and its screen stay usable while
   the program runs, at about 20 captures per second instead of up to 60.
-  The program then follows the settings changed with the device's keys.
-  In the MCP server, `remote_mode` of `set`. Tested with a 2C72.
+  The program then follows the settings changed with the device's keys,
+  and shows `STOP` when the scope is stopped with its `Run/Stop` key;
+  that key or `Run` continues. In the MCP server, `remote_mode` of
+  `set`. Tested with a 2C72.
 - The GUI and the library of
   [hanteker](https://github.com/hkoosha/hanteker), as of commit `11f2b65`
   of its `develop` branch, under the names `hantek2xx2_gui` and
@@ -135,10 +137,11 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and off, and a preset keeps it.
 - A capture has all 3072 samples of the device's memory, and the
   spectrum is computed from all of them.
-- `Stop` and the end of a single capture no longer stop the scope, and
-  `Stop` no longer puts it back to stopped if it was before `Run`: the
-  scope itself keeps running. `Run` and `Single` still start a scope that
-  is stopped.
+- `Run` and `Stop` start and stop the scope, as its `Run/Stop` key does,
+  and the program follows that key: it captures while the scope is
+  running, from `Connect` on, unless the trigger mode is `Single`. The
+  device is in its remote mode only while the scope is running. `Single`
+  stops the scope after its capture.
 - The `Generator` tab and the MCP server show whether the generator's
   output is on as the device reports it, not only after it was turned
   `On` or `Off` in the program.

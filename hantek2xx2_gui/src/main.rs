@@ -30,7 +30,9 @@ const USAGE: &str = "Usage: hantek2xx2_gui [--connect [TARGET] | --run [TARGET]]
                       127.0.0.1:5025 is the virtual oscilloscope
                       hantek2xx2-sim on this computer. Without TARGET,
                       connect to the first oscilloscope found over USB
-  --run [TARGET]      connect as --connect does and start capturing
+                      Capturing starts if the scope is running
+  --run [TARGET]      connect as --connect does and start capturing,
+                      also if the scope is stopped
   --log FILE          write the log to FILE, overwriting it
   --mcp               enable the MCP server at http://127.0.0.1:2072/mcp
                       for this run, whatever the MCP server setting says

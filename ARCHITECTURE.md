@@ -188,6 +188,24 @@ of the protocol of Hantek's firmware is left in the library.
   settings every second while it captures, as it does with OpenOSC:
   `Worker::keys_while_capturing`. A change while it captures is sent at
   once.
+- The device does not tell when its `Run/Stop` key stopped the scope.
+  The worker sees it in the settings it reads while it captures, and
+  tells the window each time: `Event::Halted`. The window shows `STOP`
+  then, but its mode stays `Run`: captures come again when the scope is
+  started at the device, which the worker sees by the second capture
+  and reads the settings for at once. `Run` in the window sends
+  `Command::Acquire` again, for which the worker starts the scope.
+  `Stop` in the window does what the key does: `Command::Halt` stops
+  the scope, and the window stays in `Run`, following it. So it is
+  after a single capture, `Event::SingleTaken`.
+- After connecting the window goes to `Run` by itself, unless the
+  trigger mode is `Single`, and sends `Command::Follow` in place of
+  `Command::Acquire`: that does not start a scope that is stopped. The
+  window is in `Run` from then on, as the scope says.
+- The worker puts the device into its remote mode only while it
+  captures and the scope runs, `Worker::lock`: a scope that is stopped
+  keeps its keys, and is asked for its settings every second, so that
+  its `Run/Stop` key is seen.
 - Settings that could not be read, of the scope on connecting, of the
   generator or of the test signal, are unknown to the GUI: it sends none
   of them, and the worker reads them again every second until it has

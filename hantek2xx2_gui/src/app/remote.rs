@@ -285,7 +285,7 @@ impl ScopeApp {
             "wait_for_capture" => {
                 object(arguments, "wait_for_capture", &["timeout_s"])?;
                 self.scope_connected()?;
-                if self.mode == AcquireMode::Stop {
+                if !self.running() {
                     return Err("Capturing is stopped. Call `acquire` first.".to_owned());
                 }
                 Ok(self.wait(Wait::Capture(self.captures)))
@@ -326,7 +326,7 @@ impl ScopeApp {
             .and_then(Value::as_str)
             .ok_or("mode must be one of: run, stop, single, auto.")?;
         if mode == "stop" {
-            self.mode = AcquireMode::Stop;
+            self.stop();
             self.sync();
             return Ok(Reply::Now(text(&self.state_json())));
         }
@@ -346,7 +346,7 @@ impl ScopeApp {
                             .to_owned(),
                     );
                 }
-                self.mode = AcquireMode::Run;
+                self.run();
                 self.sync();
                 Ok(Reply::Now(text(&self.state_json())))
             }
@@ -745,7 +745,7 @@ impl ScopeApp {
                     fault.unwrap_or_else(|| "The device was disconnected.".to_owned())
                 ));
             }
-            Wait::Single => self.mode == AcquireMode::Stop,
+            Wait::Single => self.mode != AcquireMode::Single,
             Wait::Auto => !self.auto_setting,
             Wait::Multimeter => {
                 if self.dmm_reading.is_none() && self.mode == AcquireMode::Stop {
@@ -790,7 +790,7 @@ impl ScopeApp {
                     && self.device.is_current(self.traces_applied);
                 // The capture first: with the trigger mode Single it and
                 // the stop after it are taken in one draw.
-                if !came && self.mode == AcquireMode::Stop {
+                if !came && !self.running() {
                     let fault = self.error.clone();
                     return Some(Err(fault.unwrap_or_else(|| {
                         "Capturing stopped before a capture was taken.".to_owned()
@@ -816,7 +816,9 @@ impl ScopeApp {
         let mut state = json!({
             "program": format!("hantek2xx2-gui {VERSION}"),
             "connected": self.connected(),
+            // Stopped with the `Run/Stop` key of the device as well.
             "acquiring": match self.mode {
+                _ if self.halted => "stop",
                 AcquireMode::Stop => "stop",
                 AcquireMode::Run => "run",
                 AcquireMode::Single => "single",
@@ -859,7 +861,7 @@ impl ScopeApp {
         if self.settings.can.remote_mode {
             state["remote_mode"] = json!(self.remote_mode);
         }
-        if self.mode != AcquireMode::Stop {
+        if self.running() {
             // No capture came in time: the device waits for a trigger, or
             // is slow at this time base.
             state["waiting"] = json!(self.waiting);
@@ -1558,7 +1560,11 @@ fn tools() -> Value {
                 `port`, to the one at that serial port; with `address`, to an oscilloscope \
                 at a network address, or to the virtual oscilloscope `hantek2xx2-sim`, whose \
                 input signals are set in its own window. Give at most one of the three. The \
-                settings are read from the device. Returns the state once connected.",
+                settings are read from the device. Returns the state once connected. \
+                Capturing starts by itself if the scope is running, unless its trigger \
+                mode is Single: `acquiring` tells. If the scope is stopped, \
+                capturing starts when the scope is started with its Run/Stop key or with \
+                `acquire`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1576,7 +1582,8 @@ fn tools() -> Value {
         },
         {
             "name": "disconnect",
-            "description": "Releases the device and unlocks it. The scope itself keeps running.",
+            "description": "Releases the device and unlocks it. The scope is left running or stopped, \
+                as it is.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"timeout_s": timeout},
@@ -1684,12 +1691,16 @@ fn tools() -> Value {
         },
         {
             "name": "acquire",
-            "description": "`run` captures continuously; `stop` stops capturing; `single` \
-                takes one capture and returns when it arrives; `auto` lets the device choose \
+            "description": "`run` starts the scope and captures continuously; `stop` stops \
+                the scope, as its Run/Stop key does; `single` \
+                takes one capture, stops the scope and returns when the capture arrives; `auto` lets the device choose \
                 settings for the signal, like its Auto key, and returns when it is done \
                 (only while capturing is stopped). With the function `multimeter`, `run` \
                 reads the multimeter. While capturing, the device's keys and screen are \
-                off.",
+                off, unless `remote_mode` of `set` is false. While the scope is stopped, \
+                they are usable: capturing starts again when the scope is started with \
+                its Run/Stop key, and stops when it is stopped with it without \
+                `remote_mode`. `acquiring` of `get_state` tells.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

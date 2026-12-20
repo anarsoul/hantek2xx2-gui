@@ -23,7 +23,7 @@ use crate::screen::{
 };
 use crate::settings::{Action, AwgSettings, Settings, V_DIVS, probe_factor};
 use crate::state::State;
-use hantek2xx2_lib::instrument::DmmStatistics;
+use hantek2xx2_lib::instrument::{DmmStatistics, TriggerState};
 
 mod awg;
 mod connect;
@@ -163,6 +163,10 @@ pub struct ScopeApp {
     mode: AcquireMode,
     sent_acquire: Option<AcquireMode>,
     waiting: bool,
+    /// The scope was stopped at the device, with its `Run/Stop` key, while
+    /// it captures for the program: nothing comes until it is started
+    /// there or from here.
+    halted: bool,
     /// The time base of the captures that were looked at for aliasing.
     capture_scale: TimeScale,
 
@@ -426,6 +430,7 @@ impl ScopeApp {
             mode: AcquireMode::Stop,
             sent_acquire: None,
             waiting: false,
+            halted: false,
             capture_scale: TimeScale::ms1,
             traces: Vec::new(),
             measures: state.measures.clone(),
@@ -567,12 +572,31 @@ impl ScopeApp {
                     self.tables = awg::Tables::default();
                     // Connecting switches the device to the scope.
                     self.settings.function = DeviceFunction::Scope;
+                    let stopped = raw
+                        .as_ref()
+                        .is_some_and(|raw| raw.state == TriggerState::Stopped);
                     self.applied = raw.map(|raw| {
                         self.settings.apply(&raw);
                         self.settings.clone()
                     });
                     self.traces.clear();
                     self.clear_retained();
+                    // The scope says whether it captures, from the start:
+                    // one that runs is captured from, one that is stopped
+                    // is left so, until its key or `Run` starts it. Not
+                    // one that waits for its single capture.
+                    if self.applied.is_some()
+                        && self.mode == AcquireMode::Stop
+                        && self.settings.trigger_mode != TriggerMode::Single
+                    {
+                        self.mode = AcquireMode::Run;
+                        self.run_function = DeviceFunction::Scope;
+                        self.sent_acquire = Some(AcquireMode::Run);
+                        // As it was read on connecting: the worker tells
+                        // what it is a moment later.
+                        self.halted = stopped;
+                        self.device.send(Command::Follow);
+                    }
                 }
                 Event::Firmware(version) => self.firmware = version,
                 Event::Disconnected => {
@@ -588,6 +612,7 @@ impl ScopeApp {
                     self.dmm_reading = None;
                     self.dmm_stats = None;
                     self.waiting = false;
+                    self.halted = false;
                 }
                 // One from before a change that is on its way: it has the
                 // hold, the relative mode or the statistics of before.
@@ -713,6 +738,11 @@ impl ScopeApp {
                     self.rate_count += 1;
                 }
                 Event::Waiting => self.waiting = true,
+                Event::Halted(halted) => self.halted = halted,
+                Event::SingleTaken => {
+                    self.waiting = false;
+                    self.followed();
+                }
                 Event::AutoSetDone => self.auto_setting = false,
                 Event::AcquireStopped => {
                     self.mode = AcquireMode::Stop;
@@ -816,6 +846,10 @@ impl ScopeApp {
             self.mode = AcquireMode::Stop;
         }
         let dmm = self.settings.function == DeviceFunction::DMM;
+        // Of the capture it was stopped in.
+        if dmm || self.mode == AcquireMode::Stop {
+            self.halted = false;
+        }
 
         if dmm && self.dmm_mode_pending {
             let mode = self.dmm_mode;
@@ -899,7 +933,7 @@ impl ScopeApp {
             let scope = self.settings.function == DeviceFunction::Scope;
             // Also while a single capture is waited for: it can take
             // minutes at the slow time bases.
-            let running = self.mode != AcquireMode::Stop;
+            let running = self.running();
             let label = if running { "Stop" } else { "Run" };
             if ui
                 .add_enabled(
@@ -1055,9 +1089,7 @@ impl ScopeApp {
     /// Not while capturing: it is not known what the device does with Auto
     /// while it is locked.
     fn can_auto(&self) -> bool {
-        self.can_acquire()
-            && self.mode == AcquireMode::Stop
-            && self.settings.function == DeviceFunction::Scope
+        self.can_acquire() && !self.running() && self.settings.function == DeviceFunction::Scope
     }
 
     fn can_export(&self) -> bool {
@@ -1080,17 +1112,70 @@ impl ScopeApp {
         self.traces_applied < self.rescaled_at
     }
 
+    /// Whether the keys of the device work while the program captures:
+    /// with a device that has the remote mode, and is not put into it.
+    fn keys_work(&self) -> bool {
+        self.settings.can.remote_mode && !self.remote_mode
+    }
+
+    /// Whether it captures: not while the scope is stopped at the device.
+    fn running(&self) -> bool {
+        self.mode != AcquireMode::Stop && !self.halted
+    }
+
     fn toggle_run(&mut self) {
-        self.mode = if self.mode != AcquireMode::Stop {
-            AcquireMode::Stop
+        if self.running() {
+            self.stop();
+        } else {
+            self.run();
+        }
+    }
+
+    /// Stops the scope, as its `Run/Stop` key does: the program goes on
+    /// following it, and captures again when it is started there. A
+    /// single capture that is waited for is given up. The multimeter is
+    /// no longer read.
+    fn stop(&mut self) {
+        let scope = self.settings.function == DeviceFunction::Scope;
+        if self.connected() && scope && self.mode != AcquireMode::Stop {
+            if !self.halted {
+                self.device.send(Command::Halt);
+            }
+            self.followed();
+        } else {
+            self.mode = AcquireMode::Stop;
+        }
+    }
+
+    /// The scope is stopped and the worker follows it, after `Stop` or a
+    /// single capture: as the worker was asked for it, so that it is not
+    /// asked again, which would start the scope.
+    fn followed(&mut self) {
+        self.halted = true;
+        self.mode = AcquireMode::Run;
+        let single = self.settings.trigger_mode == TriggerMode::Single;
+        self.sent_acquire = Some(if single {
+            AcquireMode::Single
         } else {
             AcquireMode::Run
-        };
+        });
+    }
+
+    /// Starts continuous capture, and the scope if it was stopped at the
+    /// device.
+    fn run(&mut self) {
+        if self.halted {
+            // Asked for again: the worker starts the scope then.
+            self.halted = false;
+            self.sent_acquire = None;
+        }
+        self.mode = AcquireMode::Run;
     }
 
     fn single(&mut self) {
         // Make sure the request is seen as a new one.
         self.sent_acquire = None;
+        self.halted = false;
         self.mode = AcquireMode::Single;
     }
 
@@ -1289,7 +1374,9 @@ impl ScopeApp {
             // this tells it anew.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // The multimeter has no captures.
-                if self.mode == AcquireMode::Run && self.settings.function == DeviceFunction::Scope
+                if self.mode == AcquireMode::Run
+                    && !self.halted
+                    && self.settings.function == DeviceFunction::Scope
                 {
                     ui.label(format!("{:.1} captures/s", self.rate));
                     if !self.pointed.is_empty() {
@@ -1325,18 +1412,27 @@ impl ScopeApp {
             ui.weak("Reading the settings from the device.");
             return;
         }
+        if self.halted {
+            ui.label(RichText::new("Stopped.").strong().color(WARN_COLOR));
+            ui.weak(
+                "The scope is stopped and the device's own keys work. Press Run or the \
+                 device's Run/Stop key to capture.",
+            );
+            return;
+        }
         let stopped = self.mode == AcquireMode::Stop;
         if stopped && self.settings.function != DeviceFunction::AWG {
             ui.label(RichText::new("Stopped.").strong().color(WARN_COLOR));
         }
         let can = self.settings.can;
-        let keys_work = can.keys_while_capturing || (can.remote_mode && !self.remote_mode);
+        let keys_work = can.keys_while_capturing || self.keys_work();
         ui.weak(match (&self.settings.function, stopped) {
             (DeviceFunction::Scope, true) if keys_work => "Press Run to capture.",
             (DeviceFunction::Scope, false) if keys_work => "Running. The device's own keys work.",
             (DeviceFunction::Scope, true) => {
                 "The device's own keys work. Press Run to capture here; this locks the \
-                 device's keys and screen until Stop."
+                 device's keys and screen until Stop. To capture without locking them, \
+                 turn off Remote mode in Settings."
             }
             (DeviceFunction::Scope, false) => {
                 "Running. The device's keys and screen are locked until Stop."
@@ -1665,6 +1761,7 @@ impl ScopeApp {
         }
         let (state, state_color) = match (&self.link, self.mode, self.waiting) {
             (Link::Connected(_), AcquireMode::Stop, _) => ("STOP".to_owned(), ERROR_COLOR),
+            (Link::Connected(_), _, _) if self.halted => ("STOP".to_owned(), ERROR_COLOR),
             (Link::Connected(_), _, waiting) => {
                 if waiting {
                     ("WAIT".to_owned(), WARN_COLOR)
