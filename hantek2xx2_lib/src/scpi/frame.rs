@@ -15,7 +15,9 @@ pub struct Preamble {
     pub points: usize,
     /// The time between two points, in s.
     pub x_increment: f64,
-    /// The time of the first point, in s from the trigger.
+    /// The time of the first point, in s from the trigger. The device
+    /// has 0 here for a capture that was taken without a trigger:
+    /// [`crate::instrument::Instrument::frame`] places such a one.
     pub x_origin: f64,
     /// The volts of a count.
     pub y_increment: f64,

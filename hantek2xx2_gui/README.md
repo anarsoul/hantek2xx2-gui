@@ -601,8 +601,8 @@ disabled.
 The `Generator` tab is for the models that have a signal generator (AWG),
 the 2D42 and 2D72. Its controls take over the generator's current settings,
 and changes are sent to the device as they are made, within the limits the
-device's own keys allow. The amplitude is the peak value: 1 V means a
-signal from -1 V to 1 V. The picture shows the waveform the settings
+device's own keys allow. The amplitude is the peak-to-peak voltage, as on
+the device's screen: 2 Vpp means a signal from -1 V to 1 V. The picture shows the waveform the settings
 produce, computed the way the device computes it: it is not a measurement.
 `Output` shows whether the device's output is on, and turns it `On` or
 `Off`. `Run` and `Stop` in the toolbar do the same, as the device's
@@ -611,17 +611,17 @@ selected, so the scope can measure the generator's signal.
 
 The waveforms are `Square`, `Ramp`, `Sine` and `Trapezoid`, up to 10 MHz,
 1 MHz, 25 MHz and 5 MHz, and the arbitrary waveforms `Arbitrary` and
-`Arb 1` to `Arb 4`, up to 25 MHz. The output stays within ±2.5 V: the amplitude
-and the offset together cannot exceed it. The output keeps its state when
-the device is switched to another function, so the scope can measure the
-generator's signal.
+`Arb 1` to `Arb 4`, up to 25 MHz. The output stays within ±2.5 V: half the
+amplitude and the offset together cannot exceed it. The output keeps its
+state when the device is switched to another function, so the scope can
+measure the generator's signal.
 
 ### Arbitrary waveforms
 
 An arbitrary waveform is a table of one period: 2 to 1024 codes from 0,
-the offset less the amplitude, to 4095, the offset plus the amplitude. The
-device plays 512 samples a period, each code for 512 / points samples, and
-the frequency is that of the whole table.
+the offset less half the amplitude, to 4095, the offset plus half the
+amplitude. The device plays 512 samples a period, each code for
+512 / points samples, and the frequency is that of the whole table.
 
 `Arbitrary` plays the loaded table, which `Loaded` shows the points of.
 `Open…` loads one from a file: CSV or text, with the codes separated by

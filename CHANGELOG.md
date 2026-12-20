@@ -103,6 +103,14 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The firmware has to follow OpenOSC Panel's `COMMANDS.md`, as
+  hantek2xx2-fw does from 2026-12-20 on. Older versions of the firmware
+  are not supported any more.
+- The generator's `Amplitude` is the peak-to-peak voltage, 0 V to 5 V in
+  steps of 2 mV, as on the device's screen: 2 Vpp is a signal from -1 V
+  to 1 V. In the MCP server, `amplitude_vpp` replaces `amplitude_v`. In
+  the library, `set_amplitude` and `GeneratorSettings::amplitude` are
+  peak-to-peak. Run on the virtual device only.
 - `Run` and `Stop` do what the device's `Run/Stop` key does in each
   function. The multimeter is read as long as it is selected, and `Stop`
   holds the reading; before, `Run` had to be pressed to read it. With the

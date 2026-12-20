@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::ops::{Deref, DerefMut};
+use std::rc::Rc;
 
 use super::*;
 
@@ -254,6 +256,158 @@ fn captures() {
     assert_eq!(found.trigger.sweep, Sweep::Auto);
 }
 
+/// No edge at the input: every capture is without a trigger, and the
+/// device counts its times from the first point.
+#[test]
+fn captures_without_a_trigger() {
+    let Some(simulator) = Simulator::start(&["--ch1", "dc,1"]) else {
+        return;
+    };
+    let mut scope = Instrument::connect(&simulator.address).unwrap();
+    until(
+        || scope.trigger_state().unwrap(),
+        |state| *state == TriggerState::Auto,
+    );
+    // As with a trigger in the middle of the capture.
+    scope.frame().unwrap();
+    let frame = scope.frame().unwrap();
+    let preamble = frame.channel(1).unwrap().preamble;
+    assert_eq!(preamble.points, DEPTH);
+    assert!(close(preamble.x_origin, -1536.0 * preamble.x_increment));
+
+    // A slow capture begins a little left of the screen, wherever the
+    // trigger is set to be, and comes in parts.
+    scope.set_time_scale(0.1).unwrap();
+    scope.set_time_offset(0.2).unwrap();
+    let slow = |frame: &Frame| {
+        let preamble = frame.channels[0].preamble;
+        close(preamble.x_increment, 1e-3) && preamble.points < DEPTH / 2
+    };
+    let first = until(|| scope.frame().unwrap(), slow);
+    let preamble = first.channels[0].preamble;
+    assert!(close(preamble.x_origin, 0.2 - 0.632), "{preamble:?}");
+    let part = scope.part(&first);
+    assert_eq!(part.points, Some(preamble.points));
+    let more = until(|| scope.held().unwrap(), |held| held.is_news(&part));
+    assert_eq!(more.sequence, part.sequence);
+    assert!(more.points > part.points);
+    let next = scope.frame().unwrap();
+    assert!(scope.part(&next).points >= more.points && !scope.is_complete(&next));
+
+    // The roll mode: the newest point is the last before 0 s.
+    scope.set_time_mode(TimeMode::Roll).unwrap();
+    let rolls = |frame: &Frame| {
+        let preamble = frame.channels[0].preamble;
+        close(preamble.x_origin, -(preamble.points as f64) * 1e-3)
+    };
+    let first = until(|| scope.frame().unwrap(), rolls);
+    let second = until(|| scope.frame().unwrap(), rolls);
+    assert_eq!(second.sequence, first.sequence);
+    assert!(second.channels[0].points.len() > first.channels[0].points.len());
+}
+
+/// The part of a capture that a stopped scope holds is that capture
+/// whatever is set after: it stays where it was placed, and it is nothing
+/// new at a faster time base, where the points are not asked.
+#[test]
+fn held_part_after_the_settings_changed() {
+    let Some(simulator) = Simulator::start(&["--ch1", "dc,1"]) else {
+        return;
+    };
+    let mut scope = Instrument::connect(&simulator.address).unwrap();
+    scope.set_time_scale(0.1).unwrap();
+    scope.set_time_mode(TimeMode::Roll).unwrap();
+    let rolls = |frame: &Frame| {
+        let preamble = frame.channels[0].preamble;
+        close(preamble.x_increment, 1e-3) && preamble.points > 0
+    };
+    until(|| scope.frame().unwrap(), rolls);
+    scope.stop().unwrap();
+    let held = scope.frame().unwrap();
+    let (part, preamble) = (scope.part(&held), held.channels[0].preamble);
+    assert!(preamble.points < DEPTH, "{preamble:?}");
+    assert!(close(preamble.x_origin, -(preamble.points as f64) * 1e-3));
+
+    scope.set_time_mode(TimeMode::Main).unwrap();
+    scope.set_time_offset(0.2).unwrap();
+    let again = scope.frame().unwrap();
+    assert_eq!(scope.part(&again), part);
+    assert!(close(
+        again.channels[0].preamble.x_origin,
+        preamble.x_origin
+    ));
+    assert!(!scope.held().unwrap().is_news(&part));
+
+    scope.set_time_scale(0.05).unwrap();
+    assert!(!scope.held().unwrap().is_news(&part));
+    assert_eq!(scope.held_pause(), Duration::ZERO);
+    scope.set_time_scale(0.1).unwrap();
+    assert!(!scope.held().unwrap().is_news(&part));
+    assert!(scope.held_pause() > Duration::ZERO);
+}
+
+/// A connection that loses the next line with `lose` in it, as a serial
+/// port may.
+struct Lossy {
+    port: TcpPort,
+    lose: Rc<Cell<Option<&'static str>>>,
+}
+
+impl Read for Lossy {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.port.read(buffer)
+    }
+}
+
+impl Write for Lossy {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let lost = |text| String::from_utf8_lossy(buffer).contains(text);
+        if self.lose.get().is_some_and(lost) {
+            self.lose.set(None);
+            return Ok(buffer.len());
+        }
+        self.port.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.port.flush()
+    }
+}
+
+/// A frame is not lost when the device does not tell where to place it:
+/// it is placed as the one before.
+#[test]
+fn frame_is_kept_when_its_place_is_not_told() {
+    let Some(simulator) = Simulator::start(&["--ch1", "dc,1"]) else {
+        return;
+    };
+    let lose = Rc::new(Cell::new(None));
+    let port = Lossy {
+        port: TcpPort::open(&simulator.address).unwrap(),
+        lose: lose.clone(),
+    };
+    let mut scope = Instrument::new(port).unwrap();
+    scope.set_time_scale(0.1).unwrap();
+    scope.set_time_mode(TimeMode::Roll).unwrap();
+    // The roll with all its points is another capture each time, and is
+    // asked for its place each time.
+    let whole = |frame: &Frame| {
+        let preamble = frame.channels[0].preamble;
+        close(preamble.x_increment, 1e-3) && preamble.points == DEPTH
+    };
+    let placed = until(|| scope.frame().unwrap(), whole);
+    lose.set(Some("ACQ:ROLL?"));
+    let next = scope.frame().unwrap();
+    assert_eq!(lose.get(), None);
+    assert_ne!(next.sequence, placed.sequence);
+    let origin = |frame: &Frame| frame.channels[0].preamble.x_origin;
+    assert!(close(origin(&next), origin(&placed)), "{next:?}");
+    // What came late is not taken for a reply.
+    let after = scope.frame().unwrap();
+    assert!(close(origin(&after), origin(&placed)), "{after:?}");
+    assert!(scope.errors().unwrap().is_empty());
+}
+
 #[test]
 fn whole_captures_whatever_another_program_left() {
     let Some(mut device) = device(true) else {
@@ -413,8 +567,8 @@ fn generator() {
             output: true,
         }
     );
-    // Amplitude and offset together are 2.5 V at the most.
-    assert_eq!(code(generator.set_amplitude(2.5)), -222);
+    // Half the amplitude and the offset together are 2.5 V at the most.
+    assert_eq!(code(generator.set_amplitude(4.2)), -222);
     assert_eq!(code(generator.set_trapezoid(50.0, 50.0, 50.0)), -222);
     // Each part that does not fit is refused, and the errors of those
     // after the first are still in the queue.

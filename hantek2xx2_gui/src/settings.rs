@@ -27,7 +27,8 @@ pub const H_DIVS: f32 = 12.0;
 pub type Action = Box<dyn FnOnce(&mut Device) -> Result<(), InstrumentError> + Send>;
 
 /// The generator puts out no more than this many volts to either side of
-/// zero: amplitude and offset together have to stay within.
+/// zero: half the amplitude, which is the peak-to-peak voltage, and the
+/// offset together have to stay within.
 pub const AWG_MAX_LEVEL: f32 = 2.5;
 
 #[derive(Clone, PartialEq)]
@@ -596,7 +597,8 @@ impl Settings {
 pub struct AwgSettings {
     pub waveform: AwgType,
     pub frequency_hz: u32,
-    pub amplitude_v: f32,
+    /// The peak-to-peak voltage, as the device's screen has it.
+    pub amplitude_vpp: f32,
     pub offset_v: f32,
     /// The part of a period the square wave is high, in percent: the device
     /// takes whole percents, here and below.
@@ -615,7 +617,7 @@ impl Default for AwgSettings {
         Self {
             waveform: AwgType::Sin,
             frequency_hz: 1000,
-            amplitude_v: 1.0,
+            amplitude_vpp: 2.0,
             offset_v: 0.0,
             duty_square: 50,
             duty_ramp: 50,
@@ -630,6 +632,11 @@ fn millivolts(volts: f32) -> f32 {
     (volts * 1000.0).round() / 1000.0
 }
 
+/// The device keeps the peak in mV: the amplitude has steps of 2 mV.
+fn amplitude_step(volts: f32) -> f32 {
+    (volts * 500.0).round() / 500.0
+}
+
 impl AwgSettings {
     /// What the device reports.
     pub fn from_readback(read: &GeneratorSettings) -> Self {
@@ -637,7 +644,7 @@ impl AwgSettings {
         let mut settings = Self {
             waveform: AwgType::of(read.waveform),
             frequency_hz: read.frequency.round() as u32,
-            amplitude_v: read.amplitude as f32,
+            amplitude_vpp: read.amplitude as f32,
             offset_v: read.offset as f32,
             duty_square: percent(read.duty_cycle),
             duty_ramp: percent(read.symmetry),
@@ -653,7 +660,9 @@ impl AwgSettings {
     /// sent to it.
     ///
     /// A value next to the one sent is the one sent: the device may round
-    /// what it reports another way than it is rounded here.
+    /// what it reports another way than it is rounded here. Not so the
+    /// amplitude, which both keep in steps of 2 mV: the next step is
+    /// another value, set with the keys of the device.
     pub fn follow(&mut self, read: &GeneratorSettings) {
         let read = Self::from_readback(read);
         let near = |a: u8, b: u8| a.abs_diff(b) <= 1;
@@ -662,8 +671,8 @@ impl AwgSettings {
         if self.frequency_hz != read.frequency_hz {
             self.frequency_hz = read.frequency_hz;
         }
-        if (self.amplitude_v - read.amplitude_v).abs() > 0.0015 {
-            self.amplitude_v = read.amplitude_v;
+        if (self.amplitude_vpp - read.amplitude_vpp).abs() > 0.001 {
+            self.amplitude_vpp = read.amplitude_vpp;
         }
         if (self.offset_v - read.offset_v).abs() > 0.0015 {
             self.offset_v = read.offset_v;
@@ -687,8 +696,8 @@ impl AwgSettings {
     pub fn limit(&mut self) {
         let max = self.waveform.max_frequency();
         self.frequency_hz = self.frequency_hz.clamp(1, max);
-        self.amplitude_v = millivolts(self.amplitude_v.clamp(0.0, AWG_MAX_LEVEL));
-        let room = AWG_MAX_LEVEL - self.amplitude_v;
+        self.amplitude_vpp = amplitude_step(self.amplitude_vpp.clamp(0.0, 2.0 * AWG_MAX_LEVEL));
+        let room = AWG_MAX_LEVEL - self.amplitude_vpp / 2.0;
         self.offset_v = millivolts(self.offset_v.clamp(-room, room));
         self.duty_square = self.duty_square.min(100);
         self.duty_ramp = self.duty_ramp.min(100);
@@ -722,16 +731,16 @@ impl AwgSettings {
         // The device refuses an amplitude that does not fit to the offset
         // it has, and the other way round: the amplitude first if it gets
         // smaller, so that each fits to what the device has by then.
-        let amplitude = f64::from(self.amplitude_v);
+        let amplitude = f64::from(self.amplitude_vpp);
         let offset = f64::from(self.offset_v);
         let mut levels: Vec<Action> = Vec::new();
-        if changed(|s| s.amplitude_v as f64) {
+        if changed(|s| s.amplitude_vpp as f64) {
             levels.push(Box::new(move |d| d.set_amplitude(amplitude)));
         }
         if changed(|s| s.offset_v as f64) {
             levels.push(Box::new(move |d| d.set_generator_offset(offset)));
         }
-        if applied.is_some_and(|a| a.amplitude_v < self.amplitude_v) {
+        if applied.is_some_and(|a| a.amplitude_vpp < self.amplitude_vpp) {
             levels.reverse();
         }
         actions.extend(levels);
@@ -825,7 +834,7 @@ mod tests {
         GeneratorSettings {
             waveform: settings.waveform.waveform(),
             frequency: f64::from(settings.frequency_hz),
-            amplitude: f64::from(settings.amplitude_v),
+            amplitude: f64::from(settings.amplitude_vpp),
             offset: f64::from(settings.offset_v),
             duty_cycle: f64::from(settings.duty_square),
             symmetry: f64::from(settings.duty_ramp),
@@ -993,7 +1002,7 @@ mod tests {
         let mut awg = AwgSettings {
             waveform: AwgType::Ramp,
             frequency_hz: 30_000_000,
-            amplitude_v: 2.0,
+            amplitude_vpp: 4.0,
             offset_v: -1.0,
             trap_rise: 60,
             trap_high: 30,
@@ -1002,7 +1011,7 @@ mod tests {
         };
         awg.limit();
         assert_eq!(awg.frequency_hz, 1_000_000);
-        assert_eq!(awg.amplitude_v, 2.0);
+        assert_eq!(awg.amplitude_vpp, 4.0);
         assert_eq!(awg.offset_v, -0.5);
         assert_eq!((awg.trap_rise, awg.trap_high, awg.trap_fall), (60, 30, 10));
         assert_eq!(awg.trap_low(), 0);
@@ -1031,9 +1040,9 @@ mod tests {
         for action in applied.diff(None) {
             action(&mut device).unwrap();
         }
-        for (amplitude_v, offset_v) in [(0.5, 2.0), (2.0, 0.0), (0.5, -2.0), (1.0, 0.5)] {
+        for (amplitude_vpp, offset_v) in [(1.0, 2.0), (4.0, 0.0), (1.0, -2.0), (2.0, 0.5)] {
             let next = AwgSettings {
-                amplitude_v,
+                amplitude_vpp,
                 offset_v,
                 ..applied.clone()
             };
@@ -1043,7 +1052,7 @@ mod tests {
             let read = device.generator_settings().unwrap();
             assert_eq!(
                 (read.amplitude as f32, read.offset as f32),
-                (amplitude_v, offset_v)
+                (amplitude_vpp, offset_v)
             );
             applied = next;
         }
@@ -1078,11 +1087,16 @@ mod tests {
 
         // Cut off by the device: still what was sent.
         let mut read = readback(&awg);
-        read.amplitude = 0.999;
+        read.offset = 0.001;
         read.duty_cycle = 49.0;
         let sent = awg.clone();
         awg.follow(&read);
         assert_eq!(awg, sent);
+
+        // One step of the amplitude, 2 mV, is another value.
+        read.amplitude = 1.998;
+        awg.follow(&read);
+        assert_eq!(awg.amplitude_vpp, 1.998);
 
         // Changed with the keys of the device.
         read.rise = 10.0;

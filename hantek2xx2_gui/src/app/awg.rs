@@ -181,18 +181,20 @@ impl ScopeApp {
                     ui.end_row();
 
                     // Amplitude and offset share what the output can do.
-                    let room = AWG_MAX_LEVEL - awg.offset_v.abs();
+                    // The amplitude is the peak-to-peak voltage, as on
+                    // the device's screen.
+                    let room = 2.0 * (AWG_MAX_LEVEL - awg.offset_v.abs());
                     ui.label("Amplitude");
                     ui.add(
-                        egui::DragValue::new(&mut awg.amplitude_v)
+                        egui::DragValue::new(&mut awg.amplitude_vpp)
                             .range(0.0..=room)
                             .speed(0.01)
                             .fixed_decimals(3)
-                            .suffix(" V"),
+                            .suffix(" Vpp"),
                     );
                     ui.end_row();
 
-                    let room = AWG_MAX_LEVEL - awg.amplitude_v;
+                    let room = AWG_MAX_LEVEL - awg.amplitude_vpp / 2.0;
                     ui.label("Offset");
                     ui.add(
                         egui::DragValue::new(&mut awg.offset_v)
@@ -239,7 +241,8 @@ impl ScopeApp {
             });
             ui.add_space(4.0);
             ui.weak(format!(
-                "The output stays within ±{} V: amplitude plus offset cannot exceed it.",
+                "The amplitude is the peak-to-peak voltage. The output stays within ±{} V: \
+                 half the amplitude plus the offset cannot exceed it.",
                 AWG_MAX_LEVEL
             ));
         });
@@ -283,7 +286,8 @@ impl ScopeApp {
                             .on_hover_text(
                                 "Load a table from a file into Arbitrary: 2 to 1024 codes \
                                  from 0 to 4095, separated by commas or line breaks. 0 is the \
-                                 offset less the amplitude, 4095 the offset plus the amplitude.",
+                                 offset less half the amplitude, 4095 the offset plus half \
+                                 the amplitude.",
                             )
                             .clicked()
                         {
@@ -438,8 +442,8 @@ impl ScopeApp {
             "{}    {}    {} … {}",
             awg_type_label(&awg.waveform),
             format_si(awg.frequency_hz as f64, "Hz"),
-            format_volts(awg.offset_v - awg.amplitude_v),
-            format_volts(awg.offset_v + awg.amplitude_v),
+            format_volts(awg.offset_v - awg.amplitude_vpp / 2.0),
+            format_volts(awg.offset_v + awg.amplitude_vpp / 2.0),
         );
         let (state, state_color) = match (&self.link, self.awg_output) {
             (Link::Connected(_), Some(true)) => ("ON", OK_COLOR),
@@ -457,7 +461,7 @@ impl ScopeApp {
             ui.available_size(),
             &Waveform {
                 shape: &shape,
-                amplitude: awg.amplitude_v,
+                amplitude: awg.amplitude_vpp / 2.0,
                 offset: awg.offset_v,
                 limit: AWG_MAX_LEVEL,
                 times: &times,

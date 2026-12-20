@@ -30,6 +30,17 @@ one is found.
   one saved before the GUI connected too.
   The dialogs of `Open…` and `Save as…` were not run. Not tried on a
   device.
+- Of the firmware at `87e18b4`, which answers as OpenOSC Panel's
+  `COMMANDS.md` asks, on the virtual device only: the tests of the
+  library and of the worker, with the amplitude of the generator as the
+  peak-to-peak voltage, the parts of a capture at 100 ms/div and of the
+  roll under one number, and a capture without a trigger placed where
+  it was before. And the GUI through the MCP server, with a DC level
+  on CH1 and so no trigger: a capture at 1 ms/div and one at
+  100 ms/div from the left edge of the screen, the latter drawn in
+  parts, the roll mode, and the amplitude of the generator set, read
+  back and refused where it does not fit the offset. Not tried on a
+  device.
 - The multimeter on a 2C72, with a battery and a resistor: `Hold`, also by
   the `Run/Stop` key of the device, `Relative`, `Reset` and the
   statistics.
@@ -126,7 +137,7 @@ one is found.
 4. The firmware at `d7d2382` has what this program does not use yet, as
    its `docs/scpi.md` and its commits say; none of it was run from here,
    on a device or on the virtual one but the slots. `FIRMWARE` in
-   `.github/workflows/ci.yml` is at `278d62e`.
+   `.github/workflows/ci.yml` is at `87e18b4`.
    1. The zero calibration, which this program does not start at all:
       `CAL:ZERO` now takes about 70 s, is of both channels, wants the
       probes disconnected and not the inputs shorted, and leaves both
@@ -154,7 +165,23 @@ one is found.
       of the factory calibration, `CAL:FACT?`, which `tools/scpi.py
       --factory` of the firmware does already. `SYST:STOR?` has `damaged` and `absent`
       now; the library does not ask it.
-5. Later, if at all: the transitions of the connection and the capture out
+5. The firmware has no query that tells how many points the capture it
+   holds has, without reading a channel: from 100 ms/div on the library
+   asks `WAV:SEQ?`, `CHAN1:DISP?` and `WAV:PRE?` before each frame for
+   it (`Instrument::held`), every 50 ms at the most
+   (`Instrument::held_pause`), because `WAV:PRE?` has the device copy a
+   channel. Seen on a 2C72 at 100 and 500 ms/div, in the scan and in
+   the roll mode: four parts a second with 20 questions a second. A
+   query of the number and the points together, in the
+   firmware, would be one line. Nor does the firmware tell what a
+   capture was taken with: one without a trigger that was taken before
+   the roll mode or the horizontal position changed, and is read only
+   after, is placed by the new settings (`Instrument::placement`). And what
+   `Instrument::frame` does with a capture without a trigger relies on
+   how many samples the firmware takes before the trigger (`PRE`,
+   `SCAN_MARGIN`, `SCAN_PRE_LEAST` in `instrument.rs`): to be seen on a
+   device, in the auto sweep without a signal and in the roll mode.
+6. Later, if at all: the transitions of the connection and the capture out
    of `ScopeApp`, to be tested without a window; the emulator of OpenOSC in
    one job of the CI, at a pinned commit, which fails without it. The
    number of channels in `Capabilities` comes with the ZT702S (item 1).

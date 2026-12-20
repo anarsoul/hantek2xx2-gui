@@ -292,9 +292,9 @@ fn each_frame_is_another_capture() {
         last = next;
     }
     // The number goes on without a frame being read.
-    let first = scope.sequence().unwrap();
+    let first = scope.held().unwrap();
     std::thread::sleep(Duration::from_millis(500));
-    assert_ne!(scope.sequence().unwrap(), first);
+    assert_ne!(scope.held().unwrap(), first);
     // Stopped, the capture is held.
     scope.stop().unwrap();
     let held = scope.frame().unwrap();

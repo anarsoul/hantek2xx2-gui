@@ -10,8 +10,8 @@ use std::ops::RangeInclusive;
 pub const SAMPLES: usize = 512;
 /// How many slots there are, numbered 1 to 4: `ARB1` to `ARB4`.
 pub const SLOTS: usize = 4;
-/// The highest code of a table: the offset plus the amplitude. 0 is the
-/// offset less the amplitude.
+/// The highest code of a table: the offset plus half the amplitude. 0 is
+/// the offset less half the amplitude.
 pub const CODE_MAX: u16 = 4095;
 /// How many codes a table has.
 pub const POINTS: RangeInclusive<usize> = 2..=1024;

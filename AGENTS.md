@@ -76,6 +76,17 @@ answers. What matters most for this program:
   of that moment: preamble and data, and the two channels, are of the
   same capture only while the scope is stopped. The preamble has what
   turns a byte into volts and an index into seconds.
+- The parts of a capture that is still taken, and those of the roll
+  until it has 3072 points, have the number of their capture and more
+  points each. `WAV:SEQ?` tells the number only: the points are in
+  `WAV:PRE?` of a channel that is on. The roll with all its points is
+  another capture each time it is read.
+- A capture without a trigger, in the roll mode and in the auto sweep
+  when none came (`TRIG:STAT?` answers `AUTO`), has an x origin of 0:
+  the time is counted from its first point. `Instrument::frame` places
+  it where the device's screen has it.
+- `SOUR:VOLT` is the peak-to-peak voltage, 0 V to 5 V in steps of 2 mV.
+  Half of it and the offset together are 2.5 V at the most.
 - V/div and the time base outside their range are set to the end of the
   range, without an error. The other values are refused, with `-222` or
   `-224`.
@@ -157,7 +168,10 @@ address, and with `--renderer glow` where there is no GPU. With `--mcp` it is dr
 server, by `curl` as well: `--mcp-port` for another port than 2072, which a
 program of the user may have. Set `XDG_CONFIG_HOME` and `XDG_STATE_HOME` to
 a temporary folder for such a run, so that the user's own settings are not
-written over.
+written over. Take `WAYLAND_DISPLAY` out of the environment too
+(`env -u WAYLAND_DISPLAY`): with it the window opens on the user's desktop
+and not under `xvfb-run`, and the MCP server does not answer while it is
+not drawn.
 
 Of the pictures of `hantek2xx2_gui/README.md`, those of the multimeter and
 of the generator are of the virtual device. The five of the PDM stream

@@ -18,6 +18,7 @@ mod openosc;
 use std::io::{self, Read, Write};
 use std::time::Duration;
 
+use log::debug;
 use thiserror::Error;
 
 pub use capabilities::Capabilities;
@@ -48,6 +49,21 @@ const QUIET: Duration = Duration::from_millis(200);
 const OPENOSC_AUTO_SET_TIMEOUT: Duration = Duration::from_secs(60);
 /// The points of a capture of hantek2xx2-fw.
 pub const DEPTH: usize = 3072;
+/// From this time base on, in s/div, a capture is read in parts while it
+/// is taken, and there is the roll mode.
+const SCAN_FROM: f64 = 0.1;
+/// The samples before the trigger at the time bases below [`SCAN_FROM`]:
+/// the half of a capture.
+const PRE: f64 = 1536.0;
+/// From [`SCAN_FROM`] on a capture begins this many samples left of the
+/// screen, which is 12 divisions of 100 samples, and has this many before
+/// the trigger at the least.
+const SCAN_MARGIN: f64 = 32.0;
+const SCAN_PRE_LEAST: f64 = 40.0;
+/// From [`SCAN_FROM`] on the device has more of a capture four times a
+/// second, and telling how much costs it a copy of a channel: it is not
+/// to be asked much more often than that.
+const PART_POLL: Duration = Duration::from_millis(50);
 /// The bytes of the calibration record of the FPGA:
 /// [`Instrument::calibration_record`].
 pub const CALIBRATION_RECORD_LEN: usize = 768;
@@ -411,7 +427,8 @@ pub struct GeneratorSettings {
     pub waveform: Waveform,
     /// In Hz.
     pub frequency: f64,
-    /// The peak, in V: the signal goes this far both ways from the offset.
+    /// The peak-to-peak voltage, in V: the signal goes half of it both
+    /// ways from the offset.
     pub amplitude: f64,
     /// In V.
     pub offset: f64,
@@ -608,6 +625,43 @@ impl<'a> Fields<'a> {
     }
 }
 
+/// A capture as far as it was taken. From 100 ms/div on, and in the roll
+/// mode until it has all its points, a capture is read in parts while it
+/// is taken: they have its number, and more points each. Another number
+/// is another capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    /// The number of the capture: [`Frame::sequence`].
+    pub sequence: u32,
+    /// How many points of a channel there are, where that was asked:
+    /// [`Instrument::held`] does not ask below 100 ms/div, where every
+    /// capture is a whole one, nor OpenOSC, whose number alone tells a
+    /// capture.
+    pub points: Option<usize>,
+}
+
+impl Part {
+    /// Whether this, which the device holds, is more than `read`, which
+    /// was read of it: another capture, or another part of the same one.
+    /// Where the points of one of them were not asked, the number alone
+    /// tells: a capture that was read as a part is not another one after
+    /// a faster time base was chosen.
+    pub fn is_news(&self, read: &Part) -> bool {
+        self.sequence != read.sequence
+            || matches!((self.points, read.points), (Some(held), Some(read)) if held != read)
+    }
+}
+
+/// What a slow capture without a trigger is placed by: see
+/// [`Instrument::frame`].
+#[derive(Debug, Clone, Copy)]
+struct Placement {
+    /// The number of the capture that it was asked for.
+    sequence: u32,
+    roll: bool,
+    time_offset: f64,
+}
+
 /// A device.
 pub struct Instrument<T> {
     scpi: Scpi<T>,
@@ -615,6 +669,8 @@ pub struct Instrument<T> {
     /// How long a capture takes at the time base that was seen last: for
     /// how long to wait for a frame, not for what the device is set to.
     capture_time: Duration,
+    /// That time base, in s/div.
+    time_scale: f64,
     /// A reply did not come in time: what comes late is not the reply to
     /// what is asked next.
     stale: bool,
@@ -626,6 +682,8 @@ pub struct Instrument<T> {
     partial: bool,
     /// The multimeter of OpenOSC.
     meter: Option<openosc::meter::Meter>,
+    /// What the last slow capture without a trigger was placed by.
+    placement: Option<Placement>,
 }
 
 impl Instrument<SerialPort> {
@@ -691,10 +749,12 @@ impl<T: Read + Write> Instrument<T> {
             scpi,
             identity,
             capture_time: Duration::ZERO,
+            time_scale: 0.0,
             stale: false,
             window: None,
             partial: false,
             meter,
+            placement: None,
         };
         // OpenOSC as a multimeter has no scope to ask, and is asked before
         // a frame.
@@ -742,6 +802,7 @@ impl<T: Read + Write> Instrument<T> {
             (seconds * DEPTH as f64 / 100.0).clamp(0.0, 20_000.0)
         };
         self.capture_time = Duration::from_secs_f64(capture);
+        self.time_scale = seconds;
     }
 
     /// Does `ask` with the client. After a reply that did not come in
@@ -1145,7 +1206,7 @@ impl<T: Read + Write> Instrument<T> {
             return self.openosc_frame();
         }
         let timeout = self.capture_time + FRAME_PATIENCE;
-        let frame = self.ask(|scpi| scpi.query_frame_within(timeout))?;
+        let mut frame = self.ask(|scpi| scpi.query_frame_within(timeout))?;
         // A key of the device may have changed the time base.
         if let Some(channel) = frame.channels.first() {
             let seconds = channel.preamble.x_increment * 100.0;
@@ -1153,7 +1214,90 @@ impl<T: Read + Write> Instrument<T> {
                 self.saw_time_scale(seconds);
             }
         }
+        self.place_untriggered(&mut frame)?;
         Ok(frame)
+    }
+
+    /// Whether the roll mode is on and where the middle of the screen
+    /// is, for the capture `sequence`. A change of either begins another
+    /// capture, so they are asked once for each: a capture that is read
+    /// again after they changed, as the one that a stopped scope holds,
+    /// stays where it was.
+    ///
+    /// The device does not tell what a capture was taken with: one that
+    /// was taken before the settings changed and is read only after is
+    /// placed by the new ones.
+    fn placement(&mut self, sequence: u32) -> Result<Placement> {
+        let last = self.placement;
+        if let Some(last) = last
+            && last.sequence == sequence
+        {
+            return Ok(last);
+        }
+        let asked = self.query_line("ACQ:ROLL?;TIM:OFFS?").and_then(|reply| {
+            let mut fields = Fields::new(&reply);
+            Ok((fields.flag()?, fields.number()?))
+        });
+        match (asked, last) {
+            (Ok((roll, time_offset)), _) => {
+                let placement = Placement {
+                    sequence,
+                    roll,
+                    time_offset,
+                };
+                self.placement = Some(placement);
+                Ok(placement)
+            }
+            (Err(error @ InstrumentError::Scpi(ScpiError::Io(_))), _) | (Err(error), None) => {
+                Err(error)
+            }
+            // The frame was read and does not come again while the scope
+            // runs: it is not lost for this, but placed as the one
+            // before, and the next one asks again.
+            (Err(error), Some(last)) => {
+                debug!("can not ask where a capture is to be placed: {error}");
+                Ok(last)
+            }
+        }
+    }
+
+    /// Gives a capture that was taken without a trigger the times that it
+    /// is shown at. The device counts them from its first point, an x
+    /// origin of 0: in the roll mode, and in the auto sweep when no
+    /// trigger came. One with a trigger never begins at it. The points
+    /// are placed as if the trigger was where it is set to be, which is
+    /// where the screen of the device has them, and in the roll mode so
+    /// that the newest is one interval before 0.
+    fn place_untriggered(&mut self, frame: &mut Frame) -> Result<()> {
+        let Some(first) = frame.channels.first().map(|channel| channel.preamble) else {
+            return Ok(());
+        };
+        let increment = first.x_increment;
+        if first.x_origin != 0.0 || !increment.is_finite() || increment <= 0.0 {
+            return Ok(());
+        }
+        let time_scale = increment * 100.0;
+        let origin = if time_scale < SCAN_FROM * (1.0 - 1e-6) {
+            -PRE * increment
+        } else {
+            let Placement {
+                roll, time_offset, ..
+            } = self.placement(frame.sequence)?;
+            if roll {
+                -(first.points as f64) * increment
+            } else {
+                // The left edge of the screen is six divisions before its
+                // middle.
+                let begins = time_offset - 6.0 * time_scale - SCAN_MARGIN * increment;
+                begins.min(-SCAN_PRE_LEAST * increment)
+            }
+        };
+        for channel in &mut frame.channels {
+            if channel.preamble.x_origin == 0.0 {
+                channel.preamble.x_origin = origin;
+            }
+        }
+        Ok(())
     }
 
     /// Whether `frame`, the last that [`Self::frame`] gave, is a whole
@@ -1245,22 +1389,82 @@ impl<T: Read + Write> Instrument<T> {
         Ok(window)
     }
 
-    /// The number of the capture that the scope holds: another number
-    /// is another capture. It tells without waiting whether
-    /// [`Self::frame`] has a new one.
-    pub fn sequence(&mut self) -> Result<u32> {
-        // `WAV:SEQ?` of OpenOSC has the device keep the capture it tells
-        // the number of, and tells the same one from then on.
-        let query = if self.is_openosc() {
-            "ACQ:FRAM?"
-        } else {
-            "WAV:SEQ?"
+    /// The capture that the scope holds, as far as it was taken. It tells
+    /// without waiting whether [`Self::frame`] has something new: another
+    /// capture, or more points of the one that [`Self::part`] tells of the
+    /// last frame, by [`Part::is_news`]. Not to be asked again before
+    /// [`Self::held_pause`] is over.
+    pub fn held(&mut self) -> Result<Part> {
+        let number = |reply: String| -> Result<u32> {
+            let parsed = reply.trim().parse();
+            parsed.map_err(|_| ScpiError::Unexpected { reply }.into())
         };
-        let reply = self.ask(|scpi| scpi.query_text(query))?;
-        reply
-            .trim()
-            .parse()
-            .map_err(|_| ScpiError::Unexpected { reply }.into())
+        if self.is_openosc() {
+            // `WAV:SEQ?` of OpenOSC has the device keep the capture it
+            // tells the number of, and tells the same one from then on.
+            let sequence = number(self.ask(|scpi| scpi.query_text("ACQ:FRAM?"))?)?;
+            return Ok(Part {
+                sequence,
+                points: None,
+            });
+        }
+        // Below that every capture is a whole one. The one that a
+        // stopped scope holds may be of a slower time base and a part:
+        // its number tells it.
+        if !self.reads_parts() {
+            let sequence = number(self.ask(|scpi| scpi.query_text("WAV:SEQ?"))?)?;
+            return Ok(Part {
+                sequence,
+                points: None,
+            });
+        }
+        // The device tells how many points there are in the preamble of
+        // a channel only, and only of one that is on.
+        let reply = self.query_line("WAV:SEQ?;CHAN1:DISP?")?;
+        let mut fields = Fields::new(&reply);
+        let sequence = number(fields.text()?.to_string())?;
+        let channel = if fields.flag()? { 1 } else { 2 };
+        self.ask(|scpi| scpi.command(&format!("WAV:SOUR CHAN{channel}")))?;
+        let points = match self.query_word("WAV:PRE?", Preamble::parse) {
+            Ok(preamble) => preamble.points,
+            Err(error) if error.code() == Some(NO_DATA) => 0,
+            Err(error) => return Err(error),
+        };
+        Ok(Part {
+            sequence,
+            points: Some(points),
+        })
+    }
+
+    /// Whether captures come in parts at the time base that was seen
+    /// last.
+    fn reads_parts(&self) -> bool {
+        !self.is_openosc() && self.time_scale >= SCAN_FROM * (1.0 - 1e-6)
+    }
+
+    /// How long to leave the device alone after [`Self::held`] before it
+    /// is asked again. Where captures come in parts there is more of one
+    /// four times a second only, and the device copies a channel to tell
+    /// how much: asked without a pause it has less time for its captures.
+    pub fn held_pause(&self) -> Duration {
+        if self.reads_parts() {
+            PART_POLL
+        } else {
+            Duration::ZERO
+        }
+    }
+
+    /// Which capture `frame` is, and how much of it: what [`Self::held`]
+    /// tells while the device has no more than that.
+    pub fn part(&self, frame: &Frame) -> Part {
+        let points = match frame.channels.first() {
+            Some(channel) if !self.is_openosc() => Some(channel.points.len()),
+            _ => None,
+        };
+        Part {
+            sequence: frame.sequence,
+            points,
+        }
     }
 
     /// The time of the middle of the screen, in s from the trigger.
@@ -1439,7 +1643,8 @@ impl<T: Read + Write> Instrument<T> {
         self.command(&format!("SOUR:FREQ {}", hertz.round()))
     }
 
-    /// The peak in V, up to 2.5 V together with the offset.
+    /// The peak-to-peak voltage in V, 0 V to 5 V in steps of 2 mV. Half
+    /// of it and the offset together are 2.5 V at the most.
     pub fn set_amplitude(&mut self, volts: f64) -> Result<()> {
         self.command(&format!("SOUR:VOLT {}", number(volts)))
     }
@@ -1481,8 +1686,8 @@ impl<T: Read + Write> Instrument<T> {
     }
 
     /// Loads one period of [`Waveform::Arbitrary`]: 2 to 1024 codes,
-    /// from 0, the offset less the amplitude, to 4095, the offset plus
-    /// the amplitude. The device plays 512 samples a period, each code
+    /// from 0, the offset less half the amplitude, to 4095, the offset
+    /// plus half the amplitude. The device plays 512 samples a period, each code
     /// for 512 / `codes.len()` of them. If the waveform is selected, the
     /// output changes at once. The table is kept until the next one or
     /// until the device is turned off.

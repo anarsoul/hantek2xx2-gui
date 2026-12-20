@@ -11,7 +11,7 @@ use eframe::egui;
 use hantek2xx2_lib::instrument::arbitrary::SLOTS;
 use hantek2xx2_lib::instrument::{
     Capabilities, DmmStatistics, Firmware, GeneratorSettings, Instrument, InstrumentError, Mode,
-    Port, ScopeSettings, TimeMode, TriggerState,
+    Part, Port, ScopeSettings, TimeMode, TriggerState,
 };
 use hantek2xx2_lib::scpi::{Frame, ScpiError};
 use hantek2xx2_lib::serial::{self, PortInfo, SerialError};
@@ -491,9 +491,14 @@ struct Worker {
     done: Arc<AtomicBool>,
     ctx: egui::Context,
     device: Option<Device>,
-    /// The number of the capture that was read last: the device gives the
-    /// one it holds again while it has no other.
-    sequence: Option<u32>,
+    /// The capture that was read last, as far as it was taken then: the
+    /// device gives the one it holds again while it has no more.
+    part: Option<Part>,
+    /// The number of the capture that the device held when a single
+    /// capture was asked for: it began before, and is not the one.
+    skip: Option<u32>,
+    /// When the device was asked last what it holds.
+    asked_at: Instant,
     acquire: AcquireMode,
     /// Settings were changed and not read back yet.
     readback_pending: bool,
@@ -586,7 +591,9 @@ impl Worker {
             done,
             ctx,
             device: None,
-            sequence: None,
+            part: None,
+            skip: None,
+            asked_at: Instant::now(),
             acquire: AcquireMode::Stop,
             readback_pending: false,
             unread: Unread::default(),
@@ -889,6 +896,7 @@ impl Worker {
                 self.capture_at = Instant::now();
                 let was = self.acquire;
                 self.acquire = acquire;
+                self.skip = None;
                 let result = match (was, self.acquire) {
                     (AcquireMode::Stop, AcquireMode::Run | AcquireMode::Single) => {
                         self.begin_acquiring(true)
@@ -933,10 +941,16 @@ impl Worker {
         }
         self.set_halted(stopped && !start);
         self.lock()?;
-        // What is shown is to be newer than the request for it: not the
-        // capture that the device holds now.
+        // What is shown is to be newer than the request for it: not what
+        // the device holds now. Of a slow capture that it is taking, the
+        // parts that come from here on are shown, as on its screen.
         if let Some(device) = self.device.as_mut() {
-            self.sequence = Some(device.sequence()?);
+            let held = device.held()?;
+            self.part = Some(held);
+            // The one capture is to have begun after it was asked for.
+            if self.acquire == AcquireMode::Single {
+                self.skip = Some(held.sequence);
+            }
         }
         // The last word on it, whatever was told before: locked, the
         // device is not asked again.
@@ -1045,7 +1059,8 @@ impl Worker {
         };
         self.firmware = identity.firmware.clone();
         let name = format!("{maker} {}", identity.model);
-        self.sequence = None;
+        self.part = None;
+        self.skip = None;
         self.device = Some(device);
         Ok((name, settings, through))
     }
@@ -1249,12 +1264,18 @@ impl Worker {
             return;
         };
 
+        // The device is left the time it needs between two questions.
+        let pause = device.held_pause();
+        if let Some(wait) = pause.checked_sub(self.asked_at.elapsed()) {
+            thread::sleep(wait);
+        }
         let started = Instant::now();
+        self.asked_at = started;
         // Asked first, not waited for with the frame: that takes as long
         // as a capture does, half a minute at 1 s/div.
-        let held = self.sequence;
-        let result = device.sequence().and_then(|sequence| {
-            if held == Some(sequence) {
+        let (read, skip) = (self.part, self.skip);
+        let result = device.held().and_then(|held| {
+            if read.is_some_and(|read| !held.is_news(&read)) || skip == Some(held.sequence) {
                 return Ok(None);
             }
             match device.frame() {
@@ -1271,12 +1292,12 @@ impl Worker {
             }
             // Nothing of it yet.
             Ok(Some(frame)) if frame.channels.iter().all(|it| it.points.is_empty()) => {
-                self.sequence = Some(frame.sequence);
+                self.part = Some(device.part(&frame));
                 self.tell_waiting();
                 thread::sleep(WAIT_DELAY);
             }
             Ok(Some(frame)) => {
-                self.sequence = Some(frame.sequence);
+                self.part = Some(device.part(&frame));
                 let complete = device.is_complete(&frame);
                 // Captures come again: it was started at the device. Not
                 // after the first, which is the one it was stopped with.
@@ -1368,6 +1389,8 @@ mod tests {
         address: String,
         /// The next line with this in it does not get to the device.
         lose: Arc<Mutex<Option<&'static str>>>,
+        /// The lines that the program sent.
+        sent: Arc<Mutex<Vec<String>>>,
     }
 
     impl Lossy {
@@ -1376,7 +1399,8 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap().to_string();
             let lose = Arc::new(Mutex::new(None));
-            let (device, losing) = (device.to_owned(), lose.clone());
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let (device, losing, lines) = (device.to_owned(), lose.clone(), sent.clone());
             thread::spawn(move || -> io::Result<()> {
                 let (program, _) = listener.accept()?;
                 let mut to_device = TcpStream::connect(device)?;
@@ -1384,6 +1408,8 @@ mod tests {
                 thread::spawn(move || io::copy(&mut replies, &mut to_program));
                 for line in BufReader::new(program).split(b'\n') {
                     let mut line = line?;
+                    let text = String::from_utf8_lossy(&line).into_owned();
+                    lines.lock().unwrap().push(text);
                     let mut lose = losing.lock().unwrap();
                     if lose.is_some_and(|text| String::from_utf8_lossy(&line).contains(text)) {
                         *lose = None;
@@ -1394,7 +1420,18 @@ mod tests {
                 }
                 to_device.shutdown(std::net::Shutdown::Both)
             });
-            Self { address, lose }
+            Self {
+                address,
+                lose,
+                sent,
+            }
+        }
+
+        /// How many of the lines that the program sent have `text` in
+        /// them.
+        fn sent(&self, text: &str) -> usize {
+            let sent = self.sent.lock().unwrap();
+            sent.iter().filter(|line| line.contains(text)).count()
         }
 
         fn lose(&self, text: &'static str) {
@@ -1959,6 +1996,75 @@ mod tests {
             "{points:?}"
         );
         assert!(points[0] < 3072 && points.ends_with(&[3072]), "{points:?}");
+    }
+
+    /// The device copies a channel to tell how much of a slow capture
+    /// there is: it is asked a few times for each part, not without a
+    /// pause.
+    #[test]
+    fn slow_capture_is_asked_for_with_pauses() {
+        let Some(simulator) = Simulator::start(&["--ch1", "dc,1"]) else {
+            return;
+        };
+        let between = Lossy::to(&simulator.address);
+        let handle = DeviceHandle::spawn(egui::Context::default());
+        connect(&handle, &between.address);
+        handle.send(Command::Apply(vec![Box::new(|device| {
+            device.set_time_scale(0.1)?;
+            device.set_time_mode(TimeMode::Roll)
+        })]));
+        handle.send(acquire(AcquireMode::Run));
+        events_until(&handle, |event| matches!(event, Event::Capture(_)));
+        let (since, asked) = (Instant::now(), between.sent("WAV:PRE?"));
+        let mut parts = 0;
+        while since.elapsed() < Duration::from_secs(2) {
+            let captures = handle
+                .poll()
+                .filter(|event| matches!(event, Event::Capture(_)));
+            parts += captures.count();
+            thread::sleep(Duration::from_millis(2));
+        }
+        let asked = between.sent("WAV:PRE?") - asked;
+        // Four parts a second, and no more than 20 questions.
+        assert!(parts >= 4, "{parts} parts");
+        assert!(asked <= 45, "asked {asked} times for {parts} parts");
+    }
+
+    /// A slow capture that the scope was taking when a single one was
+    /// asked for is not it: the one that begins after is.
+    #[test]
+    fn single_capture_begins_after_it_was_asked_for() {
+        let Some((handle, _)) = virtual_scope("dc,1") else {
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        handle.send(Command::Apply(vec![Box::new(move |device| {
+            device.set_time_scale(0.1)?;
+            // Until it takes one at this time base, and has some of it.
+            loop {
+                let held = device.held()?;
+                if held
+                    .points
+                    .is_some_and(|points| (500..2000).contains(&points))
+                {
+                    let _ = tx.send(held.sequence);
+                    return Ok(());
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        })]));
+        let before = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        handle.send(acquire(AcquireMode::Single));
+        let events = events_within(&handle, 15, |event| matches!(event, Event::SingleTaken));
+        let captures: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Capture(capture) => Some(capture.frame.sequence),
+                _ => None,
+            })
+            .collect();
+        assert!(!captures.is_empty());
+        assert!(captures.iter().all(|&it| it != before), "{captures:?}");
     }
 
     #[test]

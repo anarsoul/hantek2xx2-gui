@@ -159,8 +159,27 @@ of the protocol of Hantek's firmware is left in the library.
 - The worker sends frames as they come, the parts of a capture at
   100 ms/div and slower too, and `screen::decode` places them by their
   preambles and the time base and position the GUI has. It asks
-  `WAV:SEQ?` first and reads a frame only when the number is another:
-  the query for a frame waits as long as a capture takes.
+  `Instrument::held` first and reads a frame only when that is another
+  capture than the last frame, or more points of it: the query for a
+  frame waits as long as a capture takes. The parts of a capture have
+  one number, so from 100 ms/div on `held` asks `WAV:SEQ?` and, for the
+  points, `WAV:PRE?` of a channel that is on. That costs the device a
+  copy of the channel: the worker waits `Instrument::held_pause`, 50 ms,
+  between two of them. Below 100 ms/div the points are not asked, and
+  `Part::is_news` goes by the number alone: the part that a stopped
+  scope holds is not read again after a faster time base was chosen.
+  A slow capture that the device was taking when `Single` began the
+  capturing is left out: the one that begins after is the single one.
+- A capture without a trigger, in the roll mode and in the auto sweep
+  when none came, has an x origin of 0 from the device.
+  `Instrument::frame` places it as OpenOSC's are placed: as if the
+  trigger was where it is set to be, which is where the device's screen
+  has it, and in the roll mode with the newest point one interval
+  before 0. `ACQ:ROLL?` and `TIM:OFFS?` are asked for that from
+  100 ms/div on, once for each capture number: a change of either
+  begins another capture, so the one that a stopped scope holds stays
+  where it was when they change. If they cannot be asked, the frame is
+  placed as the one before and not lost.
 - The single sweep of the device is not used: the GUI takes one capture
   and stops, with the device in the normal sweep. What the device reports
   as normal stays `Single` in the GUI if it was.

@@ -1266,7 +1266,7 @@ fn generator_json(awg: &AwgSettings, output: Option<bool>) -> Value {
     json!({
         "waveform": name_of(&awg.waveform, &WAVEFORMS),
         "frequency_hz": awg.frequency_hz,
-        "amplitude_v": tidy(awg.amplitude_v as f64),
+        "amplitude_vpp": tidy(awg.amplitude_vpp as f64),
         "offset_v": tidy(awg.offset_v as f64),
         "square_high_percent": awg.duty_square,
         "ramp_rise_percent": awg.duty_ramp,
@@ -1283,7 +1283,7 @@ fn set_generator(awg: &mut AwgSettings, value: &Value) -> Result<Option<bool>, S
     const KEYS: [&str; 10] = [
         "waveform",
         "frequency_hz",
-        "amplitude_v",
+        "amplitude_vpp",
         "offset_v",
         "square_high_percent",
         "ramp_rise_percent",
@@ -1307,17 +1307,17 @@ fn set_generator(awg: &mut AwgSettings, value: &Value) -> Result<Option<bool>, S
         ));
     }
     let limit = AWG_MAX_LEVEL as f64;
-    if let Some(value) = map.get("amplitude_v") {
-        awg.amplitude_v = number(value, "amplitude_v", 0.0..=limit)? as f32;
+    if let Some(value) = map.get("amplitude_vpp") {
+        awg.amplitude_vpp = number(value, "amplitude_vpp", 0.0..=2.0 * limit)? as f32;
     }
     if let Some(value) = map.get("offset_v") {
         awg.offset_v = number(value, "offset_v", -limit..=limit)? as f32;
     }
-    if awg.amplitude_v + awg.offset_v.abs() > AWG_MAX_LEVEL + 1e-6 {
+    if awg.amplitude_vpp / 2.0 + awg.offset_v.abs() > AWG_MAX_LEVEL + 1e-6 {
         return Err(format!(
-            "The output must stay within ±{AWG_MAX_LEVEL} V: an amplitude of {} V with an \
-             offset of {} V exceeds it. Reduce amplitude_v or offset_v.",
-            awg.amplitude_v, awg.offset_v
+            "The output must stay within ±{AWG_MAX_LEVEL} V: an amplitude of {} Vpp with an \
+             offset of {} V exceeds it. Reduce amplitude_vpp or offset_v.",
+            awg.amplitude_vpp, awg.offset_v
         ));
     }
     let percent = |key: &str, to: &mut u8| -> Result<(), String> {
@@ -1658,8 +1658,8 @@ fn tools() -> Value {
                         "type": "object",
                         "description": "The AWG of a 2D42 or 2D72. Needs the function \
                             `generator`: set it first, in a separate call. Values not given \
-                            stay unchanged. Amplitude plus offset must stay within ±2.5 V; \
-                            the amplitude is measured from the offset to the peak. \
+                            stay unchanged. `amplitude_vpp` is the peak-to-peak voltage, 0 V to \
+                            5 V. Half the amplitude plus the offset must stay within ±2.5 V. \
                             `output` turns the output on or off. `arbitrary` plays the \
                             loaded table, which the `arbitrary` tool loads; `arb1` to `arb4` \
                             play the table saved in their slot, or a built-in shape if the \
@@ -1671,7 +1671,7 @@ fn tools() -> Value {
                             "frequency_hz": {"type": "integer", "description": "From 1 Hz \
                                 up to 10 MHz for square, 1 MHz for ramp, 5 MHz for \
                                 trapezoid, and 25 MHz for the other waveforms."},
-                            "amplitude_v": {"type": "number"},
+                            "amplitude_vpp": {"type": "number"},
                             "offset_v": {"type": "number"},
                             "square_high_percent": {"type": "integer"},
                             "ramp_rise_percent": {"type": "integer"},
@@ -1806,8 +1806,8 @@ fn tools() -> Value {
             "name": "arbitrary",
             "description": "The tables of the arbitrary waveform of the generator, in \
                 generator mode. A table is one period of 2 to 1024 codes from 0 (the offset \
-                minus the amplitude) to 4095 (the offset plus the amplitude); the device \
-                plays 512 samples a period. `read` returns the loaded table. `load` loads \
+                minus half the amplitude) to 4095 (the offset plus half the amplitude); the \
+                device plays 512 samples a period. `read` returns the loaded table. `load` loads \
                 `codes`; the waveform `arbitrary` plays it, and it is lost when the device \
                 is turned off. `save` saves the loaded table in `slot` 1 to 4, in the flash \
                 of the device: `arb1` to `arb4` then play it in place of the built-in shape. \
@@ -1869,7 +1869,7 @@ mod tests {
         let mut awg = AwgSettings::default();
         let output = set_generator(
             &mut awg,
-            &json!({"waveform": "square", "frequency_hz": 2500, "amplitude_v": 1.5,
+            &json!({"waveform": "square", "frequency_hz": 2500, "amplitude_vpp": 1.5,
                 "offset_v": -0.5, "square_high_percent": 25, "output": true}),
         )
         .unwrap();
@@ -1877,7 +1877,7 @@ mod tests {
         let told = generator_json(&awg, output);
         assert_eq!(told["waveform"], "square");
         assert_eq!(told["frequency_hz"], 2500);
-        assert_eq!(told["amplitude_v"], 1.5);
+        assert_eq!(told["amplitude_vpp"], 1.5);
         assert_eq!(told["offset_v"], -0.5);
         assert_eq!(told["square_high_percent"], 25);
         assert_eq!(told["output"], true);
@@ -1885,7 +1885,7 @@ mod tests {
 
         // What the device does not let choose is refused.
         let fails = |value: Value| set_generator(&mut awg.clone(), &value).is_err();
-        assert!(fails(json!({"offset_v": 1.5})));
+        assert!(fails(json!({"offset_v": 2.0})));
         assert!(fails(json!({"frequency_hz": 20_000_000})));
         assert!(fails(
             json!({"waveform": "ramp", "frequency_hz": 2_000_000})
