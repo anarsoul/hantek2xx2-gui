@@ -554,6 +554,11 @@ image of the signal into the spectrum at half the sample rate less the
 signal's frequency, 36 to 45 dB below it. Turn it off for a spectrum
 without the image, at half the sample rate. The device keeps this setting
 too, and a preset does not change it.
+`Calibration record`, `Save as…`, saves the calibration record that the
+device read from the user flash memory (UFM) of its FPGA at power-on to a
+file, `ufm.bin`: 768 bytes with the factory calibration and the serial
+number. Keep the file as a backup: the UFM may hold the only copy.
+`tools/scpi.py --factory-load` of the firmware takes such a file.
 `Control` turns the MCP server on or off, see [MCP server](#mcp-server).
 `Program` shows the program version; `Copy info` copies it with the
 operating system and the device, for a bug report. Esc closes the window.

@@ -210,6 +210,8 @@ pub struct ScopeApp {
     saves: (Sender<Saved>, Receiver<Saved>),
     /// The user is being asked where to save a file.
     saving: bool,
+    /// The calibration record of the device, read to be saved to a file.
+    record_to_save: Option<Vec<u8>>,
     /// Tables of the arbitrary waveform opened from a file arrive here.
     table_files: (Sender<export::Opened>, Receiver<export::Opened>),
     /// The user is being asked for a table to open.
@@ -472,6 +474,7 @@ impl ScopeApp {
             shots: channel(),
             saves: channel(),
             saving: false,
+            record_to_save: None,
             table_files: channel(),
             opening: false,
             export_dir: state.export_dir,
@@ -709,6 +712,7 @@ impl ScopeApp {
                         *sent = AcquireMode::Stop;
                     }
                 }
+                Event::CalibrationRecord(record) => self.record_to_save = Some(record),
                 Event::Error(message) => {
                     if self.link == Link::Connecting {
                         self.link = Link::Disconnected;
@@ -1343,6 +1347,12 @@ impl ScopeApp {
     /// Takes what the export was waiting for: a picture of the window to
     /// save, or word of a file being saved.
     fn handle_export(&mut self, ctx: &egui::Context) {
+        // One that was asked for twice is saved once.
+        if let Some(record) = self.record_to_save.take()
+            && !self.saving
+        {
+            self.save(ctx, record, export::CALIBRATION_RECORD);
+        }
         while let Ok(shot) = self.shots.1.try_recv() {
             self.saving = false;
             let png = match self.screen_rect {

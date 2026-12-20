@@ -86,6 +86,12 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and in `instrument::arbitrary` the built-in shape of a slot that holds
   no table and the period that the device plays of a table. Needs
   firmware from `c8c6c2e` on. Run on the virtual device only.
+- `Settings` has `Calibration record`, `Save as…`: it saves the
+  calibration record that the device read from the UFM of its FPGA at
+  power-on, 768 bytes with the factory calibration, to a file, as a
+  backup: the UFM may hold the only copy.
+  `Instrument::calibration_record` in the library. Run on the virtual
+  device only.
 
 ### Changed
 

@@ -91,9 +91,11 @@ one is found.
       generator starts a new capture; the scope drops what a program
       left of its line, a wait of `*OPC` or `*WAI` too, when the port
       is opened anew.
-   4. If asked for: the factory calibration saved to a file, `CAL:FACT?`
-      and `DIAG:UFM?`, which `tools/scpi.py --factory` and `--ufm` of
-      the firmware do already. `SYST:STOR?` has `damaged` and `absent`
+   4. `DIAG:UFM?` is saved to a file from `Settings`, on the virtual
+      device only so far: to be run on a device, the file compared with
+      that of `tools/scpi.py --ufm`. If asked for: the same for the copy
+      of the factory calibration, `CAL:FACT?`, which `tools/scpi.py
+      --factory` of the firmware does already. `SYST:STOR?` has `damaged` and `absent`
       now; the library does not ask it.
 5. Later, if at all: the transitions of the connection and the capture out
    of `ScopeApp`, to be tested without a window; the emulator of OpenOSC in

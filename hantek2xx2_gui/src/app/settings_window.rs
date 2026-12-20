@@ -2,6 +2,7 @@
 //! not of a capture, set once and left.
 
 use crate::cfg::{AwgType, MaxSampleRate};
+use crate::device::Command;
 use eframe::egui::{self, RichText};
 
 use super::{ERROR_COLOR, Link, ScopeApp, VERSION, firmware_told, frequency_control, info};
@@ -19,6 +20,10 @@ const INTERLEAVE_HINT: &str = "Sample a channel that is enabled alone with both 
      the signal's frequency, 36 to 45 dB below it. Turn it off for a spectrum without the image, \
      at half the sample rate. The device keeps this setting when it is turned off.";
 
+const RECORD_HINT: &str = "Save the calibration record that the device read from the user flash \
+     memory (UFM) of its FPGA at power-on to a file: 768 bytes with the factory calibration and \
+     the serial number. Keep the file as a backup: the UFM may hold the only copy.";
+
 impl ScopeApp {
     pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
         let device = match &self.link {
@@ -33,6 +38,9 @@ impl ScopeApp {
         let can = self.settings.can;
         let has_max_rate = !can.max_sample_rates.is_empty();
         let has_interleave = can.interleave;
+        let has_record = can.calibration_record;
+        let saving = self.saving;
+        let mut save_record = false;
         let max_rate = &mut self.settings.max_rate;
         let interleave = &mut self.settings.interleave;
         let (mcp, remote) = (&mut self.mcp, &self.remote);
@@ -77,6 +85,14 @@ impl ScopeApp {
                             ui.label("Interleaved sampling")
                                 .on_hover_text(INTERLEAVE_HINT);
                             ui.checkbox(interleave, "").on_hover_text(INTERLEAVE_HINT);
+                            ui.end_row();
+                        }
+                        if device.is_some() && has_record {
+                            ui.label("Calibration record").on_hover_text(RECORD_HINT);
+                            save_record = ui
+                                .add_enabled(!saving, egui::Button::new("Save as…"))
+                                .on_hover_text(RECORD_HINT)
+                                .clicked();
                             ui.end_row();
                         }
                         if has_test_signal {
@@ -155,5 +171,9 @@ impl ScopeApp {
             });
         signal.frequency_hz = signal.frequency_hz.clamp(1, max);
         signal.duty = signal.duty.min(100);
+        if save_record {
+            // The worker reads it; the file is asked for when it is here.
+            self.device.send(Command::ReadCalibrationRecord);
+        }
     }
 }

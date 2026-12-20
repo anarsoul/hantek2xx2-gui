@@ -225,6 +225,8 @@ pub enum Command {
     Sync,
     /// Have the device find its settings by itself, as its Auto key does.
     AutoSet,
+    /// Read the calibration record of the FPGA, for a file of it.
+    ReadCalibrationRecord,
 }
 
 pub struct Capture {
@@ -289,6 +291,10 @@ pub enum Event {
     AcquireStopped,
     /// The device is done finding its settings, or has failed to.
     AutoSetDone,
+    /// The calibration record of the FPGA, asked for with
+    /// [`Command::ReadCalibrationRecord`]. [`Event::Error`] comes in its
+    /// place if the device has none.
+    CalibrationRecord(Vec<u8>),
     Error(String),
 }
 
@@ -766,6 +772,18 @@ impl Worker {
                     Err(error) => self.fail(error),
                 }
                 self.emit(Event::AutoSetDone);
+            }
+            Command::ReadCalibrationRecord => {
+                let Some(device) = self.device.as_mut() else {
+                    return;
+                };
+                match device.calibration_record() {
+                    Ok(record) => self.emit(Event::CalibrationRecord(record)),
+                    Err(error) if is_gone(&error) => self.fail(error),
+                    // A device that could not read its record goes on as
+                    // before: the capture is not to stop for it.
+                    Err(error) => self.emit(Event::Error(error.to_string())),
+                }
             }
             Command::Acquire(acquire) => {
                 debug!("acquire: {:?}", acquire);
@@ -1307,6 +1325,28 @@ mod tests {
             .filter(|event| matches!(event, Event::Settings(..)))
             .count();
         assert_eq!(readbacks, 2);
+    }
+
+    /// The calibration record is read when it is asked for.
+    #[test]
+    fn calibration_record_read() {
+        let Some(simulator) = Simulator::start(&[]) else {
+            return;
+        };
+        let handle = DeviceHandle::spawn(egui::Context::default());
+        connect(&handle, &simulator.address);
+        handle.send(Command::ReadCalibrationRecord);
+        let events = events_until(&handle, |event| {
+            matches!(event, Event::CalibrationRecord(_))
+        });
+        let Some(Event::CalibrationRecord(record)) = events.last() else {
+            panic!("no calibration record");
+        };
+        assert_eq!(
+            record.len(),
+            hantek2xx2_lib::instrument::CALIBRATION_RECORD_LEN
+        );
+        assert!(!events.iter().any(|event| matches!(event, Event::Error(_))));
     }
 
     /// The tables of the arbitrary waveform come with the generator the

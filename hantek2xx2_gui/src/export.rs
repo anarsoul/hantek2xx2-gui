@@ -122,6 +122,14 @@ pub const TABLE: Kind = Kind {
     extension: "csv",
 };
 
+/// As `tools/scpi.py --ufm` of the firmware names it, which takes such a
+/// file for `--factory-load`.
+pub const CALIBRATION_RECORD: Kind = Kind {
+    title: "Save the calibration record",
+    name: "ufm",
+    extension: "bin",
+};
+
 /// Asks where to save `contents` and saves them. That takes the user a
 /// while, so it is done by a thread of its own: the result goes to `done`.
 pub fn save(
