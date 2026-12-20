@@ -65,9 +65,50 @@ one is found.
 4. The arbitrary waveforms in the `Generator` tab and the MCP server: to
    select `Arbitrary` and `Arb 1` to `Arb 4`, those the device has, and
    to load a table, from a file for one. The picture can show the loaded
-   table, read with `SOUR:ARB:DATA?`; the firmware has no command that
-   gives the tables of `ARB1` to `ARB4`.
-5. Later, if at all: the transitions of the connection and the capture out
+   table, read with `SOUR:ARB:DATA?`. With the slots of item 5 a table
+   that was saved in `ARB1` to `ARB4` can be shown too; the firmware has
+   no command that gives the built-in shape of a slot.
+5. The firmware at `d7d2382` has what this program does not use yet, as
+   its `docs/scpi.md` and its commits say; none of it was run from here,
+   on a device or on the virtual one. `FIRMWARE` in
+   `.github/workflows/ci.yml` is at `f159e78` and has to follow for the
+   tests of any of it.
+   1. The slots of the arbitrary waveforms, first in the library, then
+      with item 4 in the `Generator` tab and the MCP server:
+      `SOUR:ARB:SAVE <1-4>` saves the loaded table in a slot, which
+      `ARB1` to `ARB4` then plays, after a restart too;
+      `SOUR:ARB:LOAD <1-4>` makes a saved table the loaded one, so that
+      `SOUR:ARB:DATA?` reads it; `SOUR:ARB:CLE <1-4>` brings the
+      built-in shape back; `SOUR:ARB:CAT?` answers the codes in each
+      slot, `0` for a built-in shape. `LOAD` of such a slot gives
+      `-221`, a write that the flash did not take the new `-250`. The
+      firmware did not run the slots on a device.
+   2. The zero calibration, which this program does not start at all:
+      `CAL:ZERO` now takes about 70 s, is of both channels, wants the
+      probes disconnected and not the inputs shorted, and leaves both
+      channels as they were with `-340`. Its result is for the supply
+      the scope is on: `CAL:ZERO:POW?` tells that of now and that of the
+      calibration, `EXT,BATT,...`, by which the GUI can say that a
+      calibration is of the other supply. A new firmware starts without
+      one: the pages of the flash moved. `CAL:ZERO:CLE` discards it.
+      The read timeout and the note of 20 s in `scpi/mod.rs` and in
+      `AGENTS.md` have to follow.
+   3. A line that is not executed (too long, a byte that is not UTF-8, a
+      bad block) answers `NAN` for each of its queries, where it
+      answered nothing: see that the library takes it for the error of
+      the line and reads `SYST:ERR?`, with a test.
+   4. To look at, most likely without a change: `TRIG:EDGE:LEV?` is
+      exact to the step of 1/25 division, 0.4 mV at 10 mV/div, and no
+      more cut to whole mV, where the GUI or a test may round;
+      `ACQ:SRAT?` and `ACQ:SRAT:MAX?` have nine digits; a change of the
+      generator starts a new capture; the scope drops what a program
+      left of its line, a wait of `*OPC` or `*WAI` too, when the port
+      is opened anew.
+   5. If asked for: the factory calibration saved to a file, `CAL:FACT?`
+      and `DIAG:UFM?`, which `tools/scpi.py --factory` and `--ufm` of
+      the firmware do already. `SYST:STOR?` has `damaged` and `absent`
+      now; the library does not ask it.
+6. Later, if at all: the transitions of the connection and the capture out
    of `ScopeApp`, to be tested without a window; the emulator of OpenOSC in
    one job of the CI, at a pinned commit, which fails without it. The
    number of channels in `Capabilities` comes with the ZT702S (item 1).
