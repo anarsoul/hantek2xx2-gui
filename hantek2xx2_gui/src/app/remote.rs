@@ -1308,10 +1308,9 @@ enum Codes {
 /// The points of the tables of the arbitrary waveform, and the codes of
 /// one.
 fn arbitrary_json(tables: &Tables, codes: Codes) -> Value {
-    let points = |table: Option<&[u16]>| table.map(<[u16]>::len);
-    let slots: Vec<Option<usize>> = (1..=SLOTS).map(|slot| points(tables.slot(slot))).collect();
+    let slots: Vec<Option<usize>> = (1..=SLOTS).map(|slot| tables.saved(slot)).collect();
     let mut told = json!({
-        "loaded_points": points(tables.loaded()),
+        "loaded_points": tables.loaded().map(<[u16]>::len),
         "slot_points": slots,
     });
     match codes {
@@ -1396,7 +1395,7 @@ impl ScopeApp {
             }
             Some("recall") => {
                 let slot = slot()?;
-                if self.tables.slot(slot).is_some_and(<[u16]>::is_empty) {
+                if self.tables.saved(slot) == Some(0) {
                     return Err(format!(
                         "Slot {slot} holds no saved table: it plays its built-in shape, \
                          which cannot be loaded."
@@ -1745,8 +1744,10 @@ fn tools() -> Value {
                 of the device: `arb1` to `arb4` then play it in place of the built-in shape. \
                 `recall` loads the table of a slot, in place of the loaded one, and returns \
                 it. `clear` erases the table of a slot. `read` with `slot` returns the table \
-                saved in it, empty for the built-in shape. Returns the points of the loaded \
-                table and of each slot once the device has reported them.",
+                that the slot plays: the saved one, or the built-in shape as 512 codes. \
+                Returns the points of the loaded \
+                table and of the table saved in each slot, 0 for the built-in shape, once \
+                the device has reported them.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

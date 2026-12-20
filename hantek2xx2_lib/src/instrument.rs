@@ -1502,10 +1502,13 @@ impl<T: Read + Write> Instrument<T> {
         self.query_table("SOUR:ARB:DATA?")
     }
 
-    /// The table saved in a slot, 1 to 4, with
-    /// [`Self::save_arbitrary`], empty if it plays its built-in shape.
-    /// The loaded table stays as it is. A slot other than 1 to 4 fails
-    /// with -222.
+    /// The table that a slot, 1 to 4, plays: the one saved in it with
+    /// [`Self::save_arbitrary`], or its built-in shape as
+    /// [`arbitrary::SAMPLES`] codes, each the nearest to the sample that
+    /// the device plays. [`Self::arbitrary_slots`] tells which of the two
+    /// it is. The loaded table stays as it is. A slot other than 1 to 4
+    /// fails with -222, and any slot with -241 on a model without a
+    /// generator.
     pub fn arbitrary_slot(&mut self, slot: usize) -> Result<Vec<u16>> {
         self.query_table(&format!("SOUR:ARB:DATA? {slot}"))
     }

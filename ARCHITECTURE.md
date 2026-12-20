@@ -190,9 +190,10 @@ of the protocol of Hantek's firmware is left in the library.
 - With the settings of the generator the worker reads the tables of the
   arbitrary waveform, the loaded one and those of the slots, the first
   time and after `Command::ApplyTables` only: the keys of the device
-  cannot change them, and they are up to 10 KB. The GUI draws the
-  built-in shape of a slot by the formulas of the firmware
-  (`instrument::arbitrary`).
+  cannot change them, and they are up to 10 KB. A slot without a saved
+  table answers its built-in shape, 512 codes, which the GUI draws as any
+  table; the catalog of the slots (`Instrument::arbitrary_slots`) tells
+  that none is saved, for `Built-in` and for `Recall` and `Clear`.
 
 ## OpenOSC
 

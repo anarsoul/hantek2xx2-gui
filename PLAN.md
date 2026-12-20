@@ -20,7 +20,8 @@ one is found.
   device tells it, and the signal captured on CH2 of the scope.
   The user has no 2D42 or 2D72: whether it works on one is to be learned
   from reports of those who have.
-- The arbitrary waveforms and their slots, of the firmware at `c8c6c2e`,
+- The arbitrary waveforms and their slots, of the firmware at `278d62e`,
+  which answers the built-in shape of a slot as a table,
   on the virtual device: the tests of the library (a table loaded, with
   LF and `;` among its bytes, and read back, the ones that are refused,
   the slots saved, recalled and cleared) and of the worker, and the GUI
@@ -69,7 +70,7 @@ one is found.
 4. The firmware at `d7d2382` has what this program does not use yet, as
    its `docs/scpi.md` and its commits say; none of it was run from here,
    on a device or on the virtual one but the slots. `FIRMWARE` in
-   `.github/workflows/ci.yml` is at `c8c6c2e`.
+   `.github/workflows/ci.yml` is at `278d62e`.
    1. The zero calibration, which this program does not start at all:
       `CAL:ZERO` now takes about 70 s, is of both channels, wants the
       probes disconnected and not the inputs shorted, and leaves both

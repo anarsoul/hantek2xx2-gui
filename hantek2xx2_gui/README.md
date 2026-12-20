@@ -605,9 +605,10 @@ slot holds none: steps up, steps down, a decaying sine and pulses. For each
 slot, `Save` saves the loaded table in it, `Recall` loads its table into
 `Arbitrary`, in place of the loaded one, and `Clear` erases its table.
 
-The picture shows the table that plays, or the built-in shape.
+The picture shows the table that plays, or the built-in shape, as the
+device reports it.
 
-The slots need firmware from `c8c6c2e` on.
+The slots need firmware from `278d62e` on.
 
 The `Generator` tab has been tested with the virtual device only, not with
 a 2D42 or 2D72. If you have one of these models, please report whether it

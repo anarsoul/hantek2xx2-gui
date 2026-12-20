@@ -78,14 +78,16 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   table from a file and saves it to one, and saves it in the slots of the
   device, loads it from them and clears them. The MCP server selects them
   with `set`, tells the points of the tables in `get_state`, and has the
-  tool `arbitrary` for the tables. Needs firmware from `c8c6c2e` on. Run on
-  the virtual device only; the file dialogs were not run.
+  tool `arbitrary` for the tables, which reads the built-in shape of a
+  slot too. Needs firmware from `278d62e` on. Run on the virtual device
+  only; the file dialogs were not run.
 - Lib: the slots of the arbitrary waveforms, `Waveform::Arb1` to `Arb4`:
   `Instrument::save_arbitrary`, `load_arbitrary`, `clear_arbitrary`,
   `arbitrary_slots` and `arbitrary_slot`, which reads the table of a slot,
-  and in `instrument::arbitrary` the built-in shape of a slot that holds
-  no table and the period that the device plays of a table. Needs
-  firmware from `c8c6c2e` on. Run on the virtual device only.
+  or its built-in shape as a table if it holds none, and in
+  `instrument::arbitrary` the built-in shape of a slot that holds no
+  table and the period that the device plays of a table. Needs firmware
+  from `278d62e` on. Run on the virtual device only.
 - `Settings` has `Calibration record`, `Save as…`: it saves the
   calibration record that the device read from the UFM of its FPGA at
   power-on, 768 bytes with the factory calibration, to a file, as a

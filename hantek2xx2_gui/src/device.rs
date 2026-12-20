@@ -43,11 +43,18 @@ pub fn has_function(can: &Capabilities, function: &DeviceFunction) -> bool {
 /// The tables of the arbitrary waveforms.
 fn read_arbitrary(device: &mut Device) -> Result<Arbitrary, InstrumentError> {
     let loaded = device.arbitrary()?;
+    // A slot without a saved table answers its built-in shape as a
+    // table: only the catalog tells the two apart.
+    let saved = device.arbitrary_slots()?;
     let mut slots: [Vec<u16>; SLOTS] = Default::default();
     for (slot, table) in (1..).zip(&mut slots) {
         *table = device.arbitrary_slot(slot)?;
     }
-    Ok(Arbitrary { loaded, slots })
+    Ok(Arbitrary {
+        loaded,
+        slots,
+        saved,
+    })
 }
 
 /// Whether the device seems to be gone, unplugged: the port failed.
@@ -303,9 +310,12 @@ pub enum Event {
 pub struct Arbitrary {
     /// The loaded table, empty if there is none.
     pub loaded: Vec<u16>,
-    /// The table saved in each slot, empty where it plays its built-in
-    /// shape.
+    /// The table that each slot plays: the one saved in it, or its
+    /// built-in shape as the device tells it, 512 codes.
     pub slots: [Vec<u16>; SLOTS],
+    /// How many codes the table saved in each slot has, 0 where it plays
+    /// its built-in shape.
+    pub saved: [usize; SLOTS],
 }
 
 /// What there is to connect to.
@@ -1172,6 +1182,7 @@ mod tests {
 
     use super::*;
     use crate::simulator::Simulator;
+    use hantek2xx2_lib::instrument::arbitrary::SAMPLES;
 
     /// A worker connected to the virtual device of hantek2xx2-fw. The
     /// worker goes first: it leaves the device in order.
@@ -1372,7 +1383,9 @@ mod tests {
         })]))
         .unwrap();
         assert!(read.loaded.is_empty());
-        assert!(read.slots.iter().all(Vec::is_empty));
+        // The slots tell their built-in shapes, and that none is saved.
+        assert!(read.slots.iter().all(|table| table.len() == SAMPLES));
+        assert_eq!(read.saved, [0; SLOTS]);
         let read = read_with(Command::ApplyTables(vec![Box::new(|device| {
             device.set_arbitrary(&[1, 2, 3])?;
             device.save_arbitrary(3)
@@ -1380,7 +1393,7 @@ mod tests {
         .unwrap();
         assert_eq!(read.loaded, [1, 2, 3]);
         assert_eq!(read.slots[2], [1, 2, 3]);
-        assert!(read.slots[1].is_empty());
+        assert_eq!(read.saved, [0, 0, 3, 0]);
         let other = read_with(Command::Apply(vec![Box::new(|device| {
             device.set_frequency(2000.0)
         })]));

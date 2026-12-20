@@ -457,7 +457,13 @@ fn generator() {
     // Read without loading it.
     assert_eq!(generator.arbitrary_slot(2).unwrap(), [0; 1024]);
     assert_eq!(generator.arbitrary_slot(4).unwrap(), table);
-    assert!(generator.arbitrary_slot(1).unwrap().is_empty());
+    // A slot without a table answers its built-in shape, steps up in
+    // slot 1 and down in slot 2, and is no saved table for that.
+    let steps = generator.arbitrary_slot(1).unwrap();
+    assert_eq!(steps.len(), arbitrary::SAMPLES);
+    assert_eq!((steps[0], steps[63], steps[511]), (0, 0, 4095));
+    assert!(steps.is_sorted());
+    assert_eq!(generator.arbitrary_slots().unwrap(), [0, 1024, 0, 5]);
     assert_eq!(generator.arbitrary().unwrap(), table);
     assert_eq!(code(generator.arbitrary_slot(5)), -222);
     generator.load_arbitrary(2).unwrap();
@@ -483,6 +489,8 @@ fn generator() {
     assert_eq!(without.generator_settings().unwrap().frequency, 5000.0);
     assert_eq!(code(without.set_waveform(Waveform::Sine)), -241);
     assert_eq!(code(without.set_arbitrary(&[0, 4095])), -241);
+    // It has no slot to play.
+    assert_eq!(code(without.arbitrary_slot(1)), -241);
     assert!(without.errors().unwrap().is_empty());
 }
 

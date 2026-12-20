@@ -65,11 +65,18 @@ impl Tables {
         self.read.as_ref().map(|read| read.loaded.as_slice())
     }
 
-    /// The table saved in a slot, 1 to 4, empty if there is none.
+    /// The table that a slot, 1 to 4, plays: the one saved in it, or
+    /// its built-in shape.
     pub(super) fn slot(&self, slot: usize) -> Option<&[u16]> {
         self.read
             .as_ref()
             .map(|read| read.slots[slot - 1].as_slice())
+    }
+
+    /// How many codes the table saved in a slot, 1 to 4, has: 0 if it
+    /// plays its built-in shape.
+    pub(super) fn saved(&self, slot: usize) -> Option<usize> {
+        self.read.as_ref().map(|read| read.saved[slot - 1])
     }
 
     /// Whether a table is loaded.
@@ -86,15 +93,16 @@ impl Tables {
     /// The period of an arbitrary waveform as the device plays it, levels
     /// from -1 to 1, or why it is not known here.
     pub(super) fn shape(&self, waveform: &AwgType) -> Result<Vec<f64>, &'static str> {
+        // A slot always has a table: the device tells its built-in shape
+        // as one.
         let table = match waveform.waveform().slot() {
             None => self.loaded(),
             Some(slot) => self.slot(slot),
         };
-        match (table, waveform.waveform().slot()) {
-            (None, _) => Err("The device has not reported its arbitrary waveforms yet."),
-            (Some([]), None) => Err("No arbitrary waveform is loaded. Open a file to load one."),
-            (Some([]), Some(slot)) => Ok(arbitrary::builtin_shape(slot).unwrap_or_default()),
-            (Some(table), _) => Ok(arbitrary::table_shape(table)),
+        match table {
+            None => Err("The device has not reported its arbitrary waveforms yet."),
+            Some([]) => Err("No arbitrary waveform is loaded. Open a file to load one."),
+            Some(table) => Ok(arbitrary::table_shape(table)),
         }
     }
 }
@@ -295,7 +303,7 @@ impl ScopeApp {
                     ui.end_row();
 
                     for slot in 1..=SLOTS {
-                        let points = tables.slot(slot).map_or(0, <[u16]>::len);
+                        let points = tables.saved(slot).unwrap_or(0);
                         ui.label(format!("Arb {slot}"));
                         ui.label(slot_text(points));
                         ui.end_row();
@@ -481,19 +489,21 @@ mod tests {
         let mut tables = Tables::default();
         assert!(tables.shape(&AwgType::Arb1).is_err());
         assert!(tables.shape(&AwgType::Arb).is_err());
-        let mut slots: [Vec<u16>; SLOTS] = Default::default();
+        // As the device tells them: a slot without a saved table has its
+        // built-in shape.
+        let mut slots: [Vec<u16>; SLOTS] = std::array::from_fn(|_| vec![4095; SAMPLES]);
         slots[1] = vec![0, 4095, 0];
         let read = Arbitrary {
             loaded: vec![],
             slots,
+            saved: [0, 3, 0, 0],
         };
         tables.take(read.clone(), 0);
         assert!(tables.fresh && tables.known() && !tables.has_loaded());
         assert!(tables.shape(&AwgType::Arb).is_err());
         // Built-in where nothing is saved.
-        let builtin = |slot| Ok(arbitrary::builtin_shape(slot).unwrap());
-        assert_eq!(tables.shape(&AwgType::Arb1), builtin(1));
-        assert_eq!(tables.shape(&AwgType::Arb4), builtin(4));
+        assert_eq!(tables.shape(&AwgType::Arb1), Ok(vec![1.0; SAMPLES]));
+        assert_eq!((tables.saved(1), tables.saved(2)), (Some(0), Some(3)));
         let shape = tables.shape(&AwgType::Arb2).unwrap();
         assert_eq!((shape[0], shape[200], shape[400]), (-1.0, 1.0, -1.0));
         tables.sending(3);
