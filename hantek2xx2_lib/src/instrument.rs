@@ -330,8 +330,8 @@ words! {
         /// the output stays at the offset.
         Arbitrary => "ARB",
         /// The four slots: each plays the table saved in it with
-        /// [`Instrument::save_arbitrary`], and its built-in shape
-        /// ([`arbitrary::builtin_shape`]) while it holds none.
+        /// [`Instrument::save_arbitrary`], and its built-in shape while
+        /// it holds none.
         Arb1 => "ARB1",
         Arb2 => "ARB2",
         Arb3 => "ARB3",

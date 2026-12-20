@@ -56,8 +56,8 @@ A cargo workspace of two crates, edition 2024, all of the same version.
   what a device is talked to through, for a program that learns only as
   it runs which: `Instrument::open_any`, `connect_any`.
 - `instrument/arbitrary.rs`: the period of an arbitrary waveform as the
-  generator plays it, of a table or of the built-in shape of a slot, made
-  by the formulas of the firmware, which has no query for it.
+  generator plays it, of a table. The built-in shape of a slot is a table
+  too: the firmware answers it to the query of the slot's table.
 - `instrument/openosc.rs`, `instrument/capabilities.rs`: what is different
   with OpenOSC, the firmware of the ZOYI ZT703S and ZT706S, of which
   hantek2xx2-fw took its commands and frames, and what each of the two can

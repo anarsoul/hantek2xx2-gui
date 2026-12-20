@@ -85,9 +85,8 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Instrument::save_arbitrary`, `load_arbitrary`, `clear_arbitrary`,
   `arbitrary_slots` and `arbitrary_slot`, which reads the table of a slot,
   or its built-in shape as a table if it holds none, and in
-  `instrument::arbitrary` the built-in shape of a slot that holds no
-  table and the period that the device plays of a table. Needs firmware
-  from `278d62e` on. Run on the virtual device only.
+  `instrument::arbitrary` the period that the device plays of a table.
+  Needs firmware from `278d62e` on. Run on the virtual device only.
 - `Settings` has `Calibration record`, `Save as…`: it saves the
   calibration record that the device read from the UFM of its FPGA at
   power-on, 768 bytes with the factory calibration, to a file, as a
