@@ -389,11 +389,29 @@ impl ScopeApp {
                 "multimeter",
                 "generator",
                 "test_signal",
+                "remote_mode",
                 "timeout_s",
             ],
         )?;
+        let remote_mode = match map.get("remote_mode") {
+            Some(_) if self.connected() && !self.settings.can.remote_mode => {
+                return Err("remote_mode: this device has no remote mode.".to_owned());
+            }
+            Some(value) => Some(boolean(value, "remote_mode")?),
+            None => None,
+        };
         if !self.connected() {
-            return Err("Settings are read from the device. Call `connect` first.".to_owned());
+            // Of the program, not of the device: set without one too.
+            let alone = map
+                .keys()
+                .all(|key| key == "remote_mode" || key == "timeout_s");
+            return match remote_mode {
+                Some(on) if alone => {
+                    self.set_remote_mode(on);
+                    Ok(Reply::Now(text(&self.state_json())))
+                }
+                _ => Err("Settings are read from the device. Call `connect` first.".to_owned()),
+            };
         }
         if self.auto_setting {
             return Err("Auto is running on the device. Wait for it to finish.".to_owned());
@@ -601,6 +619,9 @@ impl ScopeApp {
         }
 
         // From here on nothing fails.
+        if let Some(on) = remote_mode {
+            self.set_remote_mode(on);
+        }
         let to_generator =
             function == Some(DeviceFunction::AWG) && self.settings.function != DeviceFunction::AWG;
         if let Some(function) = function {
@@ -826,6 +847,7 @@ impl ScopeApp {
             if self.found.virtual_device {
                 state["virtual_device"] = json!(VIRTUAL_DEVICE);
             }
+            state["remote_mode"] = json!(self.remote_mode);
             return state;
         };
         state["device"] = json!(name);
@@ -834,6 +856,9 @@ impl ScopeApp {
         }
         state["function"] = json!(name_of(&self.settings.function, &FUNCTIONS));
         state["finding_settings"] = json!(self.auto_setting);
+        if self.settings.can.remote_mode {
+            state["remote_mode"] = json!(self.remote_mode);
+        }
         if self.mode != AcquireMode::Stop {
             // No capture came in time: the device waits for a trigger, or
             // is slow at this time base.
@@ -1561,7 +1586,7 @@ fn tools() -> Value {
         {
             "name": "set",
             "description": "Sets the device function, scope settings, the multimeter mode, \
-                and the generator or the test signal. Either \
+                the generator or the test signal, and the remote mode. Either \
                 everything given is applied or, if any of it is invalid, nothing. Returns \
                 the resulting state. The device may change related settings by itself; \
                 `get_state` shows them a moment later.",
@@ -1629,6 +1654,16 @@ fn tools() -> Value {
                             "output": {"type": "boolean"},
                         },
                         "additionalProperties": false,
+                    },
+                    "remote_mode": {
+                        "type": "boolean",
+                        "description": "Whether the device is in its remote mode while \
+                            capturing: its keys are locked and its screen shows no traces, \
+                            and it sends up to about 60 captures per second instead of \
+                            about 20. Default true. Set it to false to keep the device's \
+                            keys and screen usable while capturing. Takes effect at once. \
+                            The program keeps this setting: it can be set alone while no \
+                            device is connected. Not available with OpenOSC.",
                     },
                     "test_signal": {
                         "type": "object",

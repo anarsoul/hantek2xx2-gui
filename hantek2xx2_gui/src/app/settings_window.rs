@@ -20,6 +20,11 @@ const INTERLEAVE_HINT: &str = "Sample a channel that is enabled alone with both 
      the signal's frequency, 36 to 45 dB below it. Turn it off for a spectrum without the image, \
      at half the sample rate. The device keeps this setting when it is turned off.";
 
+const REMOTE_HINT: &str = "Lock the device's keys and show `Remote control is active.` in \
+     place of the traces on its screen while running. The device then sends up to about 60 \
+     captures per second instead of about 20. Turn it off to use the device's keys and screen \
+     while the program captures. Takes effect at once.";
+
 const RECORD_HINT: &str = "Save the calibration record that the device read from the user flash \
      memory (UFM) of its FPGA at power-on to a file: 768 bytes with the factory calibration and \
      the serial number. Keep the file as a backup: the UFM may hold the only copy.";
@@ -39,6 +44,10 @@ impl ScopeApp {
         let has_max_rate = !can.max_sample_rates.is_empty();
         let has_interleave = can.interleave;
         let has_record = can.calibration_record;
+        // Of the program, so there without a device too. Not with one
+        // that has no such mode.
+        let has_remote_mode = device.is_none() || can.remote_mode;
+        let mut remote_mode = self.remote_mode;
         let saving = self.saving;
         let mut save_record = false;
         let max_rate = &mut self.settings.max_rate;
@@ -85,6 +94,11 @@ impl ScopeApp {
                             ui.label("Interleaved sampling")
                                 .on_hover_text(INTERLEAVE_HINT);
                             ui.checkbox(interleave, "").on_hover_text(INTERLEAVE_HINT);
+                            ui.end_row();
+                        }
+                        if has_remote_mode {
+                            ui.label("Remote mode").on_hover_text(REMOTE_HINT);
+                            ui.checkbox(&mut remote_mode, "").on_hover_text(REMOTE_HINT);
                             ui.end_row();
                         }
                         if device.is_some() && has_record {
@@ -171,6 +185,7 @@ impl ScopeApp {
             });
         signal.frequency_hz = signal.frequency_hz.clamp(1, max);
         signal.duty = signal.duty.min(100);
+        self.set_remote_mode(remote_mode);
         if save_record {
             // The worker reads it; the file is asked for when it is here.
             self.device.send(Command::ReadCalibrationRecord);

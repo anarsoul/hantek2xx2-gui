@@ -8,6 +8,11 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `Remote mode` in `Settings`: turn it off to capture without the remote
+  mode of the device, so that its keys and its screen stay usable while
+  the program runs, at about 20 captures per second instead of up to 60.
+  The program then follows the settings changed with the device's keys.
+  In the MCP server, `remote_mode` of `set`. Tested with a 2C72.
 - The GUI and the library of
   [hanteker](https://github.com/hkoosha/hanteker), as of commit `11f2b65`
   of its `develop` branch, under the names `hantek2xx2_gui` and

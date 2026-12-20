@@ -53,6 +53,16 @@ one is found.
 - OpenOSC, the multimeter: run on the emulator, both models, through the
   MCP server: each function, the overload, `Hold`, `Relative`, `Reset`,
   the scope after it. Not tried on a device.
+- `Remote mode` of `Settings` turned off: run on the virtual device,
+  through the MCP server and in the window: captures come, the settings
+  are asked for every second, the change takes effect while it captures.
+  On a 2C72, CH1 at 200 us/div with the test signal, through the MCP
+  server: 45 captures a second with the remote mode and 21 without,
+  turned off and on while it captured and before `Run`, the settings as
+  they were afterwards. The user ran it in the window too. Not tried
+  from here: the keys of the device while the program reads frames, and
+  its `Run/Stop` key, after which the window shows `WAIT` and nothing
+  tells that the scope was stopped at the device.
 
 ## What is to come
 

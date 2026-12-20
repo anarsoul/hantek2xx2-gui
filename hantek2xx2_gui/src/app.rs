@@ -325,6 +325,9 @@ pub struct ScopeApp {
     /// Whether the MCP server is on, as it is remembered, and the server.
     mcp: bool,
     remote: Remote,
+    /// Whether the device is put into its remote mode while it captures,
+    /// as it is remembered: the worker is told when it changes.
+    remote_mode: bool,
     /// What the device is connected through: the serial port or the
     /// address.
     through: String,
@@ -392,6 +395,11 @@ impl ScopeApp {
         });
         if let Err(error) = handler {
             log::warn!("can not catch signals: {}", error);
+        }
+
+        // The worker takes it to be on.
+        if !state.remote_mode {
+            device.send(Command::RemoteMode(false));
         }
 
         let mut app = Self {
@@ -489,6 +497,7 @@ impl ScopeApp {
             unavailable: Vec::new(),
             mcp: state.mcp,
             remote: Remote::new(remote),
+            remote_mode: state.remote_mode,
             through: String::new(),
             preferred: state.target.clone(),
             network_address: state.network_address.clone(),
@@ -1139,6 +1148,7 @@ impl ScopeApp {
             cursors_level: self.cursors_level,
             export_dir: self.export_dir.clone(),
             mcp: self.mcp,
+            remote_mode: self.remote_mode,
             target: self.preferred.clone(),
             network_address: self.network_address.clone(),
             retain: self.retain,
@@ -1293,6 +1303,15 @@ impl ScopeApp {
         });
     }
 
+    /// Whether the device is put into its remote mode while it captures:
+    /// at once if it captures now.
+    fn set_remote_mode(&mut self, on: bool) {
+        if on != self.remote_mode {
+            self.remote_mode = on;
+            self.device.send(Command::RemoteMode(on));
+        }
+    }
+
     /// What state the program is in and what to do about it.
     fn state_hint(&self, ui: &mut egui::Ui) {
         if !self.connected() {
@@ -1310,7 +1329,8 @@ impl ScopeApp {
         if stopped && self.settings.function != DeviceFunction::AWG {
             ui.label(RichText::new("Stopped.").strong().color(WARN_COLOR));
         }
-        let keys_work = self.settings.can.keys_while_capturing;
+        let can = self.settings.can;
+        let keys_work = can.keys_while_capturing || (can.remote_mode && !self.remote_mode);
         ui.weak(match (&self.settings.function, stopped) {
             (DeviceFunction::Scope, true) if keys_work => "Press Run to capture.",
             (DeviceFunction::Scope, false) if keys_work => "Running. The device's own keys work.",

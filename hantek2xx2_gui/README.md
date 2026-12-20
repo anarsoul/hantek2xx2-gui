@@ -76,9 +76,10 @@ of the multimeter. Do not measure a circuit that has another ground
 potential than the computer while the USB cable is connected.
 
 The device's own keys work while the program is connected, except while
-it captures, see [Capturing](#capturing). The device does not report a
-setting changed with its keys by itself: the program asks for the settings
-when its window gets the focus or the pointer, and shows them then.
+it captures in the remote mode, see [Capturing](#capturing). The device
+does not report a setting changed with its keys by itself: the program
+asks for the settings when its window gets the focus or the pointer, and
+shows them then.
 
 When there is no device, after `Disconnect`, or when the device is
 unplugged, the last capture stays on the screen with dimmed traces, to
@@ -154,6 +155,15 @@ place of the traces. The device then sends captures faster, up to about
 60 per second. `Stop` ends the remote mode. The scope itself keeps
 running, and its screen shows the signal again. An error that stops the
 capture does the same.
+
+To use the device's keys and screen while the program captures, turn off
+`Remote mode` in `Settings`. The device then sends about 20 captures per
+second with one channel enabled and 17 with both, and its own screen is
+updated less often. The program reads the settings from the device once
+per second and follows what is changed with the device's keys. If the
+scope is stopped with its `Run/Stop` key, the program waits for the next
+capture. The change takes effect at once, also while running, and the
+program keeps the setting. OpenOSC has no remote mode.
 
 If the scope was stopped with its `Run/Stop` key, `Run` and `Single` start
 it.
@@ -559,6 +569,9 @@ device read from the user flash memory (UFM) of its FPGA at power-on to a
 file, `ufm.bin`: 768 bytes with the factory calibration and the serial
 number. Keep the file as a backup: the UFM may hold the only copy.
 `tools/scpi.py --factory-load` of the firmware takes such a file.
+`Remote mode` chooses whether the device is in its remote mode while the
+program captures, see [Capturing](#capturing). It is on by default, and the
+program keeps the setting; a preset does not change it.
 `Control` turns the MCP server on or off, see [MCP server](#mcp-server).
 `Program` shows the program version; `Copy info` copies it with the
 operating system and the device, for a bug report. Esc closes the window.

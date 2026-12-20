@@ -230,6 +230,10 @@ pub enum Command {
     Dmm(bool),
     /// Read the function and the settings back from the device.
     Sync,
+    /// Whether the device is put into its remote mode while it captures:
+    /// see [`set_remote`]. Without, its keys and its screen work, and it
+    /// sends about a third of the captures. Takes effect at once.
+    RemoteMode(bool),
     /// Have the device find its settings by itself, as its Auto key does.
     AutoSet,
     /// Read the calibration record of the FPGA, for a file of it.
@@ -489,9 +493,12 @@ struct Worker {
     table_stale: bool,
     /// When to read the function and the settings back if nothing else does.
     next_poll: Instant,
-    /// The device is locked while acquiring: it leaves its keys and its
-    /// screen alone then, and sends captures about a hundred times as fast.
+    /// The device is in its remote mode: it locks its keys and draws no
+    /// traces then, and sends two to three times as many captures. While
+    /// acquiring, if `remote_mode` says so.
     locked: bool,
+    /// Whether it is to be locked then: see [`Command::RemoteMode`].
+    remote_mode: bool,
     /// Whether the device has a generator, if it tells.
     has_generator: Option<bool>,
     /// The version of the firmware of the device.
@@ -563,6 +570,7 @@ impl Worker {
             table_stale: true,
             next_poll: Instant::now(),
             locked: false,
+            remote_mode: true,
             has_generator: None,
             firmware: String::new(),
             dmm: false,
@@ -611,6 +619,13 @@ impl Worker {
 
     fn acquiring(&self) -> bool {
         self.device.is_some() && self.acquire != AcquireMode::Stop
+    }
+
+    /// Whether the keys of the device work while it captures for the
+    /// program: its settings may change without a word then.
+    fn keys_while_capturing(&self) -> bool {
+        let can = self.can();
+        can.keys_while_capturing || (can.remote_mode && !self.remote_mode)
     }
 
     fn run(mut self) {
@@ -676,7 +691,7 @@ impl Worker {
                 // The keys of this one work while it captures; of another
                 // only what could not be read is to be read.
                 None if self.acquiring()
-                    && (self.can().keys_while_capturing || self.unread.any())
+                    && (self.keys_while_capturing() || self.unread.any())
                     && Instant::now() >= self.next_poll =>
                 {
                     self.readback()
@@ -763,6 +778,23 @@ impl Worker {
                 }
             }
             Command::Sync => self.readback_pending = self.device.is_some(),
+            Command::RemoteMode(on) => {
+                self.remote_mode = on;
+                if !self.acquiring() {
+                    return;
+                }
+                let Some(device) = self.device.as_mut() else {
+                    return;
+                };
+                match set_remote(device, on) {
+                    Ok(()) => {
+                        self.locked = on;
+                        // What the keys changed since is not known here.
+                        self.readback_pending = true;
+                    }
+                    Err(error) => self.fail(error),
+                }
+            }
             Command::AutoSet => {
                 // The device does not answer for some seconds. With no
                 // signal it changes nothing, and that is no failure.
@@ -817,8 +849,9 @@ impl Worker {
         }
     }
 
-    /// Locks the device, and starts the scope if it is stopped: it has no
-    /// captures to send else, and its keys are locked from here on.
+    /// Locks the device, unless it is to stay as it is, and starts the
+    /// scope if it is stopped: it has no captures to send else, and its
+    /// keys are locked from here on.
     fn begin_acquiring(&mut self) -> Result<(), InstrumentError> {
         let Some(device) = self.device.as_mut() else {
             return Ok(());
@@ -837,11 +870,13 @@ impl Worker {
         {
             self.readback_pending = true;
         }
-        set_remote(device, true)?;
+        if self.remote_mode {
+            set_remote(device, true)?;
+        }
         // What is shown is to be newer than the request for it: not the
         // capture that the device holds now.
         self.sequence = Some(device.sequence()?);
-        self.locked = true;
+        self.locked = self.remote_mode;
         Ok(())
     }
 
@@ -1608,6 +1643,60 @@ mod tests {
             unreachable!();
         };
         assert_eq!(settings.channels[0].scale, 2.0);
+    }
+
+    /// Whether the device is in its remote mode, asked through the worker:
+    /// the device serves one connection.
+    fn in_remote_mode(handle: &DeviceHandle) -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        handle.send(Command::Apply(vec![Box::new(move |device| {
+            let _ = tx.send(device.remote()?);
+            Ok(())
+        })]));
+        rx.recv_timeout(Duration::from_secs(5)).unwrap()
+    }
+
+    /// Without the remote mode the device is left as it is while it
+    /// captures, and is asked for what its keys may have changed.
+    #[test]
+    fn captures_without_the_remote_mode() {
+        let Some((handle, _)) = virtual_scope(SINE) else {
+            return;
+        };
+        handle.send(Command::RemoteMode(false));
+        handle.send(acquire(AcquireMode::Run));
+        let since = Instant::now();
+        let (mut captures, mut settings) = (0, 0);
+        while since.elapsed() < IDLE_POLL * 5 / 2 {
+            for event in handle.poll() {
+                match event {
+                    Event::Capture(_) => captures += 1,
+                    Event::Settings(..) => settings += 1,
+                    _ => {}
+                }
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(captures > 0);
+        assert!(settings > 0);
+        assert!(!in_remote_mode(&handle));
+
+        // It takes effect while it captures, either way.
+        handle.send(Command::RemoteMode(true));
+        assert!(in_remote_mode(&handle));
+        handle.send(Command::RemoteMode(false));
+        assert!(!in_remote_mode(&handle));
+        events_until(&handle, |event| matches!(event, Event::Capture(_)));
+
+        // And is kept for the next time.
+        handle.send(acquire(AcquireMode::Stop));
+        handle.send(acquire(AcquireMode::Run));
+        assert!(!in_remote_mode(&handle));
+        handle.send(acquire(AcquireMode::Stop));
+        handle.send(Command::RemoteMode(true));
+        assert!(!in_remote_mode(&handle));
+        handle.send(acquire(AcquireMode::Run));
+        assert!(in_remote_mode(&handle));
     }
 
     #[test]

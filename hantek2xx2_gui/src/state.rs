@@ -22,6 +22,8 @@ pub struct State {
     pub export_dir: Option<PathBuf>,
     /// Whether the MCP server is on.
     pub mcp: bool,
+    /// Whether the device is put into its remote mode while it captures.
+    pub remote_mode: bool,
     /// What `Connect` connects to: the last that was chosen in its menu.
     pub target: Target,
     /// The address in that menu, `host:port`.
@@ -59,6 +61,7 @@ impl Default for State {
             cursors_level: [-1.0, 1.0],
             export_dir: None,
             mcp: false,
+            remote_mode: true,
             target: Target::Serial(None),
             network_address: NETWORK_ADDRESS.to_owned(),
             retain: Retain::default(),
@@ -111,6 +114,7 @@ impl State {
                 "cursors_level" => state.cursors_level = pair(value).unwrap_or(state.cursors_level),
                 "export_dir" if !value.is_empty() => state.export_dir = Some(PathBuf::from(value)),
                 "mcp" => state.mcp = value == "true",
+                "remote_mode" => state.remote_mode = value != "false",
                 // Of before the virtual device was a program of its own.
                 "target" if value == "virtual" => {
                     state.target = Target::Network(NETWORK_ADDRESS.to_owned())
@@ -191,6 +195,7 @@ impl State {
             text += &format!("export_dir={}\n", dir);
         }
         text += &format!("mcp={}\n", self.mcp);
+        text += &format!("remote_mode={}\n", self.remote_mode);
         // Nothing for the first oscilloscope found.
         let target = self.target.text();
         if !target.contains('\n') {
@@ -309,7 +314,7 @@ pub fn understood(key: &str, value: &str) -> bool {
 fn of_preset(key: &str) -> bool {
     !matches!(
         key,
-        "window" | "export_dir" | "mcp" | "target" | "network_address"
+        "window" | "export_dir" | "mcp" | "remote_mode" | "target" | "network_address"
     )
 }
 
@@ -460,6 +465,7 @@ mod tests {
         let kept = State {
             window: Some([1300.0, 800.0]),
             mcp: true,
+            remote_mode: false,
             measures_on: false,
             histogram_on: true,
             ..State::default()
@@ -479,6 +485,7 @@ mod tests {
         let mut expected = kept.clone();
         expected.window = None;
         expected.mcp = false;
+        expected.remote_mode = true;
         assert_eq!(taken, expected);
         // Also where a file has it.
         taken.take_text("window=5 5\nhistogram=false\n", of_preset);
@@ -514,6 +521,7 @@ mod tests {
             cursors_level: [0.04, 2.0],
             export_dir: Some(PathBuf::from("/home/user/my captures=1")),
             mcp: true,
+            remote_mode: false,
             target: Target::Network("scope.local:5025".to_owned()),
             network_address: "scope.local:5025".to_owned(),
             retain: Retain::Secs5,

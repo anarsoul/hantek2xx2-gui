@@ -181,6 +181,13 @@ of the protocol of Hantek's firmware is left in the library.
   change made from the program, and when the window gets the focus or
   the pointer: the keys of the device are locked then. While the
   multimeter is read it asks every second, for there the keys work.
+- `Remote mode` of `Settings`, `Command::RemoteMode`, tells the worker
+  whether to put the device into its remote mode when it captures. It is
+  of the program, in `State`, and the worker keeps it across connections.
+  Without it the keys of the device work, and the worker asks for the
+  settings every second while it captures, as it does with OpenOSC:
+  `Worker::keys_while_capturing`. A change while it captures is sent at
+  once.
 - Settings that could not be read, of the scope on connecting, of the
   generator or of the test signal, are unknown to the GUI: it sends none
   of them, and the worker reads them again every second until it has
