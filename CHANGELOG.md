@@ -184,7 +184,10 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   only.
 - `Source` under `Trigger` no longer offers a channel that is off. A
   preset that triggers on such a channel no longer stops the capture with
-  `Settings conflict (-221)`: the scope triggers on the other channel.
+  `Settings conflict (-221)`: the scope triggers on the other channel,
+  and the trigger level is set at the same place on the screen, in volts
+  of that channel. Before, the level could be out of that channel's range
+  and stop the capture with `Data out of range (-222)`.
   Run on the virtual device only.
 - A network connection that the device closes is reported at once, and not
   as a device that does not answer. `tcp::TcpPort` in the library, which

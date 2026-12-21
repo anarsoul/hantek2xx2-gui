@@ -443,6 +443,18 @@ impl Settings {
         self.trigger_level_div = level.clamp(-span, span);
     }
 
+    /// The channel the device triggers on: the source, or the other
+    /// channel while the source is off, as the firmware does.
+    fn trigger_channel(&self) -> usize {
+        let source = self.trigger_source.clamp(1, NUM_CHANNELS);
+        if self.channels[source - 1].enabled {
+            return source;
+        }
+        (1..=NUM_CHANNELS)
+            .find(|&ch| self.channels[ch - 1].enabled)
+            .unwrap_or(source)
+    }
+
     /// Device commands needed to get from `old` to `self`. With `old == None`
     /// everything is sent.
     pub fn diff(&self, old: Option<&Settings>) -> Vec<Action> {
@@ -578,8 +590,10 @@ impl Settings {
         }
         if moved!(V_DIVS / 2.0, trigger_level_div) {
             // In volts of its channel, which is that many divisions above
-            // the middle of the screen.
-            let source = &self.channels[self.trigger_source.clamp(1, NUM_CHANNELS) - 1];
+            // the middle of the screen. Those of a source that is off
+            // would be out of the range of the channel the device
+            // triggers on then, or another place on its screen.
+            let source = &self.channels[self.trigger_channel() - 1];
             let units = div_to_units(self.trigger_level_div, V_DIVS / 2.0)
                 - div_to_units(source.offset_div, V_DIVS / 2.0);
             let volts = f64::from(units / units_per_div) * source.volts_per_div();
@@ -1059,7 +1073,9 @@ mod tests {
     }
 
     /// A preset that triggers on a channel that is off: the device
-    /// refuses it and triggers on the other, and that is no failure.
+    /// refuses it and triggers on the other, and that is no failure. The
+    /// level is the same place on the screen, in volts of that channel:
+    /// 4 div of CH2 at 1 V/div would be out of CH1's range at 0.5 V/div.
     #[test]
     fn trigger_source_that_is_off() {
         let Some(simulator) = Simulator::start(&[]) else {
@@ -1069,14 +1085,25 @@ mod tests {
         let mut applied = Settings::default();
         applied.apply(&device.scope_settings().unwrap());
         assert!(!applied.channels[1].enabled);
+        let mut scaled = applied.clone();
+        scaled.channels[0].scale = Scale::mv500;
+        scaled.channels[0].offset_div = 0.0;
+        scaled.channels[1].scale = Scale::v1;
+        for action in scaled.diff(Some(&applied)) {
+            action(&mut device).unwrap();
+        }
+        applied.apply(&device.scope_settings().unwrap());
         let preset = Settings {
             trigger_source: 2,
+            trigger_level_div: V_DIVS / 2.0,
             ..applied.clone()
         };
         for action in preset.diff(Some(&applied)) {
             action(&mut device).unwrap();
         }
-        assert_eq!(device.scope_settings().unwrap().trigger.source, 1);
+        let trigger = device.scope_settings().unwrap().trigger;
+        assert_eq!(trigger.source, 1);
+        assert_eq!(trigger.level, 2.0);
         assert!(device.errors().unwrap().is_empty());
     }
 
