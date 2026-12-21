@@ -38,8 +38,10 @@ const MODE_TIMEOUT: Duration = Duration::from_secs(5);
 const OPENOSC_DMM_TIMEOUT: Duration = Duration::from_secs(10);
 /// `READ?` waits 2 s for a reading at the most.
 const READING_TIMEOUT: Duration = Duration::from_secs(4);
-/// `WAV:FRAM?` waits for the time a capture takes and this long, and the
-/// reply has to come over the port too.
+/// Earlier versions of hantek2xx2-fw and OpenOSC wait with `WAV:FRAM?` for
+/// the time a capture takes and 1 s more, and the reply has to come over
+/// the port too: the timeout of a frame is that time and this. hantek2xx2-fw
+/// answers within 1 s.
 const FRAME_PATIENCE: Duration = Duration::from_secs(3);
 /// How long the port has to be silent after a reply did not come in time,
 /// for what comes late not to be taken for the next reply.
@@ -1182,15 +1184,19 @@ impl<T: Read + Write> Instrument<T> {
         self.command_within("AUT", AUTO_SET_TIMEOUT)
     }
 
-    /// One capture, all channels that are on.
+    /// One capture, all channels that are on, or none if the device has
+    /// nothing new: ask again.
     ///
     /// While the scope runs this waits for a capture that was not given
-    /// yet, the time a capture takes and 1 s more; then it fails with the
-    /// error -230 of the device, as it does with the normal sweep when no
-    /// trigger comes. While the scope is stopped it gives the capture
-    /// that is held, every time, and -230 if there is none. From
-    /// 100 ms/div on and in the roll mode a frame is what there is of
-    /// the capture, with fewer points than 3072.
+    /// yet, or for more points of the last one, 0.9 s at the most, as it
+    /// does with the normal sweep while no trigger comes. While the scope
+    /// is stopped it gives the capture that is held, every time, and none
+    /// if there is none. From 100 ms/div on and in the roll mode a frame
+    /// is what there is of the capture, with fewer points than 3072.
+    ///
+    /// Earlier versions of hantek2xx2-fw, and OpenOSC, wait for the time
+    /// a capture takes and 1 s more, and fail with the error -230 of the
+    /// device where hantek2xx2-fw gives none.
     ///
     /// The first frame after a setting changed may be a capture of
     /// before: its preambles and the channels it has tell what it was
@@ -1201,12 +1207,14 @@ impl<T: Read + Write> Instrument<T> {
     /// most; where the screen has more, the points are the lowest and the
     /// highest sample of each of up to 2048 stretches: see
     /// [`crate::scpi::FrameChannel::highs`].
-    pub fn frame(&mut self) -> Result<Frame> {
+    pub fn frame(&mut self) -> Result<Option<Frame>> {
         if self.is_openosc() {
             return self.openosc_frame();
         }
         let timeout = self.capture_time + FRAME_PATIENCE;
-        let mut frame = self.ask(|scpi| scpi.query_frame_within(timeout))?;
+        let Some(mut frame) = self.ask(|scpi| scpi.query_frame_within(timeout))? else {
+            return Ok(None);
+        };
         // A key of the device may have changed the time base.
         if let Some(channel) = frame.channels.first() {
             let seconds = channel.preamble.x_increment * 100.0;
@@ -1215,7 +1223,7 @@ impl<T: Read + Write> Instrument<T> {
             }
         }
         self.place_untriggered(&mut frame)?;
-        Ok(frame)
+        Ok(Some(frame))
     }
 
     /// Whether the roll mode is on and where the middle of the screen
@@ -1310,7 +1318,7 @@ impl<T: Read + Write> Instrument<T> {
         frame.channels.iter().all(whole)
     }
 
-    fn openosc_frame(&mut self) -> Result<Frame> {
+    fn openosc_frame(&mut self) -> Result<Option<Frame>> {
         let mut window = self.openosc_window()?;
         let mut read = self.openosc_read();
         // The record got shorter, by a key of the device.
@@ -1319,7 +1327,9 @@ impl<T: Read + Write> Instrument<T> {
             window = self.openosc_window()?;
             read = self.openosc_read();
         }
-        let mut frame = read?;
+        let Some(mut frame) = read? else {
+            return Ok(None);
+        };
         self.partial = !window.fills_the_screen();
         for channel in &mut frame.channels {
             channel.sample_interval = window.interval();
@@ -1330,12 +1340,12 @@ impl<T: Read + Write> Instrument<T> {
                 self.window = None;
             }
         }
-        Ok(frame)
+        Ok(Some(frame))
     }
 
     /// One frame, and lets go of it: the device keeps the capture for who
     /// read it else, and has its memory for another only after 10 s.
-    fn openosc_read(&mut self) -> Result<Frame> {
+    fn openosc_read(&mut self) -> Result<Option<Frame>> {
         let timeout = self.capture_time + FRAME_PATIENCE;
         self.ask(|scpi| {
             let frame = scpi.query_frame_within(timeout);

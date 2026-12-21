@@ -4,7 +4,12 @@
 //! The bytes of the block are a line with the number of the capture and
 //! the number of channels, a line `CHAN<n>,<preamble>` for each channel,
 //! and then the points of the channels, one after the other. The form is
-//! that of OpenOSC, which the firmware took.
+//! that of OpenOSC, which the firmware took. hantek2xx2-fw has three
+//! fields more in the first line, as OpenOSC Panel asks: the points that
+//! the capture has so far, their interval and those of a whole capture.
+//! With `WAV:STAR 1`, `WAV:STOP 3072` and `WAV:POIN 0`, as
+//! [`crate::instrument::Instrument`] sets them, the preambles tell the
+//! same, so they are not read.
 
 use std::fmt;
 
@@ -116,8 +121,11 @@ impl Frame {
 
         let mut rest = bytes;
         let head = line(&mut rest)?;
-        let (sequence, count) = head
-            .split_once(',')
+        // Fields after the two known here may follow.
+        let mut head = head.split(',');
+        let sequence = head.next().unwrap_or_default();
+        let count = head
+            .next()
             .ok_or(FrameError("the first line has no channel count"))?;
         let sequence = sequence
             .trim()
@@ -216,6 +224,22 @@ mod tests {
     }
 
     #[test]
+    fn first_line_of_openosc_panel() {
+        let mut bytes = b"4711,2,3072,1.0e-05,3072\n\
+            CHAN1,0,0,2,1,1.0e-05,-1.536e-02,0,2.0e-02,0,128\n\
+            CHAN2,0,0,2,1,1.0e-05,-1.536e-02,0,4.0e-02,-25,128\n"
+            .to_vec();
+        bytes.extend([1, 2, 3, 4]);
+        let frame = Frame::parse(&bytes).unwrap();
+        assert_eq!(frame.sequence, 4711);
+        assert_eq!(frame.channel(1).unwrap().points, [1, 2]);
+        assert_eq!(frame.channel(2).unwrap().points, [3, 4]);
+        // Fields that later versions may add are left alone.
+        let more = b"8,1,1,1e-5,3072,x,y\nCHAN1,0,0,1,1,1e-5,0,0,1,0,128\na";
+        assert_eq!(Frame::parse(more).unwrap().sequence, 8);
+    }
+
+    #[test]
     fn lowest_and_highest_of_stretches() {
         let frame = Frame::parse(
             b"7,2\nCHAN1,0,1,2,1,1e-5,0,0,1,0,128\nCHAN2,0,0,3,1,1e-5,0,0,1,0,128\n\x01\x09\x02\x08abc",
@@ -249,6 +273,8 @@ mod tests {
             format!("7,2\n{one}ab"),
             format!("7,3\n{one}ab"),
             format!("x,1\n{one}ab"),
+            format!("7\n{one}ab"),
+            format!("7,x,3072,1e-5,3072\n{one}ab"),
             "7,1\nCHAN3,0,0,2,1,1.0e-05,0,0,2.0e-02,0,128\nab".to_string(),
             "7,1\nCHAN1,0,0,2,1,1.0e-05,0,0,2.0e-02,0\nab".to_string(),
             "7,1\nCHAN1,0,0,NAN,1,1.0e-05,0,0,2.0e-02,0,128\nab".to_string(),

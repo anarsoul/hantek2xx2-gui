@@ -56,6 +56,24 @@ fn until<V: std::fmt::Debug>(mut ask: impl FnMut() -> V, what: impl Fn(&V) -> bo
     }
 }
 
+/// [`Instrument::frame`] until the device has a frame: hantek2xx2-fw
+/// answers that it has nothing new after 0.9 s.
+trait NextFrame {
+    fn next_frame(&mut self) -> Frame;
+}
+
+impl<T: Read + Write> NextFrame for Instrument<T> {
+    fn next_frame(&mut self) -> Frame {
+        let since = std::time::Instant::now();
+        loop {
+            if let Some(frame) = self.frame().unwrap() {
+                return frame;
+            }
+            assert!(since.elapsed() < Duration::from_secs(10), "no frame");
+        }
+    }
+}
+
 fn code<V: std::fmt::Debug>(result: Result<V>) -> i32 {
     match result {
         Err(InstrumentError::Scpi(ScpiError::Device(error))) => error.code,
@@ -195,7 +213,7 @@ fn spectrum_mode() {
     assert_eq!(fft.time_mode, TimeMode::Fft);
     assert!(fft.channels[0].on && !fft.channels[1].on);
     // The captures are the samples, as in Y-T.
-    until(|| scope.frame().unwrap(), |frame| frame.channels.len() == 1);
+    until(|| scope.next_frame(), |frame| frame.channels.len() == 1);
     scope.set_time_mode(TimeMode::Main).unwrap();
     assert_eq!(scope.scope_settings().unwrap().time_mode, TimeMode::Main);
 }
@@ -205,10 +223,10 @@ fn captures() {
     let Some(mut scope) = device(true) else {
         return;
     };
-    assert_eq!(scope.frame().unwrap().channels.len(), 1);
+    assert_eq!(scope.next_frame().channels.len(), 1);
     scope.set_channel_on(2, true).unwrap();
     // The first may be of before the setting changed.
-    let first = until(|| scope.frame().unwrap(), |frame| frame.channels.len() == 2);
+    let first = until(|| scope.next_frame(), |frame| frame.channels.len() == 2);
     let one = first.channel(1).unwrap();
     assert_eq!(one.points.len(), DEPTH);
     let volts: Vec<f64> = one.points.iter().map(|&p| one.preamble.volts(p)).collect();
@@ -222,28 +240,29 @@ fn captures() {
     // before that.
     let before = one.preamble.seconds(1536) / one.preamble.x_increment;
     assert!((-0.01..2.01).contains(&before), "{before}");
-    let second = scope.frame().unwrap();
+    let second = scope.next_frame();
     assert_ne!(second.sequence, first.sequence);
     assert_eq!(scope.trigger_state().unwrap(), TriggerState::Triggered);
 
     // Stopped, the capture that is held, every time.
     scope.stop().unwrap();
     assert_eq!(scope.trigger_state().unwrap(), TriggerState::Stopped);
-    let held = scope.frame().unwrap();
-    assert_eq!(scope.frame().unwrap(), held);
+    let held = scope.next_frame();
+    assert_eq!(scope.frame().unwrap().as_ref(), Some(&held));
 
     // No trigger, no frame: until one is forced.
     scope.set_trigger_source(2).unwrap();
     scope.set_trigger_level(1.5).unwrap();
     scope.set_sweep(Sweep::Normal).unwrap();
     scope.run().unwrap();
-    assert_eq!(code(scope.frame()), -230);
+    // hantek2xx2-fw tells it after 0.9 s, without an error.
+    assert_eq!(scope.frame().unwrap(), None);
     scope.force_trigger().unwrap();
-    assert_ne!(scope.frame().unwrap().sequence, held.sequence);
+    assert_ne!(scope.next_frame().sequence, held.sequence);
 
     scope.single().unwrap();
     scope.force_trigger().unwrap();
-    scope.frame().unwrap();
+    scope.next_frame();
     assert_eq!(scope.trigger_state().unwrap(), TriggerState::Stopped);
     assert_eq!(code(scope.force_trigger()), -221);
 
@@ -269,8 +288,8 @@ fn captures_without_a_trigger() {
         |state| *state == TriggerState::Auto,
     );
     // As with a trigger in the middle of the capture.
-    scope.frame().unwrap();
-    let frame = scope.frame().unwrap();
+    scope.next_frame();
+    let frame = scope.next_frame();
     let preamble = frame.channel(1).unwrap().preamble;
     assert_eq!(preamble.points, DEPTH);
     assert!(close(preamble.x_origin, -1536.0 * preamble.x_increment));
@@ -283,7 +302,7 @@ fn captures_without_a_trigger() {
         let preamble = frame.channels[0].preamble;
         close(preamble.x_increment, 1e-3) && preamble.points < DEPTH / 2
     };
-    let first = until(|| scope.frame().unwrap(), slow);
+    let first = until(|| scope.next_frame(), slow);
     let preamble = first.channels[0].preamble;
     assert!(close(preamble.x_origin, 0.2 - 0.632), "{preamble:?}");
     let part = scope.part(&first);
@@ -291,7 +310,7 @@ fn captures_without_a_trigger() {
     let more = until(|| scope.held().unwrap(), |held| held.is_news(&part));
     assert_eq!(more.sequence, part.sequence);
     assert!(more.points > part.points);
-    let next = scope.frame().unwrap();
+    let next = scope.next_frame();
     assert!(scope.part(&next).points >= more.points && !scope.is_complete(&next));
 
     // The roll mode: the newest point is the last before 0 s.
@@ -300,8 +319,8 @@ fn captures_without_a_trigger() {
         let preamble = frame.channels[0].preamble;
         close(preamble.x_origin, -(preamble.points as f64) * 1e-3)
     };
-    let first = until(|| scope.frame().unwrap(), rolls);
-    let second = until(|| scope.frame().unwrap(), rolls);
+    let first = until(|| scope.next_frame(), rolls);
+    let second = until(|| scope.next_frame(), rolls);
     assert_eq!(second.sequence, first.sequence);
     assert!(second.channels[0].points.len() > first.channels[0].points.len());
 }
@@ -321,16 +340,16 @@ fn held_part_after_the_settings_changed() {
         let preamble = frame.channels[0].preamble;
         close(preamble.x_increment, 1e-3) && preamble.points > 0
     };
-    until(|| scope.frame().unwrap(), rolls);
+    until(|| scope.next_frame(), rolls);
     scope.stop().unwrap();
-    let held = scope.frame().unwrap();
+    let held = scope.next_frame();
     let (part, preamble) = (scope.part(&held), held.channels[0].preamble);
     assert!(preamble.points < DEPTH, "{preamble:?}");
     assert!(close(preamble.x_origin, -(preamble.points as f64) * 1e-3));
 
     scope.set_time_mode(TimeMode::Main).unwrap();
     scope.set_time_offset(0.2).unwrap();
-    let again = scope.frame().unwrap();
+    let again = scope.next_frame();
     assert_eq!(scope.part(&again), part);
     assert!(close(
         again.channels[0].preamble.x_origin,
@@ -395,15 +414,15 @@ fn frame_is_kept_when_its_place_is_not_told() {
         let preamble = frame.channels[0].preamble;
         close(preamble.x_increment, 1e-3) && preamble.points == DEPTH
     };
-    let placed = until(|| scope.frame().unwrap(), whole);
+    let placed = until(|| scope.next_frame(), whole);
     lose.set(Some("ACQ:ROLL?"));
-    let next = scope.frame().unwrap();
+    let next = scope.next_frame();
     assert_eq!(lose.get(), None);
     assert_ne!(next.sequence, placed.sequence);
     let origin = |frame: &Frame| frame.channels[0].preamble.x_origin;
     assert!(close(origin(&next), origin(&placed)), "{next:?}");
     // What came late is not taken for a reply.
-    let after = scope.frame().unwrap();
+    let after = scope.next_frame();
     assert!(close(origin(&after), origin(&placed)), "{after:?}");
     assert!(scope.errors().unwrap().is_empty());
 }
@@ -418,7 +437,7 @@ fn whole_captures_whatever_another_program_left() {
     drop(scope);
     let mut scope = Instrument::connect(&simulator.address).unwrap();
     std::thread::sleep(Duration::from_millis(100));
-    let frame = scope.frame().unwrap();
+    let frame = scope.next_frame();
     assert_eq!(frame.channel(1).unwrap().points.len(), DEPTH);
     assert!(scope.is_complete(&frame));
 }
@@ -675,7 +694,7 @@ fn highest_sample_rate() {
     assert_eq!(limited.sample_rate, 200e6);
     // The points of a frame are as far apart.
     until(
-        || scope.frame().unwrap(),
+        || scope.next_frame(),
         |frame| frame.channels[0].preamble.x_increment == 5e-9,
     );
     // Two channels share the ADC.

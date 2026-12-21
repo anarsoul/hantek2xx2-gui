@@ -341,25 +341,29 @@ impl<T: Read + Write> Scpi<T> {
 
     /// One capture, all channels that are on: `WAV:FRAM?`. While the
     /// scope runs the device waits for a capture that it did not send
-    /// yet, for the time one takes and 1 s more, and then fails with
-    /// -230: `timeout` is to be longer than that.
+    /// yet, or for more points of the one it sent. hantek2xx2-fw waits
+    /// 0.9 s at the most and then answers `NAN` without an error: none
+    /// here, nothing new yet, and the query is to be sent again. Earlier
+    /// versions of it and OpenOSC wait for the time a capture takes and
+    /// 1 s more, and fail with -230: `timeout` is to be longer than that.
     ///
     /// The error is asked for in the same line. The device reads all
     /// channels before it sends the block, so a block has the points of
     /// all of them; a capture that a key spoiled is not sent, and after
-    /// three of them the reply is `NAN` and -230. An error after a block
-    /// is an error here all the same: the frame is not used.
-    pub fn query_frame_within(&mut self, timeout: Duration) -> Result<Frame, ScpiError> {
+    /// three of them the reply is `NAN`. An error after a block is an
+    /// error here all the same: the frame is not used.
+    pub fn query_frame_within(&mut self, timeout: Duration) -> Result<Option<Frame>, ScpiError> {
         let (block, rest) =
             self.block_within(&format!("WAVeform:FRAMe?;{ERROR_QUERY}"), timeout)?;
-        let Some((_, error)) = rest.split_once(';') else {
+        let Some((reply, error)) = rest.split_once(';') else {
             return Err(ScpiError::Unexpected { reply: rest });
         };
         if let Some(error) = DeviceError::parse(error)? {
             return Err(ScpiError::Device(error));
         }
         match block {
-            Some(block) => Ok(Frame::parse(&block)?),
+            Some(block) => Ok(Some(Frame::parse(&block)?)),
+            None if reply.trim() == "NAN" => Ok(None),
             None => Err(ScpiError::Unexpected { reply: rest }),
         }
     }
@@ -634,6 +638,32 @@ mod tests {
         let mut scpi = Script::new(&[b"#0abc\n"]);
         assert!(matches!(
             scpi.query_block("WAV:DATA?"),
+            Err(ScpiError::Unexpected { .. })
+        ));
+    }
+
+    #[test]
+    fn frame_or_nothing_new() {
+        let mut scpi = Script::new(&[
+            b"#900000005012,1,2,1e-6,3072\nCHAN1,0,0,2,1,1e-6,0,0,1,0,128\nab;0,\"No error\"\n",
+            b"NAN;0,\"No error\"\n",
+            b"NAN;-230,\"Data corrupt or stale\"\n",
+            b"1;0,\"No error\"\n",
+        ]);
+        let timeout = Duration::from_millis(50);
+        let frame = scpi.query_frame_within(timeout).unwrap().unwrap();
+        assert_eq!(frame.sequence, 12);
+        assert_eq!(frame.channels[0].points, *b"ab");
+        // Nothing new within the time that hantek2xx2-fw waits.
+        assert_eq!(scpi.query_frame_within(timeout).unwrap(), None);
+        // Nothing within the time of a capture, as earlier versions and
+        // OpenOSC tell it.
+        assert!(matches!(
+            scpi.query_frame_within(timeout),
+            Err(ScpiError::Device(DeviceError { code: -230, .. }))
+        ));
+        assert!(matches!(
+            scpi.query_frame_within(timeout),
             Err(ScpiError::Unexpected { .. })
         ));
     }

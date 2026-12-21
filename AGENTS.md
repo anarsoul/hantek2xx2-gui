@@ -65,13 +65,15 @@ answers. What matters most for this program:
 - A capture is 3072 points for each channel, one byte each. While the
   scope runs it is read with `WAV:FRAM?`: one block with all channels
   that are on, each with its preamble, and the number of the capture.
-  Every reply is another capture: the device waits for one, the time a
-  capture takes and 1 s more, and answers `NAN` and `-230` then, as a
-  normal sweep without a trigger does. The read timeout has to be above
-  that, 31 s at 1 s/div. Stopped, it answers the capture that is held,
-  every time. From 100 ms/div on and in roll mode a frame is what there
-  is of the capture, four times a second, with fewer points. About 30
-  frames a second is the most.
+  The first line is `<sequence>,<channels>,<samples>,<interval>,<record>`;
+  OpenOSC sends the first two fields only. Every reply is another
+  capture, or more points of one: the device waits 0.9 s for it at the
+  most and answers `NAN` then, without an error, as in a normal sweep
+  without a trigger; the query is sent again. Stopped, it answers the
+  capture that is held, every time, and `NAN` if there is none. From
+  100 ms/div on and in roll mode a frame is what there is of the
+  capture, four times a second, with fewer points. About 30 frames a
+  second is the most.
 - `WAV:SOUR`, `WAV:PRE?` and `WAV:DATA?` read one channel of the capture
   of that moment: preamble and data, and the two channels, are of the
   same capture only while the scope is stopped. The preamble has what

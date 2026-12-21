@@ -161,7 +161,9 @@ of the protocol of Hantek's firmware is left in the library.
   preambles and the time base and position the GUI has. It asks
   `Instrument::held` first and reads a frame only when that is another
   capture than the last frame, or more points of it: the query for a
-  frame waits as long as a capture takes. The parts of a capture have
+  frame waits for one, 0.9 s with hantek2xx2-fw and as long as a capture
+  takes with OpenOSC. `Instrument::frame` gives none when the device has
+  nothing new, and the worker asks again. The parts of a capture have
   one number, so from 100 ms/div on `held` asks `WAV:SEQ?` and, for the
   points, `WAV:PRE?` of a channel that is on. That costs the device a
   copy of the channel: the worker waits `Instrument::held_pause`, 50 ms,

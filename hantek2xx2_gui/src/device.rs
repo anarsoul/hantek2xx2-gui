@@ -1278,8 +1278,10 @@ impl Worker {
             if read.is_some_and(|read| !held.is_news(&read)) || skip == Some(held.sequence) {
                 return Ok(None);
             }
+            // Nothing new: hantek2xx2-fw says so with no error, its
+            // earlier versions and OpenOSC with -230.
             match device.frame() {
-                Ok(frame) => Ok(Some(frame)),
+                Ok(frame) => Ok(frame),
                 Err(error) if error.code() == Some(NO_DATA) => Ok(None),
                 Err(error) => Err(error),
             }

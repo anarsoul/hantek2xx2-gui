@@ -85,7 +85,7 @@ fn close(a: f64, b: f64) -> bool {
 fn frame_of(scope: &mut Instrument<TcpPort>, what: impl Fn(&Frame) -> bool) -> Frame {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let frame = scope.frame().unwrap();
+        let frame = scope.frame().unwrap().unwrap();
         if what(&frame) {
             return frame;
         }
@@ -285,9 +285,9 @@ fn each_frame_is_another_capture() {
     };
     let mut scope = emulator.connect();
     scope.run().unwrap();
-    let mut last = scope.frame().unwrap().sequence;
+    let mut last = scope.frame().unwrap().unwrap().sequence;
     for _ in 0..5 {
-        let next = scope.frame().unwrap().sequence;
+        let next = scope.frame().unwrap().unwrap().sequence;
         assert_ne!(next, last);
         last = next;
     }
@@ -297,8 +297,8 @@ fn each_frame_is_another_capture() {
     assert_ne!(scope.held().unwrap(), first);
     // Stopped, the capture is held.
     scope.stop().unwrap();
-    let held = scope.frame().unwrap();
-    assert_eq!(scope.frame().unwrap(), held);
+    let held = scope.frame().unwrap().unwrap();
+    assert_eq!(scope.frame().unwrap().unwrap(), held);
     assert_eq!(scope.trigger_state().unwrap(), TriggerState::Stopped);
     scope.run().unwrap();
     frame_of(&mut scope, |frame| frame.sequence != held.sequence);
@@ -317,7 +317,7 @@ fn no_trigger_is_no_frame() {
     let refused = (0..3).find_map(|_| scope.frame().err());
     assert_eq!(refused.and_then(|error| error.code()), Some(-230));
     scope.set_trigger_level(0.0).unwrap();
-    scope.frame().unwrap();
+    scope.frame().unwrap().unwrap();
 }
 
 #[test]
@@ -331,15 +331,15 @@ fn rolls() {
     scope.set_time_scale(0.2).unwrap();
     assert_eq!(scope.scope_settings().unwrap().time_mode, TimeMode::Roll);
     std::thread::sleep(Duration::from_secs(1));
-    let frame = scope.frame().unwrap();
+    let frame = scope.frame().unwrap().unwrap();
     let (begins, ends) = span(&frame);
     assert!(ends.abs() < 1e-9 && begins < -0.3, "{begins} to {ends}");
     // Two seconds are the screen.
     assert!(!scope.is_complete(&frame));
     std::thread::sleep(Duration::from_secs(1));
-    assert!(span(&scope.frame().unwrap()).0 < begins);
+    assert!(span(&scope.frame().unwrap().unwrap()).0 < begins);
     std::thread::sleep(Duration::from_millis(500));
-    let frame = scope.frame().unwrap();
+    let frame = scope.frame().unwrap().unwrap();
     assert!(scope.is_complete(&frame));
     scope.set_time_mode(TimeMode::Main).unwrap();
     assert_eq!(scope.scope_settings().unwrap().time_mode, TimeMode::Main);
@@ -356,7 +356,7 @@ fn another_mode_keeps_the_connection() {
     assert_eq!(scope.mode().unwrap(), Mode::Multimeter);
     scope.set_mode(Mode::Scope).unwrap();
     assert_eq!(scope.mode().unwrap(), Mode::Scope);
-    scope.frame().unwrap();
+    scope.frame().unwrap().unwrap();
     // The remote mode is not for a program to change there.
     scope.set_remote(true).unwrap();
     assert!(!scope.remote().unwrap());
@@ -474,6 +474,6 @@ fn multimeter() {
     assert!((values.mean - 5.0123).abs() < 3e-3, "{statistics:?}");
 
     meter.set_mode(Mode::Scope).unwrap();
-    meter.frame().unwrap();
+    meter.frame().unwrap().unwrap();
     assert!(meter.errors().unwrap().is_empty());
 }

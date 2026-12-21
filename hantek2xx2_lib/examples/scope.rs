@@ -56,7 +56,9 @@ fn report<T: Read + Write>(
     let mut last = None;
     while began.elapsed() < Duration::from_secs_f64(options.seconds) {
         match scope.frame() {
-            Ok(frame) => {
+            // Nothing new within 0.9 s: asked again.
+            Ok(None) => {}
+            Ok(Some(frame)) => {
                 frames += 1;
                 let sent = |c: &FrameChannel| c.points.len() + c.highs.len();
                 bytes += frame.channels.iter().map(sent).sum::<usize>();
@@ -172,11 +174,13 @@ fn exercise<T: Read + Write>(
 
     scope.run()?;
     match scope.frame() {
-        Ok(_) => {}
+        Ok(Some(_)) => {}
+        Ok(None) => println!("     first frame: nothing new"),
         Err(error) => println!("     first frame: {error}"),
     }
     match scope.frame() {
-        Ok(frame) => {
+        Ok(None) => println!("     no frame with the normal sweep: nothing new"),
+        Ok(Some(frame)) => {
             check("a frame of both channels", frame.channels.len() == 2);
             if let Some(channel) = frame.channel(1) {
                 check(
@@ -189,6 +193,7 @@ fn exercise<T: Read + Write>(
     }
     scope.stop()?;
     let held = scope.frame()?;
+    check("stopped: a frame", held.is_some());
     check("stopped: the same frame again", scope.frame()? == held);
     check(
         "stopped: forcing a trigger is refused",
@@ -199,7 +204,7 @@ fn exercise<T: Read + Write>(
     let forced = scope.frame()?;
     check(
         "single sweep, forced: another frame",
-        forced.sequence != held.sequence,
+        forced.is_some_and(|forced| held.is_none_or(|held| forced.sequence != held.sequence)),
     );
     println!("{failed} failed");
     Ok(())
