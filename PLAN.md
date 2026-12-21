@@ -120,6 +120,13 @@ one is found.
   and started at the device while the program captures. The emulator
   has no key for it, and a second connection takes the link from the
   first. Not tried on a device.
+- A trigger on a channel that is off, which stopped capturing on a 2C72
+  with `Data out of range (-222)`: the MCP tool `set` sent the level in
+  volts of CH2, which was off, and the firmware applied it to CH1, on
+  which it triggers then. The level is now sent in volts of the channel
+  the device triggers on, and `set` refuses `trigger_source` of a
+  channel that stays off, as the window does. Tried on the virtual
+  device, with a test and through the MCP server; not on a device.
 
 ## What is to come
 

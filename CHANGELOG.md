@@ -187,7 +187,8 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Settings conflict (-221)`: the scope triggers on the other channel,
   and the trigger level is set at the same place on the screen, in volts
   of that channel. Before, the level could be out of that channel's range
-  and stop the capture with `Data out of range (-222)`.
+  and stop the capture with `Data out of range (-222)`. The MCP tool `set`
+  refuses `trigger_source` of a channel that is off, as the window does.
   Run on the virtual device only.
 - A network connection that the device closes is reported at once, and not
   as a device that does not answer. `tcp::TcpPort` in the library, which

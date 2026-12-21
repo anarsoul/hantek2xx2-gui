@@ -503,6 +503,15 @@ impl ScopeApp {
                     ));
                 }
             }
+            // As in the window: the device refuses a source that is off,
+            // and would trigger on the other channel.
+            let source = tried.trigger_source;
+            if settings.contains_key("trigger_source") && !tried.channels[source - 1].enabled {
+                return Err(format!(
+                    "settings: CH{source} is off. Turn it on to trigger on it: set \
+                     `ch{source}_enabled` to true in the same call."
+                ));
+            }
         }
 
         let dmm_mode = match map.get("multimeter_mode") {
@@ -1549,7 +1558,7 @@ fn tools() -> Value {
          `interleaved_sampling` (true, false; a channel enabled alone is sampled by both halves \
          of the ADC below 1 us/div, at twice the rate, which puts an image of the signal into \
          the spectrum at half the sample rate less its frequency; the device keeps it, a preset \
-         does not). Trigger: `trigger_source` (1, 2), \
+         does not). Trigger: `trigger_source` (1, 2; a channel that is on), \
          `trigger_slope` ({}), `trigger_mode` ({}), `trigger_level` (divisions from the centre \
          of the screen, not volts: -4 to 4). Display: `view` (time, xy, spectrum), `math`, \
          `smooth`, the cursors, `retain`, `measures`, the histogram and the spectrum, with the \
