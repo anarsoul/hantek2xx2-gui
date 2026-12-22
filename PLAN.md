@@ -144,7 +144,7 @@ one is found.
 4. The firmware at `d7d2382` has what this program does not use yet, as
    its `docs/scpi.md` and its commits say; none of it was run from here,
    on a device or on the virtual one but the slots. `FIRMWARE` in
-   `.github/workflows/ci.yml` is at `74c1059`.
+   `.github/workflows/ci.yml` is at `9313b97`.
    1. The zero calibration, which this program does not start at all:
       `CAL:ZERO` now takes about 70 s, is of both channels, wants the
       probes disconnected and not the inputs shorted, and leaves both
