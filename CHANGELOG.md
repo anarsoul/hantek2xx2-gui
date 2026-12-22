@@ -111,7 +111,7 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `WAV:FRAM?`, and with `NAN` and no error when the scope has no new
   capture within 0.9 s. The program asks again and shows no error. In
   the library, `Instrument::frame` and `Scpi::query_frame_within` give
-  `None` then. Run on the virtual device only.
+  `None` then. Run on the virtual device and on a 2C72.
 - The generator's `Amplitude` is the peak-to-peak voltage, 0 V to 5 V in
   steps of 2 mV, as on the device's screen: 2 Vpp is a signal from -1 V
   to 1 V. In the MCP server, `amplitude_vpp` replaces `amplitude_v`. In
