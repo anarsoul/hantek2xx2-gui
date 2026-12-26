@@ -103,6 +103,11 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `Math`, `XY` and the CSV file take both channels at the same times, by
+  the x origin of each: the device samples channel 2 half a clock of its
+  ADC before channel 1, and firmware that tells so gives the channels
+  different x origins. Without this the math trace was gone then. Run in
+  tests only, not with a device.
 - The firmware has to follow OpenOSC Panel's `COMMANDS.md`, as
   hantek2xx2-fw does from 2026-12-20 on. Older versions of the firmware
   are not supported any more.

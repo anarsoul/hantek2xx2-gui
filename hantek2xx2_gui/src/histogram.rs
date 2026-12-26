@@ -191,6 +191,7 @@ mod tests {
             per_div: divs.len() as f32 / 10.0,
             divs,
             start_div: 0.0,
+            first: 0,
             curve: Vec::new(),
             curve_step: 1,
             whole: Vec::new(),

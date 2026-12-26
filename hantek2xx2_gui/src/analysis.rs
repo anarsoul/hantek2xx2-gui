@@ -121,10 +121,12 @@ pub struct Math {
     pub unit: &'static str,
 }
 
-/// The math trace of the traces of both channels. It is drawn at the larger
-/// of their scales, or at the product of their scales if it is one.
+/// The math trace of the traces of both channels, at the times of the
+/// samples of the first. It is drawn at the larger of their scales, or at
+/// the product of their scales if it is one.
 pub fn math(op: MathOp, traces: [(&Trace, Volts); 2]) -> Option<Math> {
     let [(ch1, volts1), (ch2, volts2)] = traces;
+    let ch2 = &*ch2.at_times_of(ch1);
     if op == MathOp::Off || ch1.divs.len() != ch2.divs.len() {
         return None;
     }
@@ -149,6 +151,7 @@ pub fn math(op: MathOp, traces: [(&Trace, Volts); 2]) -> Option<Math> {
             divs: combine(&ch1.divs, &ch2.divs),
             per_div: ch1.per_div,
             start_div: ch1.start_div,
+            first: ch1.first,
             // Right for sums and differences. The curve of a product has
             // more to it than that of its factors, but not that it shows.
             curve: combine(&ch1.curve, &ch2.curve),
@@ -649,6 +652,7 @@ mod tests {
             divs,
             per_div: 100.0,
             start_div: 0.0,
+            first: 0,
             curve: Vec::new(),
             curve_step: 0,
             clipped: false,

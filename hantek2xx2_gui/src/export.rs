@@ -41,10 +41,15 @@ pub fn csv(traces: &[Trace], settings: &Settings, math: Option<&Math>) -> String
             channel.scale.raw_value() * probe_factor(&channel.probe)
         })
         .collect();
-    // The channels are sampled together.
     let Some(first) = traces.first() else {
         return text;
     };
+    // There is one column for the time: that of the samples of the first
+    // channel.
+    let traces: Vec<_> = traces
+        .iter()
+        .map(|trace| trace.at_times_of(first))
+        .collect();
     for idx in 0..first.divs.len() {
         let div = first.start_div + idx as f32 / first.per_div;
         let from_trigger = div - settings.h_divs() / 2.0 - settings.time_offset_div;
@@ -312,6 +317,53 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "time_s,ch1_v,ch2_v,math_v");
         assert_eq!(lines[1], "-7.000000e-6,0.00000,0.20000,-0.10000");
+    }
+
+    /// Channel 2 half a sample earlier than channel 1, as a Hantek takes it:
+    /// a ramp on both is the same in every row.
+    #[test]
+    fn channels_at_the_same_time() {
+        let settings = Settings {
+            time_scale: TimeScale::us1,
+            ..Default::default()
+        };
+        // More than the 1200 samples of the screen, as a capture has.
+        let ramp: Vec<u8> = (0..1500).map(|i| (i / 6) as u8).collect();
+        let mut frame = test_frame(&[(1, ramp.clone()), (2, ramp)], 100.0);
+        let interval = frame.channels[1].preamble.x_increment;
+        frame.channels[1].preamble.x_origin -= interval / 2.0;
+        let traces = decode_at(&frame, 1.0, 0.0, false);
+        // It is on the screen from another sample on, and has another count.
+        assert_ne!(traces[0].start_div, traces[1].start_div);
+        assert_ne!(traces[0].divs.len(), traces[1].divs.len());
+
+        // Six samples to a count of 0.04 divisions: half a sample is a
+        // twelfth of that where the ramp is between two counts.
+        let moved = traces[1].at_times_of(&traces[0]);
+        assert_eq!(moved.divs.len(), traces[0].divs.len());
+        assert_eq!(moved.start_div, traces[0].start_div);
+        for (at, &value) in moved.divs.iter().enumerate().take(1190) {
+            let [a, b] = [at, at + 1].map(|at| traces[1].whole[moved.first + at]);
+            assert!((value - (a + b) / 2.0).abs() < 1e-5, "{at}: {value}");
+        }
+
+        let volts = Volts {
+            offset_div: 0.0,
+            per_div: 1.0,
+        };
+        let math = math(MathOp::Sub, [(&traces[0], volts), (&traces[1], volts)]);
+        let math = math.expect("the math trace is there");
+        assert_eq!(math.trace.divs.len(), traces[0].divs.len());
+        let text = csv(&traces, &settings, Some(&math));
+        assert_eq!(text.lines().count(), traces[0].divs.len() + 1);
+        assert!(
+            text.lines()
+                .all(|line| line.split(',').all(|field| !field.is_empty()))
+        );
+
+        // Sampled together, nothing is made anew.
+        let same = traces[0].at_times_of(&traces[0]);
+        assert!(matches!(same, std::borrow::Cow::Borrowed(_)));
     }
 
     #[test]

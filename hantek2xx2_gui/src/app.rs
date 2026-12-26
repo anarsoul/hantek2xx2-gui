@@ -2236,6 +2236,7 @@ impl ScopeApp {
         const DIVS: usize = 10;
         let mut lines = Vec::new();
         if let (Some(x), Some(y)) = (self.trace_of(1), self.trace_of(2)) {
+            let y = &*y.at_times_of(x);
             let (x, y) = if self.smooth && !x.curve.is_empty() && x.curve.len() == y.curve.len() {
                 (&x.curve, &y.curve)
             } else {

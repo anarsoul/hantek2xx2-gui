@@ -29,6 +29,7 @@ pub const MATH_COLOR: Color32 = Color32::from_rgb(0xff, 0x8a, 0x65);
 /// The channel number of the trace that is computed from the channels.
 pub const MATH_CHANNEL: usize = 3;
 
+#[derive(Clone)]
 pub struct Trace {
     /// 1-based channel number.
     pub channel: usize,
@@ -47,6 +48,8 @@ pub struct Trace {
     pub curve_step: usize,
     /// All the samples of the capture, those beyond the screen included.
     pub whole: Vec<f32>,
+    /// Which of `whole` is the first of `divs`.
+    pub first: usize,
     /// Some of the samples on the screen are at the end of what the device
     /// captures, 0 or 255: the signal may go further, and its levels are
     /// more than they seem.
@@ -193,6 +196,48 @@ impl Trace {
     /// trace has.
     pub fn captured_per_div(&self) -> f32 {
         self.peaks.map_or(self.per_div, |peaks| peaks.per_div)
+    }
+
+    /// This trace with a value at each time that `other`, of the same
+    /// capture, has a sample at, for what takes the two together sample by
+    /// sample. The channels need not be sampled at the same time: a Hantek
+    /// takes channel 2 half a clock of its ADC before channel 1, and the x
+    /// origins tell. Between two samples it is the straight line. The trace
+    /// itself if there is nothing to move.
+    pub fn at_times_of(&self, other: &Trace) -> Cow<'_, Trace> {
+        // How many samples later than its own the times of `other` are.
+        let later = (other.start_div - self.start_div) * self.per_div + self.first as f32
+            - other.first as f32;
+        if later.abs() < 1e-3
+            || !later.is_finite()
+            || self.per_div != other.per_div
+            || self.whole.len() != other.whole.len()
+            || self.peaks.is_some()
+        {
+            return Cow::Borrowed(self);
+        }
+        let (steps, part) = (later.floor() as isize, later - later.floor());
+        let last = self.whole.len() as isize - 1;
+        let sample = |at: isize| self.whole[at.clamp(0, last) as usize];
+        let whole: Vec<f32> = (0..=last)
+            .map(|at| {
+                let (before, after) = (sample(at + steps), sample(at + steps + 1));
+                before + (after - before) * part
+            })
+            .collect();
+        let shown = other.first..other.first + other.divs.len();
+        Cow::Owned(Trace {
+            channel: self.channel,
+            divs: whole[shown].to_vec(),
+            per_div: self.per_div,
+            start_div: other.start_div,
+            curve: interpolate(&whole, other.first, other.divs.len(), other.curve_step),
+            curve_step: other.curve_step,
+            whole,
+            first: other.first,
+            clipped: self.clipped,
+            peaks: None,
+        })
     }
 
     /// Where the samples are on the screen.
@@ -366,6 +411,7 @@ fn place(
                     band: is_band(&divs[first..end]),
                 }),
                 whole: divs,
+                first,
                 clipped,
             }
         })
@@ -1442,6 +1488,7 @@ mod tests {
             divs,
             per_div: 10.0,
             start_div: 0.0,
+            first: 0,
             curve: Vec::new(),
             curve_step: 0,
             whole: Vec::new(),

@@ -741,6 +741,7 @@ mod tests {
             divs,
             per_div,
             start_div: 0.0,
+            first: 0,
             curve: Vec::new(),
             curve_step: 0,
             clipped: false,

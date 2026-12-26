@@ -511,6 +511,7 @@ mod tests {
             divs: divs.to_vec(),
             per_div: 1.0,
             start_div: 0.0,
+            first: 0,
             curve: Vec::new(),
             curve_step: 0,
             whole: divs.to_vec(),

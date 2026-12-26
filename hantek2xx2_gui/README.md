@@ -554,8 +554,10 @@ at the larger of the two channels' V/div, or at the product of the two for
 The `Export` menu at the right of the toolbar saves the capture.
 `CSV…` saves the samples on the screen: the time relative to the trigger
 point in seconds, then the voltage of each channel, then the math trace if
-it is on. `PNG…` saves a picture of the screen as it is when the item is
-chosen.
+it is on. The times are those of the samples of channel 1 if it is
+enabled: the device samples channel 2 a little earlier, and its voltage at
+these times is interpolated. `Math` and `XY` do the same. `PNG…` saves a
+picture of the screen as it is when the item is chosen.
 
 ## Settings
 
