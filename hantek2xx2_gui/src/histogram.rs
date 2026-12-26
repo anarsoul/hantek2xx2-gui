@@ -102,7 +102,7 @@ impl Counts {
 
     /// The mean of what was counted, in divisions from the centre.
     pub fn mean(&self) -> Option<f32> {
-        (self.total > 0).then(|| (self.sum / self.total as f64) as f32)
+        (self.total > 0).then_some((self.sum / self.total as f64) as f32)
     }
 
     /// The standard deviation of what was counted, in divisions.

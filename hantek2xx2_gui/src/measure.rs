@@ -160,7 +160,7 @@ pub fn base_and_top(samples: &[f32]) -> Option<(f32, f32)> {
     // The mean of the samples in the step taken most often.
     let level = |half: &[(u32, f32)]| {
         let (count, sum) = half.iter().copied().max_by_key(|(count, _)| *count)?;
-        (count > 0).then(|| sum / count as f32)
+        (count > 0).then_some(sum / count as f32)
     };
     let (lower, upper) = counts.split_at(LEVEL_STEPS / 2);
     Some((level(lower).unwrap_or(min), level(upper).unwrap_or(max)))
@@ -219,7 +219,7 @@ pub fn edges(samples: &[f32]) -> Edges {
             from_low = None;
         }
     }
-    let mean = |(sum, count): (f32, u32)| (count > 0).then(|| sum / count as f32);
+    let mean = |(sum, count): (f32, u32)| (count > 0).then_some(sum / count as f32);
     Edges {
         rise: mean(rises),
         fall: mean(falls),
@@ -533,7 +533,7 @@ impl Readout {
             .map(|(row, sums)| {
                 let means = sums
                     .into_iter()
-                    .map(|(sum, count)| (count > 0).then(|| sum / count as f64))
+                    .map(|(sum, count)| (count > 0).then_some(sum / count as f64))
                     .collect();
                 (row, means)
             })
