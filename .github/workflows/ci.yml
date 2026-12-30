@@ -29,57 +29,6 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
 
-  check:
-    name: Clippy, tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --component clippy
-      - uses: Swatinem/rust-cache@v2
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      # The virtual device is the firmware itself, built for the computer.
-      # Without HANTEK2XX2_SIM the tests that need it are skipped, and with
-      # it they fail if the program does not run. Not on macOS, whose
-      # runners are few. Outside of the workspace, which the repository of
-      # the firmware is not a part of.
-      - name: Virtual device, as built before
-        if: runner.os != 'macOS'
-        id: simulator
-        uses: actions/cache@v6
-        with:
-          path: simulator
-          key: simulator-${{ matrix.os }}-${{ env.FIRMWARE }}
-      - name: Build the virtual device
-        if: runner.os != 'macOS' && steps.simulator.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p simulator
-          to="$PWD/simulator"
-          git init --quiet "$RUNNER_TEMP/firmware"
-          cd "$RUNNER_TEMP/firmware"
-          git fetch --quiet --depth 1 https://github.com/anarsoul/hantek2xx2-fw "$FIRMWARE"
-          git checkout --quiet FETCH_HEAD
-          rustup show active-toolchain || rustup toolchain install
-          cargo build --profile sim --target host-tuple --no-default-features --locked
-          cp target/*/sim/hantek2xx2-fw* "$to/"
-      - name: Find the virtual device
-        if: runner.os != 'macOS'
-        run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            program="$(cygpath -w "$PWD/simulator/hantek2xx2-fw.exe")"
-          else
-            program="$PWD/simulator/hantek2xx2-fw"
-          fi
-          "$program" --version
-          echo "HANTEK2XX2_SIM=$program" >> "$GITHUB_ENV"
-      - name: Tests
-        run: cargo test --workspace --no-fail-fast
-
   msrv:
     name: Oldest Rust
     runs-on: ubuntu-latest
@@ -92,8 +41,11 @@ jobs:
       - name: Build
         run: cargo +1.96 build --workspace --all-targets
 
+  # The build and the checks of a system in one job, for fewer runners: the
+  # run waits for the slowest of them anyway. The build first, for its files
+  # to be there also when a check fails.
   build:
-    name: Build (${{ matrix.name }})
+    name: Build, clippy, tests (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -127,7 +79,7 @@ jobs:
           fetch-depth: 0
       - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install stable --profile minimal --component clippy
           rustup target add --toolchain stable $TARGETS
       - uses: Swatinem/rust-cache@v2
         with:
@@ -198,13 +150,51 @@ jobs:
           name: hantek2xx2-gui-${{ matrix.name }}
           path: dist/*
           if-no-files-found: error
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      # The virtual device is the firmware itself, built for the computer.
+      # Without HANTEK2XX2_SIM the tests that need it are skipped, and with
+      # it they fail if the program does not run. Not on macOS, whose
+      # runners are few. Outside of the workspace, which the repository of
+      # the firmware is not a part of.
+      - name: Virtual device, as built before
+        if: runner.os != 'macOS'
+        id: simulator
+        uses: actions/cache@v6
+        with:
+          path: simulator
+          key: simulator-${{ matrix.name }}-${{ env.FIRMWARE }}
+      - name: Build the virtual device
+        if: runner.os != 'macOS' && steps.simulator.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p simulator
+          to="$PWD/simulator"
+          git init --quiet "$RUNNER_TEMP/firmware"
+          cd "$RUNNER_TEMP/firmware"
+          git fetch --quiet --depth 1 https://github.com/anarsoul/hantek2xx2-fw "$FIRMWARE"
+          git checkout --quiet FETCH_HEAD
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --profile sim --target host-tuple --no-default-features --locked
+          cp target/*/sim/hantek2xx2-fw* "$to/"
+      - name: Find the virtual device
+        if: runner.os != 'macOS'
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            program="$(cygpath -w "$PWD/simulator/hantek2xx2-fw.exe")"
+          else
+            program="$PWD/simulator/hantek2xx2-fw"
+          fi
+          "$program" --version
+          echo "HANTEK2XX2_SIM=$program" >> "$GITHUB_ENV"
+      - name: Tests
+        run: cargo test --workspace --no-fail-fast
 
   # A tag v* makes a release of what the build made of it, once the checks
   # passed too.
   release:
     name: Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [format, check, msrv, build]
+    needs: [format, msrv, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
