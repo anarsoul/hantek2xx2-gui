@@ -768,8 +768,27 @@ impl ScopeApp {
                     fault.unwrap_or_else(|| "The device was disconnected.".to_owned())
                 ));
             }
-            Wait::Single => self.mode != AcquireMode::Single,
-            Wait::Auto => !self.auto_setting,
+            Wait::Single => {
+                // Followed on after its capture, and after a `stop`: only
+                // an error or a change of function leaves it at `Stop`.
+                if self.mode == AcquireMode::Stop {
+                    let fault = self.error.clone();
+                    return Some(Err(fault.unwrap_or_else(|| {
+                        "Capturing stopped before a capture was taken.".to_owned()
+                    })));
+                }
+                self.mode != AcquireMode::Single
+            }
+            // The worker tells an error before the end. That there is no
+            // signal is none.
+            Wait::Auto => {
+                if !self.auto_setting
+                    && let Some(fault) = &self.error
+                {
+                    return Some(Err(fault.clone()));
+                }
+                !self.auto_setting
+            }
             Wait::Multimeter => {
                 // It is read while the device is the multimeter.
                 if self.settings.function != DeviceFunction::DMM {

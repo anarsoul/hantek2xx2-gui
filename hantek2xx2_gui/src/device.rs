@@ -1520,6 +1520,54 @@ mod tests {
         assert_eq!(readbacks, 2);
     }
 
+    /// A batch of which one fails: the rest is not sent, and what the
+    /// device has then is read back, for the window to follow.
+    #[test]
+    fn settings_read_after_a_failure() {
+        let Some(simulator) = Simulator::start(&[]) else {
+            return;
+        };
+        let handle = DeviceHandle::spawn(egui::Context::default());
+        connect(&handle, &simulator.address);
+        handle.send(Command::Apply(vec![
+            Box::new(|device| device.set_time_scale(1e-3)),
+            // The slot is empty.
+            Box::new(|device| device.load_arbitrary(1)),
+            Box::new(|device| device.set_time_scale(2e-3)),
+        ]));
+        let applied = handle.applies.get();
+        let events = events_until(
+            &handle,
+            |event| matches!(event, Event::Settings(_, at) if *at == applied),
+        );
+        assert!(events.iter().any(|event| matches!(event, Event::Error(_))));
+        let Some(Event::Settings(settings, _)) = events.last() else {
+            unreachable!();
+        };
+        assert!((settings.time_scale - 1e-3).abs() < 1e-9);
+    }
+
+    /// What fails is told before the end of what was asked for: who waits
+    /// for the end has the error by then.
+    #[test]
+    fn errors_before_the_end() {
+        let Some(simulator) = Simulator::start(&[]) else {
+            return;
+        };
+        let handle = DeviceHandle::spawn(egui::Context::default());
+        connect(&handle, &simulator.address);
+        // The scope does neither while it is the multimeter.
+        handle.send(Command::Apply(vec![Box::new(|device| {
+            device.set_mode(Mode::Multimeter)
+        })]));
+        handle.send(Command::AutoSet);
+        let events = events_until(&handle, |event| matches!(event, Event::AutoSetDone));
+        assert!(events.iter().any(|event| matches!(event, Event::Error(_))));
+        handle.send(Command::Acquire(AcquireMode::Single));
+        let events = events_until(&handle, |event| matches!(event, Event::AcquireStopped));
+        assert!(events.iter().any(|event| matches!(event, Event::Error(_))));
+    }
+
     /// The calibration record is read when it is asked for.
     #[test]
     fn calibration_record_read() {
