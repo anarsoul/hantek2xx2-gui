@@ -107,7 +107,7 @@ answers. What matters most for this program:
   not tell when one was pressed: a query answers what is set now.
 - `SYST:MODE SCOP|DMM|GEN` chooses what the device is; the scope stands
   still in the other two.
-- Some replies take long: `CAL:ZERO` about 20 s, `AUT` up to 4 s,
+- Some replies take long: `CAL:ZERO` about 70 s, `AUT` up to 4 s,
   `DISP:DATA?` about 1 s, a multimeter function up to 2 s.
 - The firmware says in `docs/scpi.md` what of it was seen on a device.
   Much was not yet: a reply that is not as the document says may be the
@@ -196,7 +196,8 @@ at 5 and 10 us/div.
 - Leave the device as it was found: read the settings first and put them
   back after trying something. Do not send `*RST` for convenience.
 - Do not send `CAL:ZERO` or `CAL:ZERO:CLE` unless the user asks: they
-  change the saved calibration, and the first needs the inputs shorted.
+  change the saved calibration, and the first needs the probes
+  disconnected.
 - Do not send commands that are not in `docs/scpi.md` to see what they do.
 - The firmware is written to the device by the user, from its own
   repository. Nothing here does that.

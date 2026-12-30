@@ -15,7 +15,7 @@
 //!   as nine digits, the bytes, LF. The bytes may hold any value, an LF
 //!   too, so a block is read by its length.
 //! - The device answers when the command is done, not before: after
-//!   `CAL:ZERO` that is 20 s. The time a reply is waited for is that of
+//!   `CAL:ZERO` that is 70 s. The time a reply is waited for is that of
 //!   [`Scpi::set_timeout`], or the one given to [`Scpi::query_within`].
 //!
 //! OpenOSC, whose commands the firmware took, differs in the first of
