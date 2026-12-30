@@ -23,7 +23,6 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The library has a SCPI client, `scpi::Scpi`.
 - The library has the device over SCPI, `instrument::Instrument`: on a
   serial port, found by its USB IDs, or on a TCP connection.
-
 - The oscilloscope of the ZOYI ZT703S and ZT706S with the OpenOSC firmware
   is supported, experimentally: the screen has the 10 divisions of the
   device, the controls offer the settings it has, and long captures are
@@ -37,19 +36,19 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   on the device is shown in °C. Tested with a firmware emulator, not with a
   device.
 - `Max sample rate` in `Settings`: the highest sample rate of the device,
-  for the grade of its ADC: 200 MSa/s, 142.9 MSa/s or 76.9 MSa/s, or
-  250 MSa/s, which is above the rated speed of the ADC, and that skips some
-  codes then. `max_sample_rate` in the MCP server. Needs firmware with
-  `ACQ:SRAT:MAX`, from `831b7a3` on. Run on the virtual device only.
+  for the grade of its ADC: 200 MSa/s, 142.9 MSa/s or 76.9 MSa/s, or 250
+  MSa/s, which is above the rated speed of the ADC, and that skips some
+  codes then. `max_sample_rate` in the MCP server. Run on the virtual device
+  only.
 - The arrow next to `Connect` opens a menu of what to connect to: the
-  oscilloscopes found over USB, with their models, serial numbers and
-  serial ports, `Virtual device`, if it is running, and `Network`, an
-  oscilloscope at an address given as `host:port`. `Connect` connects to the last choice, which is remembered,
-  an oscilloscope by its serial number. `--connect` and `--run` take a
-  target: a serial port, `serial:` with a serial number or `host:port`. In the MCP server, `connect` takes `port`, `serial_number`
-  and `address`, and `get_state` lists the oscilloscopes found. The model
-  and the serial number need firmware from `bf38dc2` on; Windows does not
-  report the model. Run on a 2C72 and on the virtual device.
+  oscilloscopes found over USB, with their models, serial numbers and serial
+  ports, `Virtual device`, if it is running, and `Network`, an oscilloscope
+  at an address given as `host:port`. `Connect` connects to the last choice,
+  which is remembered, an oscilloscope by its serial number. `--connect` and
+  `--run` take a target: a serial port, `serial:` with a serial number or
+  `host:port`. In the MCP server, `connect` takes `port`, `serial_number`
+  and `address`, and `get_state` lists the oscilloscopes found. Windows does
+  not report the model. Run on a 2C72 and on the virtual device.
 - Lib: `Instrument::connect_any`, a TCP connection as a `Port`, and
   `serial::PortInfo::model`.
 - `Hold` and `Relative` with the multimeter, keys `H` and `R`: hold the
@@ -57,43 +56,34 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with the device's keys too. In the MCP server, `multimeter` of `set`, and
   the statistics in `get_state`. Run on the virtual device only.
 - Lib: `Instrument::dmm_statistics` gives the count, the mean and the
-  number of the last reading too, as `DmmStatistics`. Needs firmware from
-  `a6e07d3` on.
+  number of the last reading too, as `DmmStatistics`.
 - Lib: `Instrument::set_max_sample_rate`, `ScopeSettings::max_sample_rate`
   and `Capabilities::max_sample_rates`.
 - `Interleaved sampling` in `Settings`: off, a channel enabled alone is
   sampled by one half of the ADC below 1 µs/div, at half the rate, and the
   spectrum has no image of the signal at half the sample rate less its
-  frequency. `interleaved_sampling` in the MCP server. Needs firmware with
-  `ACQ:INT`, from `294e610` on. Run on the virtual device only.
+  frequency. `interleaved_sampling` in the MCP server. Run on the virtual
+  device only.
 - Lib: `Instrument::set_interleave`, `ScopeSettings::interleave`,
   `Capabilities::interleave` and `TimeMode::Fft`.
-- The `Generator` tab shows an arbitrary waveform that is selected on the
-  device, `Arbitrary` or `Arb 1` to `Arb 4`, and keeps it while other
-  settings are changed. The program cannot select one or show its shape
-  yet. `get_state` of the MCP server reports it as `arbitrary` or `arb1`
-  to `arb4`. Before, the generator's settings could not be read while one
-  was selected. Needs firmware from `c04f101` on to select one. Run on the
-  virtual device only.
 - Lib: the arbitrary waveforms of the generator: `Waveform::Arbitrary`
   and `Waveform::Arb1` to `Arb4`, and `Instrument::set_arbitrary`,
   `arbitrary` and `arbitrary_points` to load and read the table of
   `Waveform::Arbitrary`. `Scpi::command_block` sends a command whose
   value is a block of bytes.
-- The `Generator` tab selects the arbitrary waveforms, `Arbitrary` and
-  `Arb 1` to `Arb 4`, and shows their shape. `Arbitrary waveform` loads a
-  table from a file and saves it to one, and saves it in the slots of the
-  device, loads it from them and clears them. The MCP server selects them
-  with `set`, tells the points of the tables in `get_state`, and has the
-  tool `arbitrary` for the tables, which reads the built-in shape of a
-  slot too. Needs firmware from `278d62e` on. Run on the virtual device
-  only; the file dialogs were not run.
+- The `Generator` tab selects the arbitrary waveforms, `Arbitrary` and `Arb
+  1` to `Arb 4`, and shows their shape. `Arbitrary waveform` loads a table
+  from a file and saves it to one, and saves it in the slots of the device,
+  loads it from them and clears them. The MCP server selects them with
+  `set`, tells the points of the tables in `get_state`, and has the tool
+  `arbitrary` for the tables, which reads the built-in shape of a slot too.
+  Run on the virtual device only; the file dialogs were not run.
 - Lib: the slots of the arbitrary waveforms, `Waveform::Arb1` to `Arb4`:
   `Instrument::save_arbitrary`, `load_arbitrary`, `clear_arbitrary`,
   `arbitrary_slots` and `arbitrary_slot`, which reads the table of a slot,
   or its built-in shape as a table if it holds none, and in
-  `instrument::arbitrary` the period that the device plays of a table.
-  Needs firmware from `278d62e` on. Run on the virtual device only.
+  `instrument::arbitrary` the period that the device plays of a table. Run
+  on the virtual device only.
 - `Settings` has `Calibration record`, `Save as…`: it saves the
   calibration record that the device read from the UFM of its FPGA at
   power-on, 768 bytes with the factory calibration, to a file, as a
@@ -108,9 +98,8 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ADC before channel 1, and firmware that tells so gives the channels
   different x origins. Without this the math trace was gone then. Run in
   tests only, not with a device.
-- The firmware has to follow OpenOSC Panel's `COMMANDS.md`, as
-  hantek2xx2-fw does from 2026-12-20 on. Older versions of the firmware
-  are not supported any more.
+- The program needs hantek2xx2-fw `v0.1.0-rc1` or later. Older builds of the
+  firmware are not supported.
 - Captures are read from hantek2xx2-fw as OpenOSC Panel's `COMMANDS.md`
   of 2026-12-21 has them: with three more fields in the first line of
   `WAV:FRAM?`, and with `NAN` and no error when the scope has no new
@@ -129,12 +118,11 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   selected again, the program captures if the scope is running; before, a
   change of function stopped capturing. In the MCP server, `run` and
   `stop` of `acquire` do the same. Not tested with a device.
-- A device that shows its own spectrum, `TIM:MODE FFT` of firmware from
-  `12f3dc1` on, which it keeps when it is turned off, is set to Y-T when
-  the program connects and when it starts capturing: the program makes
-  its own spectrum, and the device sends fewer captures while it makes
-  one. Before, the settings of such a device could not be read. Run on
-  the virtual device only.
+- A device that shows its own spectrum, `TIM:MODE FFT`, which it keeps when
+  it is turned off, is set to Y-T when the program connects and when it
+  starts capturing: the program makes its own spectrum, and the device sends
+  fewer captures while it makes one. Before, the settings of such a device
+  could not be read. Run on the virtual device only.
 - When the settings of the scope, of the generator or of the test signal
   cannot be read from the device, the program no longer sends its own in
   their place. It reads them again every second, and its controls stay
@@ -204,13 +192,15 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A network connection that the device closes is reported at once, and not
   as a device that does not answer. `tcp::TcpPort` in the library, which
   `Instrument::connect` gives in place of a `TcpStream`.
+- The MCP tool `acquire` answers with the error of the device when `single`
+  or `auto` fails. Before, it answered as if they had succeeded. Run on the
+  virtual device only.
 
 ### Removed
 
 - The virtual device that was made in the program, with `--virtual`, the
   `Signals` in the control panel, and `virtual` and `signals` in the MCP
   server. Start `hantek2xx2-sim` and use `--connect 127.0.0.1:5025`.
-- The arbitrary waveforms of the generator: the open firmware has none.
 - `Capture rate`: it was for the patch of Hantek's firmware. The open
   firmware captures as fast as it can while the program reads it.
 - The command-line tool and the patch for Hantek's firmware. They stay in

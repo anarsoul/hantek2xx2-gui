@@ -128,6 +128,14 @@ one is found.
   channel that stays off, as the window does. Tried on the virtual
   device, with a test and through the MCP server; not on a device.
 
+- The errors of `single` and `auto` in the MCP server, and a batch of
+  settings of which the second fails: on the virtual device of the firmware
+  `v0.1.0-rc1`, with tests of the worker and, for the MCP server, with a
+  proxy that spoils `AUT` and `RUN`. Not tried on a device.
+- Two channels with different x origins, as the firmware tells them, for
+  `Math`, `XY` and the CSV file: in tests only. To be run on a 2C72 before
+  the release.
+
 ## What is to come
 
 1. OpenOSC: the generator, the ZT702S with its one channel, and reports
@@ -136,15 +144,10 @@ one is found.
 2. The menu next to `Connect` with two oscilloscopes, with one that
    has no serial number, and on Windows and macOS: it was run on Linux
    with one 2C72, and on the virtual device.
-3. The MCP tools `single` and `auto` answer as done when the scope has
-   stopped or `Auto` is over, after an error of the device too: the error
-   is then only in the state they answer. They are to answer with the
-   error. And a test of a batch of settings of which the second fails:
-   the readback after it should bring the window back to the device.
-4. The firmware at `d7d2382` has what this program does not use yet, as
+3. The firmware at `d7d2382` has what this program does not use yet, as
    its `docs/scpi.md` and its commits say; none of it was run from here,
    on a device or on the virtual one but the slots. `FIRMWARE` in
-   `.github/workflows/ci.yml` is at `9313b97`.
+   `.github/workflows/ci.yml` is at `97843ab`, `v0.1.0-rc1`.
    1. The zero calibration, which this program does not start at all:
       `CAL:ZERO` now takes about 70 s, is of both channels, wants the
       probes disconnected and not the inputs shorted, and leaves both
@@ -153,8 +156,7 @@ one is found.
       calibration, `EXT,BATT,...`, by which the GUI can say that a
       calibration is of the other supply. A new firmware starts without
       one: the pages of the flash moved. `CAL:ZERO:CLE` discards it.
-      The read timeout and the note of 20 s in `scpi/mod.rs` and in
-      `AGENTS.md` have to follow.
+      The read timeout has to follow.
    2. A line that is not executed (too long, a byte that is not UTF-8, a
       bad block) answers `NAN` for each of its queries, where it
       answered nothing: see that the library takes it for the error of
@@ -172,7 +174,7 @@ one is found.
       of the factory calibration, `CAL:FACT?`, which `tools/scpi.py
       --factory` of the firmware does already. `SYST:STOR?` has `damaged` and `absent`
       now; the library does not ask it.
-5. The firmware has no query that tells how many points the capture it
+4. The firmware has no query that tells how many points the capture it
    holds has, without reading a channel: from 100 ms/div on the library
    asks `WAV:SEQ?`, `CHAN1:DISP?` and `WAV:PRE?` before each frame for
    it (`Instrument::held`), every 50 ms at the most
@@ -188,7 +190,7 @@ one is found.
    how many samples the firmware takes before the trigger (`PRE`,
    `SCAN_MARGIN`, `SCAN_PRE_LEAST` in `instrument.rs`): to be seen on a
    device, in the auto sweep without a signal and in the roll mode.
-6. Later, if at all: the transitions of the connection and the capture out
+5. Later, if at all: the transitions of the connection and the capture out
    of `ScopeApp`, to be tested without a window; the emulator of OpenOSC in
    one job of the CI, at a pinned commit, which fails without it. The
    number of channels in `Capabilities` comes with the ZT702S (item 1).

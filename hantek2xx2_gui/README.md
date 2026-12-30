@@ -7,7 +7,9 @@ and Windows, built with [egui](https://github.com/emilk/egui).
 
 The program is derived from
 [hanteker](https://github.com/hkoosha/hanteker), which controls a scope
-with Hantek's own firmware. This one needs the open firmware.
+with Hantek's own firmware. This one needs the open firmware, `v0.1.0-rc1`
+or later. To install the program, see
+[Installation](../README.md#installation).
 
 The oscilloscope of the ZOYI ZT703S and ZT706S with the OpenOSC firmware is
 supported experimentally, see [ZOYI with OpenOSC](#zoyi-with-openosc).
@@ -52,9 +54,7 @@ to:
 
 - The oscilloscopes found over USB, each with its model, its serial number
   and its serial port: `2C72 CN22040082065948-70 /dev/ttyACM0`. The list is
-  updated while the menu is open. Windows does not report the model, and
-  firmware older than `bf38dc2` reports neither the model nor the serial
-  number: the serial port is shown alone then.
+  updated while the menu is open. Windows does not report the model.
 - `Virtual device`, while it is running on this computer: see
   [Virtual device](#virtual-device).
 - `Network`: an oscilloscope at a network address, entered as `host:port`. A serial port that another computer
@@ -639,8 +639,6 @@ slot, `Save` saves the loaded table in it, `Recall` loads its table into
 
 The picture shows the table that plays, or the built-in shape, as the
 device reports it.
-
-The slots need firmware from `278d62e` on.
 
 The `Generator` tab has been tested with the virtual device only, not with
 a 2D42 or 2D72. If you have one of these models, please report whether it
