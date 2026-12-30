@@ -18,8 +18,9 @@ one is found.
   MCP server: each setting set and read back the same, amplitude and
   offset changed together both ways, the state of the output as the
   device tells it, and the signal captured on CH2 of the scope.
-  The user has no 2D42 or 2D72: whether it works on one is to be learned
-  from reports of those who have.
+  The user has no 2D42 or 2D72. Somebody else tested the program on a
+  2D42, with its generator; which of the settings and of the arbitrary
+  waveforms were tried there is not recorded.
 - The arbitrary waveforms and their slots, of the firmware at `278d62e`,
   which answers the built-in shape of a slot as a table,
   on the virtual device: the tests of the library (a table loaded, with
@@ -133,8 +134,14 @@ one is found.
   `v0.1.0-rc1`, with tests of the worker and, for the MCP server, with a
   proxy that spoils `AUT` and `RUN`. Not tried on a device.
 - Two channels with different x origins, as the firmware tells them, for
-  `Math`, `XY` and the CSV file: in tests only. To be run on a 2C72 before
-  the release.
+  `Math`, `XY` and the CSV file: `v0.1.0-rc1` on the virtual device of the
+  firmware `v0.1.0-rc1`, through the MCP server, with the same sine at both
+  inputs and `CH1 - CH2`. Channel 2 is 5 ns earlier from 200 ns/div to
+  5 us/div and 50 ns from 10 us/div to 100 us/div; in the CSV 0.3 ns and
+  2 ns at the most are left of it, with the trigger on either channel, and
+  `XY` is a straight line. Not run on a device.
+- `v0.1.0-rc1` as released was run by the user on Linux, on macOS on
+  ARM64, and on Windows from the MSI.
 
 ## What is to come
 
@@ -147,7 +154,7 @@ one is found.
 3. The firmware at `d7d2382` has what this program does not use yet, as
    its `docs/scpi.md` and its commits say; none of it was run from here,
    on a device or on the virtual one but the slots. `FIRMWARE` in
-   `.github/workflows/ci.yml` is at `97843ab`, `v0.1.0-rc1`.
+   `.github/workflows/ci.yml` is at `1a64bba`, `v0.1.0`.
    1. The zero calibration, which this program does not start at all:
       `CAL:ZERO` now takes about 70 s, is of both channels, wants the
       probes disconnected and not the inputs shorted, and leaves both

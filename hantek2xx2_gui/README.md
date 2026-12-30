@@ -7,7 +7,7 @@ and Windows, built with [egui](https://github.com/emilk/egui).
 
 The program is derived from
 [hanteker](https://github.com/hkoosha/hanteker), which controls a scope
-with Hantek's own firmware. This one needs the open firmware, `v0.1.0-rc1`
+with Hantek's own firmware. This one needs the open firmware, `v0.1.0`
 or later. To install the program, see
 [Installation](../README.md#installation).
 
@@ -640,9 +640,8 @@ slot, `Save` saves the loaded table in it, `Recall` loads its table into
 The picture shows the table that plays, or the built-in shape, as the
 device reports it.
 
-The `Generator` tab has been tested with the virtual device only, not with
-a 2D42 or 2D72. If you have one of these models, please report whether it
-works.
+The generator has been tested with a 2D42, but not with a 2D72. If you have
+a 2D72, please report whether it works.
 
 ![The Generator tab with the virtual device: a trapezoid of 25 kHz](screenshots/generator.png)
 

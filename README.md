@@ -11,14 +11,14 @@ The oscilloscope of the ZOYI ZT703S and ZT706S with the
 [OpenOSC](https://github.com/bve/OpenOSC) firmware is supported
 [experimentally](hantek2xx2_gui/README.md#zoyi-with-openosc).
 
-The program needs hantek2xx2-fw `v0.1.0-rc1` or later. Install the firmware
+The program needs hantek2xx2-fw `v0.1.0` or later. Install the firmware
 first: see its
 [releases](https://github.com/anarsoul/hantek2xx2-fw/releases). To try the
 program without a scope, see
 [Virtual device](hantek2xx2_gui/README.md#virtual-device).
 
-The program has been tested with a 2C72. The signal generator has been
-tested with the virtual device only, not with a 2D42 or 2D72.
+The program has been tested with a 2C72 and a 2D42, the signal generator
+with the 2D42. The 2C42 and the 2D72 have not been tested.
 
 A scope with Hantek's own firmware speaks another protocol. Use
 [hanteker](https://github.com/hkoosha/hanteker) for it.
