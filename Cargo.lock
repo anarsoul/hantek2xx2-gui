@@ -1530,6 +1530,7 @@ dependencies = [
 name = "hantek2xx2_lib"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "log",
  "serialport",
  "thiserror 2.0.21",

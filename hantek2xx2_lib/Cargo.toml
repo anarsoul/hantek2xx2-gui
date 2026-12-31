@@ -14,6 +14,10 @@ thiserror = "2.0"
 # libudev, which it does not need to find a port by its USB IDs.
 serialport = { version = "4.10", default-features = false }
 
+# setsockopt, for an option that the standard library does not have.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 # SetCommTimeouts, for a write timeout of its own: the version that
 # serialport uses, so that no other is built.
 [target.'cfg(windows)'.dependencies]

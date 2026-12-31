@@ -40,6 +40,9 @@ A cargo workspace of two crates, edition 2024, all of the same version.
 - `tcp.rs`: `TcpPort`, a connection to a device on a TCP port, whose end is
   an error and not silence, and `is_listening`, which tells whether a
   program listens at an address of this computer without connecting to it.
+  On Linux a lost packet is sent again after 20 ms and not 200
+  (`send_again_soon`): over WiFi queries are lost, and the device waits
+  for each.
 - `instrument.rs`: `Instrument`, the device: `open` (serial port),
   `connect` (TCP), then a method for each thing the
   device can be asked or told: `scope_settings` and the setters, `run`,

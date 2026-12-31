@@ -16,6 +16,39 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// time is up.
 const READ_TIMEOUT: Duration = Duration::from_millis(10);
 
+/// Has the system send again what was not acknowledged after 20 ms, or
+/// what the way there and back takes if that is longer, and not after
+/// 200 ms at the least. A query is one small packet, and the device sends
+/// nothing until it comes: over WiFi, where packets are lost, that wait was
+/// most of the time.
+///
+/// Linux has this since 6.15. Without it all works as before.
+#[cfg(target_os = "linux")]
+fn send_again_soon(stream: &TcpStream) {
+    use std::os::fd::AsRawFd;
+
+    /// Of `linux/tcp.h`; its value is in us.
+    const TCP_RTO_MIN_US: libc::c_int = 45;
+    let least: libc::c_int = 20_000;
+    // Safety: the descriptor is open, and the value as long as it says.
+    let result = unsafe {
+        libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            TCP_RTO_MIN_US,
+            (&raw const least).cast(),
+            size_of_val(&least) as libc::socklen_t,
+        )
+    };
+    if result != 0 {
+        let error = io::Error::last_os_error();
+        log::debug!("lost packets are sent again late: {error}");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn send_again_soon(_stream: &TcpStream) {}
+
 /// Whether a program listens at `address`, an address of this computer.
 ///
 /// It does not connect to find out: the virtual device serves one
@@ -53,6 +86,7 @@ impl TcpPort {
         let stream = TcpStream::connect_timeout(&resolved, CONNECT_TIMEOUT)?;
         stream.set_read_timeout(Some(READ_TIMEOUT))?;
         stream.set_nodelay(true)?;
+        send_again_soon(&stream);
         Ok(Self { stream })
     }
 
