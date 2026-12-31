@@ -28,7 +28,7 @@ use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::time::{Duration, Instant};
 
-use log::trace;
+use log::{debug, trace};
 use thiserror::Error;
 
 pub use frame::{Frame, FrameChannel, FrameError, Preamble};
@@ -42,6 +42,11 @@ const ERROR_QUERY: &str = "SYST:ERR?";
 /// More errors than the queue of the firmware holds, which is 8: reading
 /// it ends.
 const ERRORS_MOST: usize = 16;
+/// The query of a capture.
+const FRAME_QUERY: &str = "WAVeform:FRAMe?";
+/// How long the port has to be silent at the least when a capture was
+/// asked for ahead: the device may be silent for 0.9 s before it answers.
+const FRAME_QUIET: Duration = Duration::from_millis(1500);
 /// How long nothing is done after a read that gave nothing, where the
 /// port did not wait by itself.
 const IDLE: Duration = Duration::from_millis(1);
@@ -156,6 +161,9 @@ pub struct Scpi<T> {
     /// What was received and is not taken yet.
     received: Vec<u8>,
     timeout: Duration,
+    /// A capture was asked for and its reply is not read yet: how long it
+    /// may take. See [`Self::query_frame_and_next`].
+    coming: Option<Duration>,
 }
 
 impl<T: Read + Write> Scpi<T> {
@@ -168,6 +176,7 @@ impl<T: Read + Write> Scpi<T> {
             replies: Replies::default(),
             received: Vec::new(),
             timeout,
+            coming: None,
         }
     }
 
@@ -207,6 +216,11 @@ impl<T: Read + Write> Scpi<T> {
         if line.len() > LINE_MAX {
             return Err(ScpiError::LineTooLong);
         }
+        self.drop_coming()?;
+        self.write_line(line)
+    }
+
+    fn write_line(&mut self, line: &str) -> Result<(), ScpiError> {
         let line = self.replies.line(line);
         trace!("> {line}");
         self.port.write_all(line.as_bytes())?;
@@ -251,6 +265,7 @@ impl<T: Read + Write> Scpi<T> {
         if text.len() > LINE_MAX {
             return Err(ScpiError::LineTooLong);
         }
+        self.drop_coming()?;
         let text = self.replies.line(&text).into_owned();
         // The block goes before the error query, the last unit.
         let (before, after) = text.split_at(text.rfind(';').unwrap_or(text.len()));
@@ -330,7 +345,8 @@ impl<T: Read + Write> Scpi<T> {
         line: &str,
         timeout: Duration,
     ) -> Result<Vec<u8>, ScpiError> {
-        match self.block_within(line, timeout)? {
+        self.send(line)?;
+        match self.read_block(line, None, timeout)? {
             (Some(block), rest) if rest.is_empty() => Ok(block),
             // Nothing is left of a line with one query.
             (Some(_), rest) => Err(ScpiError::Unexpected { reply: rest }),
@@ -353,8 +369,54 @@ impl<T: Read + Write> Scpi<T> {
     /// three of them the reply is `NAN`. An error after a block is an
     /// error here all the same: the frame is not used.
     pub fn query_frame_within(&mut self, timeout: Duration) -> Result<Option<Frame>, ScpiError> {
-        let (block, rest) =
-            self.block_within(&format!("WAVeform:FRAMe?;{ERROR_QUERY}"), timeout)?;
+        self.read_frame(false, timeout)
+    }
+
+    /// As [`Self::query_frame_within`], and asks for the next capture as
+    /// soon as this one begins to come. The device has the query then when
+    /// it is done with this one, and does not wait for the way of a reply
+    /// and of a line: over WiFi they take a good part of the time of a
+    /// capture.
+    ///
+    /// The next call of either gives that capture. Whatever else is asked
+    /// before waits for it, and drops it. When no capture comes the next
+    /// is not asked for, so the device never waits for two.
+    pub fn query_frame_and_next(&mut self, timeout: Duration) -> Result<Option<Frame>, ScpiError> {
+        self.read_frame(true, timeout)
+    }
+
+    /// Whether a capture was asked for that was not read:
+    /// see [`Self::query_frame_and_next`].
+    pub fn frame_is_coming(&self) -> bool {
+        self.coming.is_some()
+    }
+
+    /// Reads the capture that was asked for ahead, if one was, and drops
+    /// it: the next reply is that to the next line.
+    fn drop_coming(&mut self) -> Result<(), ScpiError> {
+        let Some(timeout) = self.coming else {
+            return Ok(());
+        };
+        match self.read_frame(false, timeout) {
+            Err(error @ (ScpiError::Io(_) | ScpiError::Timeout)) => Err(error),
+            result => {
+                debug!("a capture is dropped: {:?}", result.map(|it| it.is_some()));
+                Ok(())
+            }
+        }
+    }
+
+    fn read_frame(&mut self, next: bool, timeout: Duration) -> Result<Option<Frame>, ScpiError> {
+        let line = format!("{FRAME_QUERY};{ERROR_QUERY}");
+        if self.coming.take().is_none() {
+            self.write_line(&line)?;
+        }
+        let read = self.read_block(&line, next.then_some(&line), timeout);
+        // It may come late: `discard_input` is to wait for it.
+        if matches!(read, Err(ScpiError::Timeout)) {
+            self.coming = Some(timeout);
+        }
+        let (block, rest) = read?;
         let Some((reply, error)) = rest.split_once(';') else {
             return Err(ScpiError::Unexpected { reply: rest });
         };
@@ -368,19 +430,24 @@ impl<T: Read + Write> Scpi<T> {
         }
     }
 
-    /// Sends a line whose first query answers a block. The bytes of the
-    /// block and what follows it in the line, or no block and the line.
-    fn block_within(
+    /// Reads the reply to `line`, whose first query answers a block. The
+    /// bytes of the block and what follows it in the line, or no block and
+    /// the line. Once a block begins, `next` is sent, a query of a capture.
+    fn read_block(
         &mut self,
         line: &str,
+        next: Option<&String>,
         timeout: Duration,
     ) -> Result<(Option<Vec<u8>>, String), ScpiError> {
-        self.send(line)?;
         let deadline = Instant::now() + timeout;
         let lines = self.replies.lines(line);
         self.fill(2, deadline)?;
         if self.received[0] != b'#' {
             return Ok((None, self.read_rest(lines, deadline)?));
+        }
+        if let Some(next) = next {
+            self.write_line(next)?;
+            self.coming = Some(timeout);
         }
         let unexpected = |text: &[u8]| ScpiError::Unexpected {
             reply: String::from_utf8_lossy(text).into_owned(),
@@ -435,8 +502,12 @@ impl<T: Read + Write> Scpi<T> {
     /// Drops what was received and not taken: after a reply that did not
     /// come in time, what comes late is not the reply to the next query.
     /// It waits `quiet` for more to come, and again after each byte that
-    /// does.
+    /// does; longer if a capture was asked for ahead.
     pub fn discard_input(&mut self, quiet: Duration) -> Result<(), ScpiError> {
+        let quiet = match self.coming.take() {
+            Some(_) => quiet.max(FRAME_QUIET),
+            None => quiet,
+        };
         loop {
             self.received.clear();
             match self.fill(1, Instant::now() + quiet) {
@@ -666,6 +737,63 @@ mod tests {
             scpi.query_frame_within(timeout),
             Err(ScpiError::Unexpected { .. })
         ));
+    }
+
+    /// A reply to the query of a frame, with the capture `sequence`.
+    fn frame_reply(sequence: u32) -> Vec<u8> {
+        let text = format!("{sequence},1,2,1e-6,3072\nCHAN1,0,0,2,1,1e-6,0,0,1,0,128\nab");
+        format!("#9{:09}{text};0,\"No error\"\n", text.len()).into_bytes()
+    }
+
+    #[test]
+    fn next_frame_is_asked_for_while_one_comes() {
+        let (first, second) = (frame_reply(12), frame_reply(13));
+        let nothing = b"NAN;0,\"No error\"\n";
+        let mut scpi = Script::new(&[&first, &second, nothing, &first]);
+        let timeout = Duration::from_millis(50);
+        let asked = |scpi: &Scpi<Script>| {
+            let sent = &scpi.port().sent;
+            sent.iter().filter(|&&byte| byte == b'\n').count()
+        };
+        for (sequence, lines) in [(12, 2), (13, 3)] {
+            let frame = scpi.query_frame_and_next(timeout).unwrap().unwrap();
+            assert_eq!((frame.sequence, asked(&scpi)), (sequence, lines));
+            assert!(scpi.frame_is_coming());
+        }
+        // Without a capture the next is not asked for.
+        assert_eq!(scpi.query_frame_and_next(timeout).unwrap(), None);
+        assert!(asked(&scpi) == 3 && !scpi.frame_is_coming());
+        let frame = scpi.query_frame_within(timeout).unwrap().unwrap();
+        assert_eq!((frame.sequence, asked(&scpi)), (12, 4));
+        assert!(!scpi.frame_is_coming());
+    }
+
+    /// The reply to another line is not mistaken for the frame that was
+    /// asked for before it.
+    #[test]
+    fn frame_that_comes_is_not_the_next_reply() {
+        let frame = frame_reply(12);
+        let error = b"0,\"No error\"\n";
+        let mut scpi = Script::new(&[&frame, &frame, b"7\n", &frame, &frame, error]);
+        let timeout = Duration::from_millis(50);
+        scpi.query_frame_and_next(timeout).unwrap().unwrap();
+        assert_eq!(scpi.query_i64("X?").unwrap(), 7);
+        scpi.query_frame_and_next(timeout).unwrap().unwrap();
+        scpi.command_block("SOUR:ARB:DATA", b"ab").unwrap();
+        assert!(!scpi.frame_is_coming());
+    }
+
+    /// One that does not come in time is waited for by `discard_input`.
+    #[test]
+    fn frame_that_does_not_come() {
+        let frame = frame_reply(12);
+        let mut scpi = Script::new(&[&frame, b"", b"7\n"]);
+        scpi.query_frame_and_next(Duration::from_millis(50))
+            .unwrap()
+            .unwrap();
+        assert!(matches!(scpi.query("X?"), Err(ScpiError::Timeout)));
+        scpi.discard_input(Duration::from_millis(5)).unwrap();
+        assert_eq!(scpi.query_i64("X?").unwrap(), 7);
     }
 
     #[test]

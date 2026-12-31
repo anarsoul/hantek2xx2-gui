@@ -745,7 +745,10 @@ impl Worker {
 
             match command {
                 Some(Command::Quit) => break,
-                Some(command) => self.handle(command),
+                Some(command) => {
+                    self.take_coming();
+                    self.handle(command);
+                }
                 // Once per burst of changes, not once per change.
                 None if self.readback_pending => self.readback(),
                 // The keys of this one work while it captures; of another
@@ -1078,6 +1081,7 @@ impl Worker {
     }
 
     fn readback(&mut self) {
+        self.take_coming();
         self.readback_pending = false;
         self.next_poll = Instant::now() + IDLE_POLL;
         let Some(device) = self.device.as_mut() else {
@@ -1271,6 +1275,16 @@ impl Worker {
         }
     }
 
+    /// Shows the capture that the device was asked for ahead, before it is
+    /// asked for something else: it would be lost, and the device does not
+    /// send it again.
+    fn take_coming(&mut self) {
+        self.flowing = false;
+        if self.device.as_ref().is_some_and(Device::frame_is_coming) {
+            self.capture();
+        }
+    }
+
     fn capture(&mut self) {
         let Some(device) = self.device.as_mut() else {
             return;
@@ -1290,10 +1304,12 @@ impl Worker {
         let old = |part: Part| {
             read.is_some_and(|read| !part.is_news(&read)) || skip == Some(part.sequence)
         };
-        let at_once = self.flowing
+        // The next one is asked for while this one comes then.
+        let ahead = self.flowing
             && self.acquire == AcquireMode::Run
             && !self.halted
             && device.captures_quickly();
+        let at_once = ahead || device.frame_is_coming();
         let news = if at_once {
             Ok(true)
         } else {
@@ -1306,7 +1322,11 @@ impl Worker {
             // Nothing new: hantek2xx2-fw says so with no error, its
             // earlier versions and OpenOSC with -230. A scope that was
             // stopped at the device gives the capture it holds again.
-            match device.frame() {
+            let frame = match ahead {
+                true => device.frame_and_next(),
+                false => device.frame(),
+            };
+            match frame {
                 Ok(frame) => Ok(frame.filter(|frame| !at_once || !old(device.part(frame)))),
                 Err(error) if error.code() == Some(NO_DATA) => Ok(None),
                 Err(error) => Err(error),
@@ -1368,7 +1388,7 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, BufRead, BufReader, Write};
+    use std::io::{self, BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::ops::Deref;
     use std::sync::Mutex;
@@ -1421,6 +1441,8 @@ mod tests {
         lose: Arc<Mutex<Option<&'static str>>>,
         /// The lines that the program sent.
         sent: Arc<Mutex<Vec<String>>>,
+        /// The replies stand still while this is locked.
+        replies: Arc<Mutex<()>>,
     }
 
     impl Lossy {
@@ -1431,11 +1453,24 @@ mod tests {
             let lose = Arc::new(Mutex::new(None));
             let sent = Arc::new(Mutex::new(Vec::new()));
             let (device, losing, lines) = (device.to_owned(), lose.clone(), sent.clone());
+            let replies = Arc::new(Mutex::new(()));
+            let stalled = replies.clone();
             thread::spawn(move || -> io::Result<()> {
                 let (program, _) = listener.accept()?;
                 let mut to_device = TcpStream::connect(device)?;
-                let (mut replies, mut to_program) = (to_device.try_clone()?, program.try_clone()?);
-                thread::spawn(move || io::copy(&mut replies, &mut to_program));
+                let (mut from_device, mut to_program) =
+                    (to_device.try_clone()?, program.try_clone()?);
+                thread::spawn(move || -> io::Result<()> {
+                    let mut bytes = [0; 512];
+                    loop {
+                        let n = from_device.read(&mut bytes)?;
+                        drop(stalled.lock());
+                        if n == 0 {
+                            return to_program.shutdown(std::net::Shutdown::Write);
+                        }
+                        to_program.write_all(&bytes[..n])?;
+                    }
+                });
                 for line in BufReader::new(program).split(b'\n') {
                     let mut line = line?;
                     let text = String::from_utf8_lossy(&line).into_owned();
@@ -1454,6 +1489,7 @@ mod tests {
                 address,
                 lose,
                 sent,
+                replies,
             }
         }
 
@@ -1871,6 +1907,97 @@ mod tests {
             sequences.windows(2).all(|pair| pair[0] < pair[1]),
             "{sequences:?}"
         );
+    }
+
+    /// The capture that was asked for ahead is shown before a command is
+    /// done, and what the command reads is its own reply.
+    #[test]
+    fn commands_lose_no_captures() {
+        let Some(simulator) = Simulator::start(&["--ch1", SINE, "--ch2", "dc,1"]) else {
+            return;
+        };
+        let between = Lossy::to(&simulator.address);
+        let handle = DeviceHandle::spawn(egui::Context::default());
+        connect(&handle, &between.address);
+        handle.send(Command::Apply(vec![Box::new(|device| {
+            device.set_channel_on(2, true)
+        })]));
+        handle.send(acquire(AcquireMode::Run));
+        let mut captures = Vec::new();
+        for round in 0..8 {
+            let scale = if round % 2 == 0 { 1.0 } else { 2.0 };
+            let mut more = 0;
+            while more < 4 {
+                let events = events_until(&handle, |event| matches!(event, Event::Capture(_)));
+                captures.extend(events);
+                more += 1;
+            }
+            let applied = handle.applies() + 1;
+            handle.send(Command::Apply(vec![Box::new(move |device| {
+                device.set_scale(1, scale)
+            })]));
+            let events = events_until(
+                &handle,
+                |event| matches!(event, Event::Settings(_, at) if *at == applied),
+            );
+            let Some(Event::Settings(settings, _)) = events.last() else {
+                unreachable!();
+            };
+            assert_eq!(settings.channels[0].scale, scale);
+            captures.extend(events);
+        }
+        handle.send(acquire(AcquireMode::Stop));
+        handle.send(Command::Sync);
+        captures.extend(events_until(&handle, |event| {
+            matches!(event, Event::Settings(..))
+        }));
+        assert!(!captures.iter().any(|it| matches!(it, Event::Error(_))));
+        let sequences: Vec<u32> = captures
+            .iter()
+            .filter_map(|event| match event {
+                Event::Capture(capture) => {
+                    let channels = &capture.frame.channels;
+                    assert!(channels.iter().all(|it| it.points.len() == 3072));
+                    Some(capture.frame.sequence)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(sequences.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(sequences.len(), between.sent("FRAMe?"));
+    }
+
+    /// The network stands still, for less and for longer than a capture is
+    /// waited for: captures go on after. What comes late, of the capture
+    /// that was asked for ahead too, is no reply to what is asked then.
+    #[test]
+    fn captures_go_on_after_the_network_stood_still() {
+        let Some(simulator) = Simulator::start(&["--ch1", SINE]) else {
+            return;
+        };
+        let between = Lossy::to(&simulator.address);
+        let handle = DeviceHandle::spawn(egui::Context::default());
+        connect(&handle, &between.address);
+        handle.send(acquire(AcquireMode::Run));
+        let mut last = 0;
+        for stall in [1, 4] {
+            for _ in 0..10 {
+                let events = events_within(&handle, 8, |it| matches!(it, Event::Capture(_)));
+                assert!(!events.iter().any(|it| matches!(it, Event::Error(_))));
+                let Some(Event::Capture(capture)) = events.last() else {
+                    unreachable!();
+                };
+                assert!(capture.frame.sequence > last);
+                last = capture.frame.sequence;
+            }
+            let still = between.replies.lock().unwrap();
+            thread::sleep(Duration::from_secs(stall));
+            drop(still);
+        }
+        for _ in 0..10 {
+            let events = events_within(&handle, 8, |it| matches!(it, Event::Capture(_)));
+            assert!(!events.iter().any(|it| matches!(it, Event::Error(_))));
+        }
     }
 
     /// When the trigger goes away the device is asked first again: it

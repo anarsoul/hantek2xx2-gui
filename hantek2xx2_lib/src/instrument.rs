@@ -1212,11 +1212,33 @@ impl<T: Read + Write> Instrument<T> {
     /// highest sample of each of up to 2048 stretches: see
     /// [`crate::scpi::FrameChannel::highs`].
     pub fn frame(&mut self) -> Result<Option<Frame>> {
+        self.read_frame(false)
+    }
+
+    /// As [`Self::frame`], and has the device asked for the next capture
+    /// while this one comes, which the next call of either gives. To be
+    /// used while captures come quickly ([`Self::captures_quickly`]);
+    /// OpenOSC is not asked ahead. Anything else that is asked first waits
+    /// for that capture and drops it: see [`Self::frame_is_coming`].
+    pub fn frame_and_next(&mut self) -> Result<Option<Frame>> {
+        self.read_frame(true)
+    }
+
+    /// Whether the device was asked for a capture that was not read.
+    pub fn frame_is_coming(&self) -> bool {
+        self.scpi.frame_is_coming()
+    }
+
+    fn read_frame(&mut self, next: bool) -> Result<Option<Frame>> {
         if self.is_openosc() {
             return self.openosc_frame();
         }
         let timeout = self.capture_time + FRAME_PATIENCE;
-        let Some(mut frame) = self.ask(|scpi| scpi.query_frame_within(timeout))? else {
+        let read = self.ask(|scpi| match next {
+            true => scpi.query_frame_and_next(timeout),
+            false => scpi.query_frame_within(timeout),
+        })?;
+        let Some(mut frame) = read else {
             return Ok(None);
         };
         // A key of the device may have changed the time base.

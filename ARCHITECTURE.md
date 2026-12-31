@@ -174,6 +174,12 @@ of the protocol of Hantek's firmware is left in the library.
   (`Instrument::captures_quickly`), `held` is left out, for the query for
   a frame waits for the next capture by itself: `Worker::flowing`. That
   spares a line and its reply for each capture, which counts over WiFi.
+  The next frame is asked for as soon as one begins to come
+  (`Scpi::query_frame_and_next`), so that the device has the query when
+  it is done with this one. Not before: without a trigger the device
+  would wait 0.9 s for each of two. Whatever else is sent waits for the
+  frame that was asked for, `Scpi::drop_coming`, for the device answers
+  in order; the worker shows it first, `Worker::take_coming`.
   A command, a frame that is not new, or none in 250 ms, has it ask
   `held` again. The keys and the settings wait for a lost trigger once
   then, 0.9 s at the most.
