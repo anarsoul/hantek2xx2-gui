@@ -170,6 +170,13 @@ of the protocol of Hantek's firmware is left in the library.
   between two of them. Below 100 ms/div the points are not asked, and
   `Part::is_news` goes by the number alone: the part that a stopped
   scope holds is not read again after a faster time base was chosen.
+  While captures come one soon after the other, at 2 ms/div and faster
+  (`Instrument::captures_quickly`), `held` is left out, for the query for
+  a frame waits for the next capture by itself: `Worker::flowing`. That
+  spares a line and its reply for each capture, which counts over WiFi.
+  A command, a frame that is not new, or none in 250 ms, has it ask
+  `held` again. The keys and the settings wait for a lost trigger once
+  then, 0.9 s at the most.
   A slow capture that the device was taking when `Single` began the
   capturing is left out: the one that begins after is the single one.
 - A capture without a trigger, in the roll mode and in the auto sweep

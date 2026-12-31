@@ -95,6 +95,11 @@ const WAIT_DELAY: Duration = Duration::from_millis(4);
 /// it waits. More than the quarter of a second between the parts of a slow
 /// capture.
 const WAITING_AFTER: Duration = Duration::from_millis(600);
+/// Captures that follow each other within this time are asked for without
+/// asking first whether there is one: see [`Worker::flowing`]. Those of a
+/// rare trigger are not, for the device answers nothing else while it
+/// waits for one.
+const FLOWING_WITHIN: Duration = Duration::from_millis(250);
 /// How often to look for what there is to connect to while no device is
 /// connected.
 const LOOK_POLL: Duration = Duration::from_secs(1);
@@ -497,6 +502,11 @@ struct Worker {
     /// The number of the capture that the device held when a single
     /// capture was asked for: it began before, and is not the one.
     skip: Option<u32>,
+    /// The last two captures came one soon after the other, and nothing
+    /// was asked of the worker since: the next is asked for at once.
+    /// Asking first whether there is one takes a line and its reply more
+    /// for each capture, which over WiFi is a good part of its time.
+    flowing: bool,
     /// When the device was asked last what it holds.
     asked_at: Instant,
     acquire: AcquireMode,
@@ -593,6 +603,7 @@ impl Worker {
             device: None,
             part: None,
             skip: None,
+            flowing: false,
             asked_at: Instant::now(),
             acquire: AcquireMode::Stop,
             readback_pending: false,
@@ -779,6 +790,7 @@ impl Worker {
     }
 
     fn handle(&mut self, command: Command) {
+        self.flowing = false;
         match command {
             // Ends the thread before it gets here.
             Command::Quit => {}
@@ -1271,22 +1283,37 @@ impl Worker {
         }
         let started = Instant::now();
         self.asked_at = started;
-        // Asked first, not waited for with the frame: that takes as long
-        // as a capture does, half a minute at 1 s/div.
+        // Asked first, not waited for with the frame, unless one comes
+        // after the other: that takes as long as a capture does, half a
+        // minute at 1 s/div, and 0.9 s when no trigger comes.
         let (read, skip) = (self.part, self.skip);
-        let result = device.held().and_then(|held| {
-            if read.is_some_and(|read| !held.is_news(&read)) || skip == Some(held.sequence) {
+        let old = |part: Part| {
+            read.is_some_and(|read| !part.is_news(&read)) || skip == Some(part.sequence)
+        };
+        let at_once = self.flowing
+            && self.acquire == AcquireMode::Run
+            && !self.halted
+            && device.captures_quickly();
+        let news = if at_once {
+            Ok(true)
+        } else {
+            device.held().map(|held| !old(held))
+        };
+        let result = news.and_then(|news| {
+            if !news {
                 return Ok(None);
             }
             // Nothing new: hantek2xx2-fw says so with no error, its
-            // earlier versions and OpenOSC with -230.
+            // earlier versions and OpenOSC with -230. A scope that was
+            // stopped at the device gives the capture it holds again.
             match device.frame() {
-                Ok(frame) => Ok(frame),
+                Ok(frame) => Ok(frame.filter(|frame| !at_once || !old(device.part(frame)))),
                 Err(error) if error.code() == Some(NO_DATA) => Ok(None),
                 Err(error) => Err(error),
             }
         });
         debug!("reading a frame took {:?}", started.elapsed());
+        self.flowing = matches!(result, Ok(Some(_))) && self.capture_at.elapsed() < FLOWING_WITHIN;
         match result {
             Ok(None) => {
                 self.tell_waiting();
@@ -1348,6 +1375,7 @@ mod tests {
 
     use super::*;
     use crate::simulator::Simulator;
+    use hantek2xx2_lib::instrument::Sweep;
     use hantek2xx2_lib::instrument::arbitrary::SAMPLES;
 
     /// A worker connected to the virtual device of hantek2xx2-fw. The
@@ -1800,6 +1828,94 @@ mod tests {
         };
         assert_eq!(settings.channels[0].scale, 2.0);
         assert!(settings.state != TriggerState::Stopped);
+    }
+
+    /// While captures come quickly each is asked for at once, and none
+    /// comes twice, neither when the scope is stopped at the device.
+    #[test]
+    fn quick_captures_are_asked_for_at_once() {
+        let Some(simulator) = Simulator::start(&["--ch1", SINE]) else {
+            return;
+        };
+        let between = Lossy::to(&simulator.address);
+        let handle = DeviceHandle::spawn(egui::Context::default());
+        connect(&handle, &between.address);
+        handle.send(Command::RemoteMode(false));
+        handle.send(acquire(AcquireMode::Run));
+        let mut sequences = Vec::new();
+        let mut take = |captures: usize| {
+            for _ in 0..captures {
+                let events = events_until(&handle, |event| matches!(event, Event::Capture(_)));
+                let Some(Event::Capture(capture)) = events.last() else {
+                    unreachable!();
+                };
+                sequences.push(capture.frame.sequence);
+            }
+        };
+        take(3);
+        let (held, frames) = (between.sent("WAV:SEQ?"), between.sent("FRAMe?"));
+        take(20);
+        let held = between.sent("WAV:SEQ?") - held;
+        let frames = between.sent("FRAMe?") - frames;
+        // The settings are read once a second, and it begins anew then
+        // at the most.
+        assert!(frames >= 19 && held < frames / 2, "{held} for {frames}");
+
+        handle.send(Command::Apply(vec![Box::new(|device| device.stop())]));
+        let events = events_until(&handle, |event| matches!(event, Event::Halted(true)));
+        sequences.extend(events.iter().filter_map(|event| match event {
+            Event::Capture(capture) => Some(capture.frame.sequence),
+            _ => None,
+        }));
+        assert!(
+            sequences.windows(2).all(|pair| pair[0] < pair[1]),
+            "{sequences:?}"
+        );
+    }
+
+    /// When the trigger goes away the device is asked first again: it
+    /// would not take a change of a setting for 0.9 s each time.
+    #[test]
+    fn lost_trigger_does_not_hold_up_the_settings() {
+        let Some(simulator) = Simulator::start(&["--ch1", SINE]) else {
+            return;
+        };
+        let between = Lossy::to(&simulator.address);
+        let handle = DeviceHandle::spawn(egui::Context::default());
+        connect(&handle, &between.address);
+        handle.send(Command::Apply(vec![Box::new(|device| {
+            device.set_sweep(Sweep::Normal)
+        })]));
+        handle.send(acquire(AcquireMode::Run));
+        for _ in 0..5 {
+            events_until(&handle, |event| matches!(event, Event::Capture(_)));
+        }
+        // Above the sine, 1 V high.
+        handle.send(Command::Apply(vec![Box::new(|device| {
+            device.set_trigger_level(1.8)
+        })]));
+        events_until(&handle, |event| matches!(event, Event::Waiting));
+        let frames = between.sent("FRAMe?");
+        for _ in 0..5 {
+            let applied = handle.applies() + 1;
+            let since = Instant::now();
+            handle.send(Command::Apply(vec![Box::new(|device| {
+                device.set_scale(1, 0.5)
+            })]));
+            events_until(
+                &handle,
+                |event| matches!(event, Event::Settings(_, at) if *at == applied),
+            );
+            assert!(since.elapsed() < Duration::from_millis(500));
+        }
+        assert!(between.sent("FRAMe?") - frames <= 1);
+        // And captures come again with it.
+        handle.send(Command::Apply(vec![Box::new(|device| {
+            device.set_trigger_level(0.0)
+        })]));
+        for _ in 0..5 {
+            events_until(&handle, |event| matches!(event, Event::Capture(_)));
+        }
     }
 
     /// While it captures the device is asked for its settings only when

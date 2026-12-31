@@ -54,6 +54,10 @@ pub const DEPTH: usize = 3072;
 /// From this time base on, in s/div, a capture is read in parts while it
 /// is taken, and there is the roll mode.
 const SCAN_FROM: f64 = 0.1;
+/// Captures no longer than this are waited for with `WAV:FRAM?` itself:
+/// see [`Instrument::captures_quickly`]. 2 ms/div is the slowest time base
+/// of them, 61 ms.
+const QUICK_CAPTURE: Duration = Duration::from_millis(100);
 /// The samples before the trigger at the time bases below [`SCAN_FROM`]:
 /// the half of a capture.
 const PRE: f64 = 1536.0;
@@ -1450,6 +1454,14 @@ impl<T: Read + Write> Instrument<T> {
     /// last.
     fn reads_parts(&self) -> bool {
         !self.is_openosc() && self.time_scale >= SCAN_FROM * (1.0 - 1e-6)
+    }
+
+    /// Whether captures are short at the time base that was seen last, so
+    /// that [`Self::frame`] can be asked at once for the next one while
+    /// they come: hantek2xx2-fw waits for it by itself. OpenOSC waits
+    /// longer when none comes, and is to be asked with [`Self::held`].
+    pub fn captures_quickly(&self) -> bool {
+        !self.is_openosc() && self.capture_time <= QUICK_CAPTURE
     }
 
     /// How long to leave the device alone after [`Self::held`] before it
