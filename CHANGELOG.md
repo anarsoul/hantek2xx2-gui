@@ -6,6 +6,15 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-31
+
+A release with faster captures over a slow connection, such as the WiFi bridge hantek2xx2-wifi. The program still needs hantek2xx2-fw `v0.1.0` or later. With the bridge, use `v0.1.1`: it keeps the keys of the scope locked in the remote mode.
+
+### Changed
+
+- At 2 ms/div and faster, the program asks for the next capture while the current one is still being received. With the virtual device and a simulated WiFi delay, this gives 30 to 37 captures per second with one channel instead of 22.
+- On Linux 6.15 and later, a command that is lost on a network connection is sent again after 20 ms instead of 200 ms.
+
 ## [0.1.0] - 2026-12-30
 
 The first release of an oscilloscope program for the Hantek 2C42, 2C72, 2D42 and 2D72 handheld scopes with the open firmware [hantek2xx2-fw](https://github.com/anarsoul/hantek2xx2-fw). It controls the oscilloscope, the multimeter and the signal generator over USB, on Linux, macOS and Windows.

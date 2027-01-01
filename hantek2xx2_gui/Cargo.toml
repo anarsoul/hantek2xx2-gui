@@ -1,7 +1,7 @@
 [package]
 name = "hantek2xx2_gui"
 description = "GUI for the Hantek 2xx2 handheld oscilloscopes (2C42, 2C72, 2D42, 2D72)"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.96"
 license = "GPL-3.0"
@@ -16,7 +16,7 @@ pretty_env_logger = "0.6"
 # Mali-400 has 2.0, which egui_glow draws with.
 eframe = { version = "0.38", features = ["glow"] }
 
-hantek2xx2_lib = { path = "../hantek2xx2_lib", version = "0.1.0" }
+hantek2xx2_lib = { path = "../hantek2xx2_lib", version = "0.1.1" }
 rfd = "0.18.0"
 # The names of what the controls let choose, for the presets and the MCP
 # server.
